@@ -50,12 +50,23 @@ async def get_vastai_offers(
     from backend.api_errors import raise_api_error
     from backend.integrations import vastai_vm as vm
 
+    from backend.config import get_settings
+
+    s = get_settings()
     key, _ = secrets_store.resolve("VASTAI_API_KEY", None)
+    names = [n.strip() for n in s.VASTAI_GPU_NAMES.split(",") if n.strip()]
     try:
-        offers = await asyncio.to_thread(lambda: vm.VastClient(key or "").search_offers(max(min_vram_mb, 1), limit=3))
+        offers = await asyncio.to_thread(lambda: vm.VastClient(key or "").search_offers(
+            max(min_vram_mb, 1), limit=3, gpu_names=names or None, min_reliability=s.VASTAI_MIN_RELIABILITY,
+            min_disk_gb=s.VASTAI_DISK_GB, verified_only=s.VASTAI_VERIFIED_ONLY))
     except vm.VastError as exc:
         raise_api_error(409 if exc.error_code == "vastai_not_configured" else 503, exc.error_code, exc.message)
-    items = [o.as_dict() for o in offers if o.price_per_hr_usd <= max_price_per_hr]
-    for o in items:
-        o["estimated_cost_usd"] = round(o["price_per_hr_usd"] * est_minutes / 60, 4)
+    items = []
+    for o in offers:
+        if o.price_per_hr_usd > max_price_per_hr:
+            continue
+        d = o.as_dict()
+        # About 50 GB reach the instance for an H3 shot (39 GB of checkpoints uploaded, 10.5 GB from Hugging Face).
+        d["estimated_cost_usd"] = o.estimate_usd(est_minutes, gb_in=50.0, gb_out=0.1)
+        items.append(d)
     return {"offers": items, "total": len(items), "estimate_disclaimer": vm.COST_DISCLAIMER}

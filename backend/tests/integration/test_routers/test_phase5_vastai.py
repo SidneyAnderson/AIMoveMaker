@@ -68,13 +68,14 @@ class FakeInstance:
     """SSH and rsync against a local folder that stands in for the instance."""
 
     def __init__(self, runtime_log: list, fail_remote: bool = False):
-        self.log, self.calls, self.fail_remote = runtime_log, [], fail_remote
+        self.log, self.calls, self.fail_remote, self.rsync_args, self.commands = runtime_log, [], fail_remote, [], []
 
     def __call__(self, args):
         self.calls.append(args)
         if args[0] == "rsync":
             src, dst = args[-2], args[-1]
-            if src.endswith("/backend"):
+            self.rsync_args.append(args)
+            if src.endswith(("/backend", "/requirements")):
                 return subprocess.CompletedProcess(args, 0, "", "")  # code is already importable in-process
             if "@" in src:  # pull: user@host:/remote/path/ -> local dir
                 shutil.copytree(src.split(":", 1)[1], dst, dirs_exist_ok=True)
@@ -88,6 +89,12 @@ class FakeInstance:
                     shutil.copy2(src, remote / Path(src).name)
             return subprocess.CompletedProcess(args, 0, "", "")
         command = args[-1]
+        self.commands.append(command)
+        if "pip install" in command:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if command.startswith("hf download"):
+            Path(command.split("--local-dir ")[1].split(" ")[0]).mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(args, 0, "", "")
         if command.startswith("mkdir -p"):
             Path(command.split(" ", 2)[2].strip("'")).mkdir(parents=True, exist_ok=True)
             return subprocess.CompletedProcess(args, 0, "", "")
@@ -152,6 +159,15 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
             out = execute_vast_job(s, *sent["args"], client=vm.VastClient("vast-key"), run=inst,
                                    sleep=lambda _: None)
     assert out == {"status": "done", "instance_id": "901"} and delete.called
+    # Only what the route needs travels: the code, one generator checkpoint and the text encoder; the H3 VAEs and
+    # configs come from Hugging Face on the instance, without the bf16 transformer and text-encoder weights.
+    pushed = [a[-2] for a in inst.rsync_args if "@" not in a[-2]]
+    ckpts = [p for p in pushed if p.endswith("modelopt_nvfp4.pth")]
+    assert len(ckpts) == 2 and any("transformer-modelopt-nvfp4-turbo4" in p for p in ckpts)
+    assert not any("MiniMax-H3" in p and not p.endswith(".pth") for p in pushed)
+    hf = next(c for c in inst.commands if c.startswith("hf download"))
+    assert "MiniMaxAI/MiniMax-H3" in hf and "'transformer/*.safetensors'" in hf and "'text_encoder/*.safetensors'" in hf
+    assert any("pip install" in c and "requirements/h3.txt" in c for c in inst.commands)
     assert log and log[-1]["partition"] == "fl2va" and log[-1]["prompt"] == "a lighthouse"
     ssh_calls = [c for c in inst.calls if c[0] == "ssh"]
     assert all("-i" in c and str(key) in c and "BatchMode=yes" in c for c in ssh_calls)
@@ -195,3 +211,37 @@ async def test_burst_failure_destroys_instance(client, db_session, test_engine, 
     assert out == {"status": "failed", "error_code": "vastai_remote_failed"} and delete.called  # no retry, destroyed
     await db_session.refresh(async_job)
     assert async_job.status == "failed" and "out of memory" in async_job.error_msg
+
+    # Spend cap: with the budget already used up, no remote step runs and the instance is still destroyed
+    job2 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job2)
+    await db_session.commit()
+    inst = FakeInstance([])
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock, dph=0.6)
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job2.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=inst, sleep=lambda _: None, budget_usd=0.0)
+    assert out == {"status": "failed", "error_code": "vastai_budget_exceeded"} and delete.called
+    assert inst.calls == []
+
+
+def test_budget_runner_limits_each_command():
+    import time
+
+    seen = {}
+
+    def run(args, timeout=None):
+        seen["timeout"] = timeout
+        return subprocess.CompletedProcess(args, 0, "", "")
+    guarded = vm.budget_runner(run, time.time() - 1800, dph=0.6, budget_usd=1.2)  # 2 h of budget, 30 min used
+    guarded(["ssh", "x"])
+    assert 5300 < seen["timeout"] <= 5400
+    with pytest.raises(vm.VastError) as exc:
+        vm.budget_runner(run, time.time() - 7300, dph=0.6, budget_usd=1.2)(["ssh", "x"])
+    assert exc.value.error_code == "vastai_budget_exceeded"
+    direct = vm.ssh_target({"public_ipaddr": "203.0.113.7", "ports": {"22/tcp": [{"HostPort": "41022"}]},
+                            "ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")
+    assert (direct.host, direct.port) == ("203.0.113.7", 41022)
+    assert vm.ssh_target({"ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k").host == "ssh5.vast.ai"

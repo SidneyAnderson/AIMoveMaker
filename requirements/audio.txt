@@ -3,7 +3,7 @@
 # torchvision must match torch (an unpinned 0.29 broke both speech engines); qwen-asr pins transformers 4.57.x, so
 # this venv cannot share the H3 venv (transformers 5.x); VoxCPM2 needs voxcpm 2.x (1.0.2 looks for a .bin checkpoint).
 --extra-index-url https://download.pytorch.org/whl/cu128
--r ../requirements.txt
+-r base.txt
 torch==2.11.0+cu128
 torchaudio==2.11.0+cu128
 torchvision==0.26.0+cu128

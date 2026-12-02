@@ -40,6 +40,7 @@ class VastaiOffer(BaseModel):
     price_per_hr_usd: float
     reliability: float
     estimated_cost_usd: float | None = None
+    location: str | None = None
 
 
 class VastaiOffersResponse(BaseModel):
