@@ -29,6 +29,15 @@ def test_errors_and_warnings():
     assert [(i.severity, i.error_code) for i in issues] == [("warning", "profile_unverified")]
 
 
+def test_measured_frame_range():
+    profile = {**H3, "custom_frame_rule": {"min": 124, "max": 345}}
+    assert first_error(validate_against_profile(profile, frames=124)) is None
+    assert first_error(validate_against_profile(profile, frames=345)) is None
+    for frames in (22, 107, 362):  # in the series but outside the 5 to 15 s range the pipeline accepts
+        err = first_error(validate_against_profile(profile, frames=frames))
+        assert err.error_code == "profile_limit_violation" and err.detail["limit"] == "frame_range"
+
+
 def test_blocked_combination():
     profile = {**H3, "blocked_combinations": [{"width": 1024, "height": 576, "frames": 22}]}
     assert first_error(validate_against_profile(profile, width=1024, height=576, frames=22)).error_code == \

@@ -68,7 +68,14 @@ def validate_against_profile(
             issues.append(ProfileIssue("error", "profile_limit_violation",
                                        f"frames {frames} is not in the 17n+5 series; nearest is {nearest}.",
                                        {"limit": "frame_count_rule", "value": frames, "nearest": nearest}))
-        # rule == "custom": custom_frame_rule semantics are TBD (v1.4 A5.3.1); nothing is enforced.
+        # custom_frame_rule may carry a measured range {"min", "max"} (H3: 124 to 345, v1.5 B3-03). Other custom
+        # semantics are TBD (v1.4 A5.3.1) and not enforced.
+        bounds = _get(profile, "custom_frame_rule") or {}
+        lo, hi = bounds.get("min"), bounds.get("max")
+        if frames >= 1 and ((lo is not None and frames < lo) or (hi is not None and frames > hi)):
+            issues.append(ProfileIssue("error", "profile_limit_violation",
+                                       f"frames {frames} is outside {lo} to {hi} for this profile.",
+                                       {"limit": "frame_range", "value": frames, "min": lo, "max": hi}))
 
     if width is not None or height is not None:
         if not width or not height or width < 1 or height < 1:

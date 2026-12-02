@@ -35,7 +35,7 @@ class FakeAudio:
 
 
 class FakeOut:
-    def __init__(self, frames=22, peak=24.8, flat=False):
+    def __init__(self, frames=124, peak=24.8, flat=False):
         rng = np.random.default_rng(0)
         self.frames = [np.zeros((4, 4, 3)) if flat else rng.random((4, 4, 3)) for _ in range(frames)]
         self.audio, self.sample_rate, self.seconds = FakeAudio(), 32000, 12.0

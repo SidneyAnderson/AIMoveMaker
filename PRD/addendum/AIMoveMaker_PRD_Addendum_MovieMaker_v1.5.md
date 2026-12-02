@@ -71,7 +71,7 @@ B3-01. One shipped profile: `h3_default`, `core_video_model=minimax_h3`, `frame_
 
 B3-02. `legal_resolutions` for `h3_default` contains the measured native target `1024x576` (stage `native`) with `is_verified=true` for that tuple only, from Phase 0: 1024x576, 124 frames (17n+5 with n=7), 24 fps, with audio. Other resolutions and frame counts stay allowed by the 17n+5 rule but are unverified (OUTPUT-04): the UI SHOULD label them unverified and preflight MUST warn that their VRAM fit was not measured.
 
-B3-03. Phase 0 showed that the 17n+5 series renders correctly at n=7. Whether other counts are invalid is still TBD; the 17n+5 rule stays enforced (v1.4 OUTPUT-04).
+B3-03. Phase 0 showed that the 17n+5 series renders correctly at n=7. The Phase 2 GPU QA run (December 2, 2026) found that the Diffusers MiniMax-H3 pipeline itself refuses clips shorter than 5 seconds or longer than 15 seconds at 24 fps: frame counts, rounded up to the 17n+5 series, must lie between 124 and 345. `h3_default` records this range in `custom_frame_rule` and the validator enforces it (`profile_limit_violation`). Within the range, only 124 frames is measured for VRAM.
 
 # Section B4: H3 Routing (replaces the v1.4 A19.2 matrix)
 
