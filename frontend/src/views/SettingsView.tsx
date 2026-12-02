@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { useProjectStore } from '@/stores/projectStore'
 import { listKeyframes } from '@/api/storyboard'
 import { listJobs } from '@/api/jobs'
+import LibrarySection from '@/components/settings/LibrarySection'
 
 export default function SettingsView() {
   const queryClient = useQueryClient()
@@ -180,7 +181,8 @@ export default function SettingsView() {
 
   const saveMutation = useMutation({
     mutationFn: async ({ key, value }: { key: string; value: string }) => {
-      const res = await api.put(`/settings/${key}`, { value })
+      // The settings API is PATCH /settings/{key}; secret keys are written to the Admin .env (v1.4 A4.5).
+      const res = await api.patch(`/settings/${key}`, { value })
       return res.data
     },
     onSuccess: (_data, variables) => {
@@ -264,9 +266,19 @@ export default function SettingsView() {
                       </>
                     ) : (
                       <>
-                        <span className="text-sm text-text-secondary font-mono max-w-xs truncate">
-                          {setting.is_secret ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' : (setting.value ?? '')}
-                        </span>
+                        {setting.is_secret ? (
+                          <span
+                            className={`text-xs px-2 py-0.5 rounded-tag ${
+                              setting.is_set ? 'bg-green-900/30 text-success' : 'bg-bg-subtle text-text-muted'
+                            }`}
+                          >
+                            {setting.is_set ? 'Set' : 'Not set'}
+                          </span>
+                        ) : (
+                          <span className="text-sm text-text-secondary font-mono max-w-xs truncate">
+                            {setting.value ?? ''}
+                          </span>
+                        )}
                         <button
                           onClick={() => startEditing(setting)}
                           className="p-1 text-text-muted hover:text-accent hover:bg-bg-subtle rounded"
@@ -283,6 +295,8 @@ export default function SettingsView() {
           </div>
         )}
       </div>
+
+      <LibrarySection />
 
       {/* Notification Preferences (advanced feature) */}
       <div className="mt-8 bg-bg-surface border border-border rounded-card p-4">

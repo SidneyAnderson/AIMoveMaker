@@ -10,7 +10,13 @@ export async function getProject(id: string) {
   return res.data
 }
 
-export async function createProject(data: { title: string; description?: string }) {
+export async function createProject(data: {
+  title: string
+  description?: string
+  core_video_model: string
+  workflow_profile_id: string
+  h3_base_variant?: string
+}) {
   const res = await api.post('/projects/', data)
   return res.data
 }
