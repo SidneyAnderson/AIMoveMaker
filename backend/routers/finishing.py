@@ -51,6 +51,24 @@ async def spatial_upscale_endpoint(project_id: str, clip_id: str, body: SpatialU
     return JSONResponse({"job": await _job(db, current_user, job)}, status_code=status.HTTP_202_ACCEPTED)
 
 
+@router.get("/upscaler")
+async def upscaler_status_endpoint(project_id: str,
+                                   current_user: Annotated[User, Depends(get_current_active_user)]):
+    """Which spatial upscaler a job on this install will use (v1.5 B11-05), so the UI can say so before queueing."""
+    from backend.engines import relayvsr
+
+    reason = relayvsr.unavailable_reason()
+    return JSONResponse({
+        "available": reason is None,
+        "tool": "relayvsr_x2" if reason is None else "ffmpeg_lanczos",
+        "display_name": "RelayVSR X2" if reason is None else "Plain resize (ffmpeg lanczos)",
+        "reason": reason,
+        "max_factor": 2 ** relayvsr.MAX_PASSES,
+        "max_output": f"{relayvsr.MAX_OUTPUT[0]}x{relayvsr.MAX_OUTPUT[1]}",
+        "single_piece_max_input": f"{relayvsr.SINGLE_PIECE_MAX[0]}x{relayvsr.SINGLE_PIECE_MAX[1]}",
+    })
+
+
 @router.get("/render-preflight")
 async def render_preflight_endpoint(project_id: str, current_user: Annotated[User, Depends(get_current_active_user)],
                                     db: Annotated[AsyncSession, Depends(get_db)]):

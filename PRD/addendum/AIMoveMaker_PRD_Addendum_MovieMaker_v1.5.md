@@ -7,7 +7,7 @@ Movie Maker Layers: H3-Only Amendment
 | Version | 1.5. Amends Addendum v1.4, which amends PRD v1.0 |
 | Status | Specification for the v1.5 build. Phase 0 complete; Phase 1 in progress |
 | Date | December 2, 2026 |
-| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). |
+| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. |
 | Classification | Independent Project. Confidential |
 | Intended Reader | AI Build Agent + Engineering Team |
 | Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md` |
@@ -173,6 +173,41 @@ Phase 0 is complete (November 28 to December 1, 2026). Removing two families sho
 - GIVEN `phase0/results/h3_ref2va.json` with `status=pass` WHEN an Engineer runs Continue shot THEN `route_trace.tool_id` names Ref2VA AND `route_trace.native` is true.
 - GIVEN an H3 clip with four user LoRAs WHEN the API validates the stack THEN it returns HTTP 422 naming the stack limit of 3.
 - GIVEN a running production install WHEN an operator lists Celery queues THEN `gpu_ltx` and `gpu_wan` are not declared.
+
+# Section B11: Spatial Upscaler (RelayVSR X2)
+
+Added December 2, 2026 at the owner's request ("We need an upscaler as part of the workflow"; "test at 4k and 8k resolution"). It fills the registered-upscaler slot of v1.4 EDIT-05 and the spatial route of PREVIEW-05. It is not a second video family and it does not change the project lock.
+
+B11-01. The registered spatial upscaler is RelayVSR X2 (`lightx2v/RelayVSR_X2`, Apache-2.0, about 10 GB: `wan_x2.safetensors` and `flash_x2.safetensors`), the native 2x model its authors recommend for MiniMax H3 output. Registry row `relayvsr_x2`, role `upscaler`. The weights live in `UPSCALER_MODEL_DIR`; the app does not download them.
+
+B11-02. Runtime: LightX2V's own PyTorch runner (`python -m lightx2v.infer --model_cls relayvsr_x2 --task sr`), from source at a pinned commit, in its own venv (`.venvs/upscale`, `requirements/upscale.txt`), started as a subprocess of the `gpu_h3` worker under the GPU mutex. The ComfyUI repack of these weights (`Comfy-Org/RelayVSR`) MUST NOT be used: no ComfyUI runtime (v1.4 A0.2 item 3). The H3 model MUST leave the card before the upscaler starts.
+
+B11-03. Measured on the RTX 5090 on December 2, 2026 (124 frames, GPU memory of the upscaler process; single runs, not benchmarks):
+
+| Input | Output | Memory | Processing |
+|---|---|---|---|
+| 1024x576 | 2048x1152 | about 17.2 GB | 16 s |
+| 2048x1152 | 4096x2304 | about 25.8 GB | 19 s |
+| 4096x2304 in one piece | 8192x4608 | more than 31 GB, does not fit | none |
+| 4096x2304 as 3x3 tiles of 1472x896 | 8192x4608 | about 19.1 GB per tile | about 63 s per tile |
+
+Each pass also pays a model load and warmup of about 45 to 110 s. Stitching and encoding the 8K result took 134 s.
+
+B11-04. Planning rule that follows from B11-03: each pass is 2x. A pass runs in one piece when its input is at most 2048x1152 and in overlapping tiles (at most 1536x896 each, at least 128 pixels of overlap, linear blend across the overlaps) above that. At most three passes (8x). The largest output is 7680x4320. The final frame is resized to the exact target, H.264 up to 4096 wide and HEVC above. 4K from a 1024x576 shot is two passes in one piece; 8K is three passes with the third in nine tiles.
+
+B11-05. Routes. Spatial upscale (EDIT-05, `POST .../videoclips/{id}/spatial-upscale`) uses RelayVSR when it is installed and plans the passes before queueing; a target it cannot reach returns HTTP 422 `profile_limit_violation`. Stage-2 (PREVIEW-05) uses RelayVSR when it is installed and no longer needs the lanczos acknowledgement; the H3 3D latent upscaler stays not ported (PREVIEW-08). When RelayVSR is not installed, or the request names `lanczos`, the ffmpeg lanczos resize runs and the job's route trace labels it as the fallback with the reason.
+
+B11-06. Look (owner judges quality): edges come out crisp and surfaces smooth, with faint halos on hard edges. A 2x pass sharpens what is there and does not invent texture, so chained passes look progressively smoother. No seams were visible in the tiled 8K sample.
+
+B11-07. Installer: `scripts/install.sh` creates `.venvs/upscale` and clones LightX2V at the pinned commit into `.vendor/LightX2V` (`--skip-upscaler` leaves both out). INSTALL-01 engine venvs are now `h3`, `audio`, `import`, `upscale`.
+
+Acceptance criteria:
+
+- GIVEN a rendered 1024x576 shot and RelayVSR installed WHEN an Engineer requests a spatial upscale to 2160 THEN the plan is two passes with one tile each AND the output is 3840x2160 AND `route_trace.metrics.upscale.tool` is `relayvsr_x2`.
+- GIVEN the same shot WHEN the target is 4320 THEN the plan is three passes with the third in nine tiles AND the output is 7680x4320.
+- GIVEN a 640x360 shot WHEN the target is 4320 THEN the API returns HTTP 422 `profile_limit_violation` AND no job is queued.
+- GIVEN RelayVSR is not installed WHEN an Engineer requests Stage-2 without the lanczos acknowledgement THEN the API returns HTTP 409 `missing_model_piece` naming the upscaler.
+- GIVEN any spatial upscale request with `model_id='lanczos'` WHEN the job runs THEN `route_trace.metrics.upscale.tool` is `ffmpeg_lanczos` AND `fallback_reason` says lanczos was requested.
 
 ---
 

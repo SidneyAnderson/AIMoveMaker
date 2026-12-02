@@ -64,7 +64,7 @@ class ModelRegistry(Base):
     base_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
     role: Mapped[str] = mapped_column(
         Enum("generator", "text_encoder", "video_vae", "audio_vae", "latent_upscaler", "other",
-             "asr", "aligner", "tts", "segmenter",
+             "asr", "aligner", "tts", "segmenter", "upscaler",
              name="model_role_enum"),
         default="generator",
         nullable=False,

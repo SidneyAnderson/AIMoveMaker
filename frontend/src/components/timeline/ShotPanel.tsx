@@ -1,7 +1,7 @@
 /**
  * Shot panel for a selected video clip: Seed Hunter review and continuity (PRD addendum v1.4 A9.7).
  * - Preview tray: three Stage-1 takes (seeds a, a+1000, a+2000), playable with audio, and Promote.
- * - Stage-2: the labeled spatial fallback while the H3 latent upscaler is not ported.
+ * - Stage-2 and Upscale (1080p to 8K): RelayVSR X2 when installed, otherwise the labeled plain resize (v1.5 B11).
  * - Continue: overlap 22 / 39 / 56 frames; at the drift limit, acknowledge or run a quality reset.
  * - Stale descendants show a badge.
  * Shows only the five core operation names, never internal routes (CORE-03).
@@ -18,7 +18,7 @@ import { apiProblems, transcribe } from '@/api/promptIde'
 import { fetchAssetAsBlob, listAssets } from '@/api/assets'
 import {
   CORE_OPERATION_LABELS, DRIFT_LIMIT, H3_FRAME_CHOICES, OVERLAP_CHOICES, continueClip, promotePreview,
-  qualityReset, renderClip, startPreviews, upscaleLatent,
+  UPSCALE_TARGETS, getUpscaler, qualityReset, renderClip, spatialUpscale, startPreviews, upscaleLatent,
 } from '@/api/shots'
 
 function errorText(err: any, fallback: string): string {
@@ -79,6 +79,7 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   const [resetAsset, setResetAsset] = useState<string>('')
   const [section, setSection] = useState<'none' | 'prompt' | 'loras' | 'seam'>('none')
   const [cloud, setCloud] = useState(false)
+  const [upscaleH, setUpscaleH] = useState<number>(2160)
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
   const takes: string[] = clip.preview_asset_ids || []
   const operation = clip.core_operation || 'generate_shot'
@@ -108,10 +109,20 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
     onSuccess: () => { toast.success('Take promoted'); refresh() },
     onError: onError('Could not promote the take'),
   })
+  const upscalerQuery = useQuery({ queryKey: ['upscaler', projectId], queryFn: () => getUpscaler(projectId), staleTime: 60_000 })
+  const upscaler = upscalerQuery.data
+  const upscalerNote = upscaler?.available
+    ? `${upscaler.display_name}. Each pass doubles the size: 4K is two passes, 8K adds a tiled third pass and takes several minutes.`
+    : 'RelayVSR is not installed, so this is a plain resize (ffmpeg lanczos), labeled as the fallback.'
   const stage2 = useMutation({
-    mutationFn: () => upscaleLatent(projectId, clip.id, true),
-    onSuccess: () => toast.success('Stage-2 queued (spatial fallback)'),
+    mutationFn: () => upscaleLatent(projectId, clip.id, !upscaler?.available),
+    onSuccess: () => toast.success(upscaler?.available ? 'Stage-2 queued (RelayVSR)' : 'Stage-2 queued (spatial fallback)'),
     onError: onError('Could not queue Stage-2'),
+  })
+  const upscale = useMutation({
+    mutationFn: () => spatialUpscale(projectId, clip.id, upscaleH),
+    onSuccess: () => toast.success(`Upscale to ${upscaleH}p queued (${upscaler?.available ? 'RelayVSR' : 'plain resize'})`),
+    onError: onError('Could not queue the upscale'),
   })
   const cont = useMutation({
     mutationFn: (ack: boolean) =>
@@ -150,10 +161,28 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
             onClick={() => stage2.mutate()}
             disabled={busy || !clip.output_asset_id || stage2.isPending}
             className={btn}
-            title="Stage-2 upscale of the promoted take. The H3 latent upscaler is not available yet; this is the spatial fallback."
+            title={`Stage-2 upscale of the promoted take. ${upscalerNote}`}
           >
-            <Maximize2 className="w-3 h-3" /> Stage-2 (spatial fallback)
+            <Maximize2 className="w-3 h-3" /> {upscaler?.available ? 'Stage-2' : 'Stage-2 (spatial fallback)'}
           </button>
+          <span className="flex items-center" title={`Spatial upscale of this shot's output. ${upscalerNote}`}>
+            <select
+              value={upscaleH}
+              onChange={(e) => setUpscaleH(Number(e.target.value))}
+              disabled={busy || !clip.output_asset_id}
+              aria-label="Upscale target"
+              className="h-[26px] px-1 border border-border border-r-0 rounded-l-btn bg-bg-base disabled:opacity-50"
+            >
+              {UPSCALE_TARGETS.map((t) => <option key={t.height} value={t.height}>{t.label}</option>)}
+            </select>
+            <button
+              onClick={() => upscale.mutate()}
+              disabled={busy || !clip.output_asset_id || upscale.isPending}
+              className={`${btn} rounded-l-none`}
+            >
+              <Maximize2 className="w-3 h-3" /> {upscaler?.available ? 'Upscale' : 'Upscale (plain resize)'}
+            </button>
+          </span>
           <button onClick={() => setCloud(true)} disabled={busy} className={btn} title="Render this shot on a Vast.ai GPU">
             <Cloud className="w-3 h-3" /> Cloud
           </button>

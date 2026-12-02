@@ -45,6 +45,34 @@ export async function upscaleLatent(projectId: string, clipId: string, spatialFa
   return res.data
 }
 
+/** Which spatial upscaler this install will use (v1.5 B11): RelayVSR X2 when installed, otherwise a plain resize. */
+export interface UpscalerStatus {
+  available: boolean
+  tool: string
+  display_name: string
+  reason: string | null
+  max_factor: number
+  max_output: string
+}
+
+export async function getUpscaler(projectId: string): Promise<UpscalerStatus> {
+  const res = await api.get(`/projects/${projectId}/upscaler`)
+  return res.data
+}
+
+/** Output heights offered for a spatial upscale. The server plans the 2x passes and refuses what it cannot reach. */
+export const UPSCALE_TARGETS = [
+  { label: '1080p', height: 1080 },
+  { label: '1440p', height: 1440 },
+  { label: '4K', height: 2160 },
+  { label: '8K', height: 4320 },
+]
+
+export async function spatialUpscale(projectId: string, clipId: string, targetH: number) {
+  const res = await api.post(`${clipUrl(projectId, clipId)}/spatial-upscale`, { target_h: targetH })
+  return res.data
+}
+
 export async function continueClip(
   projectId: string,
   clipId: string,

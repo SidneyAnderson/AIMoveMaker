@@ -26,12 +26,18 @@ AUDIO_TOOL_PACK = [
      "folder": "VoxCPM2", "hf_repo_id": "openbmb/VoxCPM2", "license": "Apache-2.0", "type": "audio"},
     {"machine_key": "sam3_1", "display_name": "SAM 3.1 (masks)", "role": "segmenter", "folder": "sam3.1",
      "hf_repo_id": "facebook/sam3.1", "license": "SAM License (gated on Hugging Face)", "type": "image"},
+    # The spatial video upscaler (v1.4 EDIT-05). Its folder is UPSCALER_MODEL_DIR, and it is active only when the
+    # weights, the LightX2V checkout and its Python environment all exist (engines/relayvsr.py).
+    {"machine_key": "relayvsr_x2", "display_name": "RelayVSR X2 (video upscaler)", "role": "upscaler",
+     "folder": None, "hf_repo_id": "lightx2v/RelayVSR_X2", "license": "Apache-2.0", "type": "video"},
 ]
 ASR_ENGINES = {"whisper": "whisper_large_v3_turbo", "qwen3_asr": "qwen3_asr_1_7b"}
 ALIGNER_KEY, TTS_KEY, SEGMENTER_KEY = "qwen3_forced_aligner_0_6b", "voxcpm2", "sam3_1"
 
 
 def tool_dir(spec: dict) -> str:
+    if spec["machine_key"] == "relayvsr_x2":
+        return get_settings().UPSCALER_MODEL_DIR
     root = get_settings().AUDIO_MODEL_ROOT
     return str(Path(root) / spec["folder"]) if root else ""
 
@@ -41,6 +47,10 @@ async def seed_audio_registry(session: AsyncSession, admin_id: str) -> dict:
     for spec in AUDIO_TOOL_PACK:
         storage = tool_dir(spec)
         exists = bool(storage) and Path(storage).exists() and any(Path(storage).iterdir())
+        if spec["machine_key"] == "relayvsr_x2":
+            from backend.engines import relayvsr
+
+            exists = relayvsr.unavailable_reason() is None
         fields = {
             "name": spec["machine_key"], "display_name": spec["display_name"], "type": spec["type"],
             "architecture": spec["machine_key"], "vram_floor_mb": 0, "vram_recommended_mb": 0,

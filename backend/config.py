@@ -107,6 +107,15 @@ class Settings(BaseSettings):
     VASTAI_H3_MODEL_SOURCE: str = "hf"
     VASTAI_H3_HF_REPO: str = "MiniMaxAI/MiniMax-H3"
 
+    # RelayVSR X2 upscaler (v1.4 EDIT-05; owner request December 2, 2026). The app downloads and installs nothing:
+    # the weights folder (wan_x2.safetensors, flash_x2.safetensors from lightx2v/RelayVSR_X2), a checkout of
+    # github.com/ModelTC/LightX2V and a Python environment with it installed must exist. When any is missing, upscales
+    # use the labeled ffmpeg lanczos fallback. Block offload trades speed for memory on a busy card.
+    UPSCALER_MODEL_DIR: str = ""
+    LIGHTX2V_DIR: str = ""       # empty: <repo>/.vendor/LightX2V (installer), then ~/src/LightX2V
+    UPSCALER_PYTHON: str = ""    # empty: <repo>/.venvs/upscale/bin/python (installer), then ~/.venvs/aimm-upscale
+    UPSCALER_BLOCK_OFFLOAD: bool = False
+
     # Phase 4 audio and mask tools (Note N5 to N7): folder holding whisper-large-v3-turbo, Qwen3-ASR-1.7B,
     # Qwen3-ForcedAligner-0.6B, VoxCPM2, sam3.1. Run in the audio venv (gpu_audio queue).
     AUDIO_MODEL_ROOT: str = ""

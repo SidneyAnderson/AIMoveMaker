@@ -5,8 +5,8 @@ Measured December 2, 2026 on the RTX 5090: RelayVSR X2 fits a 2048x1152 input in
 overlapping grid, each tile is upscaled on its own, and the results are blended with linear ramps across the
 overlaps. Tiles are cut near-lossless so compression does not stack.
 
-Pure planning helpers (`plan_tiles`, `ramp`) have no heavy imports; `stitch` needs PyAV and numpy and runs in the
-upscaler venv.
+Planning helpers (`plan_tiles`) have no heavy imports. `stitch` needs only numpy and the system ffmpeg (tiles are
+decoded through ffmpeg pipes), so it runs in any of the app's environments.
 """
 import subprocess
 from dataclasses import dataclass
@@ -70,10 +70,10 @@ def ramp(length: int, lead: int, trail: int):
 
 
 def stitch(tiles: list[Tile], tile_videos: list[str], scale: int, out_size: tuple[int, int], out: str, fps: float,
-           audio_from: str | None = None, final_size: tuple[int, int] | None = None, crf: int = 16) -> str:
+           audio_from: str | None = None, final_size: tuple[int, int] | None = None, crf: int = 16,
+           codec: str = "libx265") -> str:
     """Blend the upscaled tiles back into one video. `final_size` adds a lanczos resize (for example 8192x4608 to
-    7680x4320). HEVC, because H.264 levels stop below 8K."""
-    import av
+    7680x4320). HEVC by default, because H.264 levels stop below 8K."""
     import numpy as np
 
     W, H = out_size
@@ -98,27 +98,34 @@ def stitch(tiles: list[Tile], tile_videos: list[str], scale: int, out_size: tupl
            "-i", "-"]
     if audio_from:
         cmd += ["-i", audio_from, "-map", "0:v", "-map", "1:a?", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    cmd += [*vf, "-c:v", "libx265", "-crf", str(crf), "-preset", "fast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
-            "-shortest", out]
+    cmd += [*vf, "-c:v", codec, "-crf", str(crf), "-preset", "fast", "-pix_fmt", "yuv420p",
+            *(["-tag:v", "hvc1", "-x265-params", "log-level=error"] if codec == "libx265" else []), "-shortest", out]
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    containers = [av.open(p) for p in tile_videos]
-    decoders = [c.decode(video=0) for c in containers]
+    # Each tile is decoded by its own ffmpeg process, scaled to exactly its slot, as raw RGB frames.
+    decoders = [subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-vf", f"scale={w}:{h}:flags=lanczos",
+                                  "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+                for path, (_, _, w, h, _) in zip(tile_videos, weights)]
     frames = 0
     try:
         while True:
             canvas = np.zeros((H, W, 3), dtype=np.float32)
-            try:
-                for dec, (x0, y0, w, h, wt) in zip(decoders, weights):
-                    img = next(dec).to_ndarray(format="rgb24")[:h, :w].astype(np.float32)
-                    canvas[y0:y0 + h, x0:x0 + w] += img * wt
-            except StopIteration:
+            done = False
+            for dec, (x0, y0, w, h, wt) in zip(decoders, weights):
+                raw = dec.stdout.read(w * h * 3)
+                if len(raw) < w * h * 3:
+                    done = True
+                    break
+                canvas[y0:y0 + h, x0:x0 + w] += np.frombuffer(raw, np.uint8).reshape(h, w, 3).astype(np.float32) * wt
+            if done:
                 break
             enc.stdin.write(np.clip(canvas / norm + 0.5, 0, 255).astype(np.uint8).tobytes())
             frames += 1
     finally:
-        for c in containers:
-            c.close()
+        for dec in decoders:
+            dec.stdout.close()
+            dec.kill()
+            dec.wait()
         enc.stdin.close()
         enc.wait()
     if enc.returncode != 0 or frames == 0:

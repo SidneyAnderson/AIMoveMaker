@@ -59,7 +59,7 @@ async def _tools(db_session, env, tmp_path, monkeypatch, skip=()):
 
     root = tmp_path / "audio_models"
     for spec in AUDIO_TOOL_PACK:
-        if spec["machine_key"] not in skip:
+        if spec["machine_key"] not in skip and spec["folder"]:
             (root / spec["folder"]).mkdir(parents=True, exist_ok=True)
             (root / spec["folder"] / "weights.bin").write_bytes(b"x")
     monkeypatch.setattr(get_settings(), "AUDIO_MODEL_ROOT", str(root))
