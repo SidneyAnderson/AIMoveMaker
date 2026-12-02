@@ -107,6 +107,35 @@ async def clone_project_endpoint(
     return await clone_project(db, admin.id, source, body.model_dump())
 
 
+@router.post("/{project_id}/preflight")
+async def preflight_endpoint(
+    project_id: str,
+    body: dict,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """v1.4 A6.4 / LIB-06: {"clip_id"} -> {ok, missing_pieces, vram_estimate_mb, warnings, lora_warnings}.
+
+    route_trace is included only for Admin and the project's Engineer (CORE-03).
+    """
+    from backend.api_errors import raise_api_error
+    from backend.services.preflight_service import preflight_clip
+    from backend.services.project_service import require_core_model_assigned
+    from backend.services.routing_service import can_see_internal_routes
+    from backend.services.timeline_service import get_video_clip
+
+    project = await get_project(db, project_id)
+    require_core_model_assigned(project)
+    if not body.get("clip_id"):
+        raise_api_error(422, "source_asset_required", "clip_id is required.")
+    result = await preflight_clip(db, project, await get_video_clip(db, body["clip_id"]))
+    if not await can_see_internal_routes(db, current_user, project_id):
+        result.pop("route_trace", None)
+        for piece in result["missing_pieces"]:
+            piece.pop("machine_key", None)
+    return result
+
+
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project_endpoint(
     project_id: str,

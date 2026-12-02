@@ -106,6 +106,12 @@ async def run_seed():
         else:
             print("All global settings already exist, skipping.")
 
+        # MiniMax H3 pack from Phase 0 results (v1.5). Safe to re-run after the owner re-runs Phase 0.
+        from backend.h3_registry import seed_h3_registry
+
+        h3 = await seed_h3_registry(session, admin_id)
+        print(f"H3 registry pack: {h3['created']} created, {h3['updated']} refreshed, {h3['active']} active.")
+
         await session.commit()
     print("Seed complete.")
 

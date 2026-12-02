@@ -96,6 +96,28 @@ async def make_user(db_session, role: str = "admin", email: str | None = None):
     return user
 
 
+async def seed_h3_pack(db_session, admin, tmp_path, monkeypatch, skip: tuple[str, ...] = ()):
+    """Seed the H3 registry pack against fake files in tmp_path and the committed Phase 0 results."""
+    from backend.config import get_settings
+    from backend.h3_registry import COMPANION_SPECS, _generator_specs, seed_h3_registry
+
+    conv, repo = tmp_path / "converted", tmp_path / "MiniMax-H3"
+    for spec in [*_generator_specs(), *COMPANION_SPECS]:
+        if spec["machine_key"] in skip:
+            continue
+        target = conv / spec["converted_rel"] if "converted_rel" in spec else repo / spec["model_rel"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if "converted_rel" in spec:
+            target.write_bytes(b"x")
+        else:
+            target.mkdir(exist_ok=True)
+    monkeypatch.setattr(get_settings(), "H3_CONVERTED_DIR", str(conv))
+    monkeypatch.setattr(get_settings(), "H3_MODEL_DIR", str(repo))
+    counts = await seed_h3_registry(db_session, admin.id)
+    await db_session.commit()
+    return counts
+
+
 def act_as(user) -> None:
     """Make the API treat requests as coming from `user` (cleared by the client fixture)."""
     from backend.dependencies import get_current_active_user

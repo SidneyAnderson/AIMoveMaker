@@ -73,6 +73,16 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video clip not found")
 
     operation, request, trace = plan_for_clip(project, clip)
+
+    from backend.services.preflight_service import preflight_clip
+
+    pre = await preflight_clip(db, project, clip)  # LIB-06: no GPU job when a piece is missing
+    if not pre["ok"]:
+        raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece",
+                        "Required model pieces are missing for this operation.",
+                        {"missing_pieces": pre["missing_pieces"]})
+    if pre["vram_estimate_mb"]:
+        data["vram_estimate_mb"] = pre["vram_estimate_mb"]
     data.update(celery_queue=FAMILY_QUEUE[project.core_video_model], core_operation=operation.value,
                 route_trace=trace.to_dict())
     job = Job(user_id=user_id, **data)

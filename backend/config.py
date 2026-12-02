@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     # Phase 0 results consumed by the router and the registry seed (v1.4 A19.2). Empty = <repo>/phase0/results.
     PHASE0_RESULTS_DIR: str = ""
 
+    # MiniMax H3 artifacts registered by the seed (v1.5 B5). H3_MODEL_DIR is the official MiniMaxAI/MiniMax-H3 repo
+    # (VAE, audio VAE); H3_CONVERTED_DIR holds the ModelOpt NVFP4 checkpoints written by phase0/modelopt_convert.py.
+    # Prefer the WSL Linux filesystem; paths under /mnt/ work but read slowly (INSTALL-03).
+    H3_MODEL_DIR: str = ""
+    H3_CONVERTED_DIR: str = ""
+
+    # Library roots that API paths (scan roots, import paths) must sit under (INSTALL-06). Comma separated.
+    LIBRARY_ALLOWED_ROOTS: str = ""
+
     # GPU mutex (v1.4 QUEUE-03): lock TTL, heartbeat interval, and how long a task waits to acquire.
     GPU_MUTEX_TTL_S: int = 120
     GPU_MUTEX_HEARTBEAT_S: int = 30

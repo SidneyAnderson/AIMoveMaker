@@ -27,6 +27,18 @@ class ModelRegistryCreate(BaseModel):
     civitai_id: str | None = None
     file_size_bytes: int | None = None
     sha256_hash: str | None = None
+    # Multi-user library (v1.4 A4.4, A6.3.1). Omitted visibility defaults to global for Admin, user otherwise.
+    visibility: str | None = None
+    core_video_model: str | None = None
+    base_model: str | None = None
+    role: str | None = None
+    layout: str | None = None
+    quant_format: str | None = None
+    lora_compatibility_notes: str | None = None
+    companion_requirements: list | None = None
+    machine_key: str | None = None
+    h3_partition: str | None = None
+    h3_base_variant: str | None = None
 
 
 class ModelRegistryUpdate(BaseModel):
@@ -44,6 +56,9 @@ class ModelRegistryUpdate(BaseModel):
     lora_weight_max: float | None = None
     max_lora_stack_size: int | None = None
     is_active: bool | None = None
+    visibility: str | None = None
+    base_model: str | None = None
+    lora_compatibility_notes: str | None = None
 
 
 class ModelRegistryResponse(BaseModel):
@@ -73,6 +88,26 @@ class ModelRegistryResponse(BaseModel):
     added_by: str
     added_at: datetime
     is_active: bool
+    visibility: str
+    owner_id: str | None = None
+    core_video_model: str | None = None
+    base_model: str | None = None
+    role: str
+    layout: str
+    quant_format: str | None = None
+    lora_compatibility_notes: str | None = None
+    companion_requirements: list | None = None
+    machine_key: str | None = None
+    h3_partition: str | None = None
+    h3_base_variant: str | None = None
+    fits_target_vram: bool
+    peak_vram_gb: float | None = None
+    load_time_sec: float | None = None
+    phase0_result: str | None = None
+    license_spdx_or_name: str | None = None
+    license_authorization_status: str
+    image_role: str | None = None
+    # original_archive_path is server-side only and never returned (A6.3.1)
 
     model_config = {"from_attributes": True}
 
@@ -100,6 +135,27 @@ class LoRARegistryCreate(BaseModel):
     weight_default: float = 1.0
     file_size_bytes: int | None = None
     sha256_hash: str | None = None
+    visibility: str | None = None
+    core_video_model: str | None = None
+    base_model: str | None = None
+    target_partition: str | None = None
+    default_slot: str | None = None
+    lora_compatibility_notes: str | None = None
+    recommended_weight: float | None = None
+    key_layout: str | None = None
+
+
+class LoRARegistryUpdate(BaseModel):
+    display_name: str | None = None
+    visibility: str | None = None
+    core_video_model: str | None = None
+    base_model: str | None = None
+    target_partition: str | None = None
+    default_slot: str | None = None
+    lora_compatibility_notes: str | None = None
+    recommended_weight: float | None = None
+    key_layout: str | None = None
+    is_active: bool | None = None
 
 
 class LoRARegistryResponse(BaseModel):
@@ -119,6 +175,16 @@ class LoRARegistryResponse(BaseModel):
     added_by: str
     added_at: datetime
     is_active: bool
+    visibility: str
+    owner_id: str | None = None
+    core_video_model: str | None = None
+    base_model: str | None = None
+    target_partition: str
+    default_slot: str
+    lora_compatibility_notes: str | None = None
+    recommended_weight: float | None = None
+    key_layout: str
+    converted: bool
 
     model_config = {"from_attributes": True}
 

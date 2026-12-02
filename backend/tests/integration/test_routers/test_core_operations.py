@@ -9,7 +9,7 @@ from backend.models.project_member import ProjectMember
 from backend.models.timeline import Timeline
 from backend.models.track import Track
 from backend.pipelines.adapters.gates import refresh_gates
-from backend.tests.conftest import act_as, make_user
+from backend.tests.conftest import act_as, make_user, seed_h3_pack
 
 
 def _err(resp) -> str:
@@ -73,8 +73,9 @@ async def test_clip_rules(client, db_session, h3_profile):
 
 
 @pytest.mark.asyncio
-async def test_job_routing_and_redaction(client, db_session, h3_profile):
+async def test_job_routing_and_redaction(client, db_session, h3_profile, tmp_path, monkeypatch):
     admin, engineer, creative, pid, track_id = await _setup(client, db_session, h3_profile)
+    await seed_h3_pack(db_session, admin, tmp_path, monkeypatch)
     act_as(engineer)
     clip = (await _clip(client, pid, track_id, core_operation="continue_shot", source_asset_id=None)).json()
     assert "mode" in clip  # Engineer sees the internal route field
