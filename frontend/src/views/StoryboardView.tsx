@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useEffect, useState } from 'react'
 import { ImagePlus, Wand2, Send, Plus, Trash2, X, Save, History, Search, Sliders, Layers } from 'lucide-react'
 import CanvasEditor from '@/components/canvas/CanvasEditor'
+import PromptIDE from '@/components/prompt/PromptIDE'
 import { getAssetDownloadUrl } from '@/api/assets'
 import { createTemplate, listHistory, listTemplates, applyTemplate, createHistory } from '@/api/prompts'
 import { toast } from 'sonner'
@@ -45,6 +46,7 @@ const defaultForm: KeyframeFormData = {
 
 export default function StoryboardView() {
   const { projectId } = useParams<{ projectId: string }>()
+  const [showPromptIde, setShowPromptIde] = useState(false)
   const queryClient = useQueryClient()
   const setCurrentProject = useProjectStore((s) => s.setCurrentProject)
   const selectedKeyframeId = useProjectStore((s) => s.selectedKeyframeId)
@@ -621,15 +623,30 @@ export default function StoryboardView() {
 
       {/* Detail side panel */}
       {selectedKeyframe && (
-        <div className="w-80 border-l border-border bg-bg-surface overflow-auto flex-shrink-0">
+        <div className={`${showPromptIde ? 'w-[560px]' : 'w-80'} border-l border-border bg-bg-surface overflow-auto flex-shrink-0`}>
           <div className="p-4">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-semibold text-text-primary">Keyframe Details</h3>
+              <button
+                onClick={() => setShowPromptIde(!showPromptIde)}
+                className={`ml-auto mr-2 px-2 py-0.5 text-xs rounded-btn border ${showPromptIde ? 'border-accent text-accent' : 'border-border text-text-muted'}`}
+              >
+                H3 Prompt IDE
+              </button>
               <button onClick={() => setSelectedKeyframe(null)} className="text-text-muted hover:text-text-primary">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
+            {showPromptIde && projectId && (
+              <div className="mb-4 pb-4 border-b border-border">
+                <PromptIDE
+                  target={{ kind: 'keyframe', projectId, id: selectedKeyframe.id }}
+                  row={selectedKeyframe}
+                  onChanged={() => queryClient.invalidateQueries({ queryKey: ['keyframes', projectId] })}
+                />
+              </div>
+            )}
             <div className="space-y-3">
               <div>
                 <label className="text-xs text-text-muted block mb-1">Order Index</label>

@@ -9,7 +9,10 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, Check, Dices, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
+import { AlertTriangle, Captions, Check, Dices, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
+import PromptIDE from '@/components/prompt/PromptIDE'
+import LoraSlots from '@/components/timeline/LoraSlots'
+import { apiProblems, transcribe } from '@/api/promptIde'
 import { fetchAssetAsBlob, listAssets } from '@/api/assets'
 import {
   CORE_OPERATION_LABELS, DRIFT_LIMIT, H3_FRAME_CHOICES, OVERLAP_CHOICES, continueClip, promotePreview,
@@ -71,6 +74,7 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   const [prompt, setPrompt] = useState<string>('')
   const [resetMethod, setResetMethod] = useState<'pinned_last_frame' | 'camera_away'>('pinned_last_frame')
   const [resetAsset, setResetAsset] = useState<string>('')
+  const [section, setSection] = useState<'none' | 'prompt' | 'loras'>('none')
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
   const takes: string[] = clip.preview_asset_ids || []
   const operation = clip.core_operation || 'generate_shot'
@@ -117,6 +121,12 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
     onError: onError('Could not set the quality reset'),
   })
 
+  const captions = useMutation({
+    mutationFn: () => transcribe(projectId, { asset_id: clip.output_asset_id, offset_ms: clip.start_ms || 0 }),
+    onSuccess: () => { toast.success('Transcription queued on a caption track'); queryClient.invalidateQueries({ queryKey: ['tracks', projectId] }) },
+    onError: (err) => toast.error(apiProblems(err)[0] || 'Could not start the transcription'),
+  })
+
   const busy = clip.render_state === 'rendering'
   const btn = 'flex items-center gap-1 px-2 py-1 border border-border rounded-btn hover:bg-bg-subtle disabled:opacity-50'
   return (
@@ -140,11 +150,37 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
           >
             <Maximize2 className="w-3 h-3" /> Stage-2 (spatial fallback)
           </button>
+          <button
+            onClick={() => captions.mutate()}
+            disabled={!clip.output_asset_id || captions.isPending}
+            className={btn}
+            title="Speech to text for this shot's output, onto a caption track"
+          >
+            <Captions className="w-3 h-3" /> Captions
+          </button>
           <button onClick={onClose} className="text-text-muted hover:text-text-primary" title="Close">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
+
+      <div className="flex gap-2">
+        {(['prompt', 'loras'] as const).map((k) => (
+          <button
+            key={k}
+            onClick={() => setSection(section === k ? 'none' : k)}
+            className={`px-2 py-0.5 rounded-btn border ${section === k ? 'border-accent text-accent' : 'border-border text-text-muted'}`}
+          >
+            {k === 'prompt' ? 'Prompt IDE' : 'LoRAs'}
+          </button>
+        ))}
+      </div>
+      {section === 'prompt' && (
+        <div className="max-w-3xl">
+          <PromptIDE target={{ kind: 'videoclip', projectId, id: clip.id }} row={clip} onChanged={refresh} />
+        </div>
+      )}
+      {section === 'loras' && <div className="max-w-3xl"><LoraSlots projectId={projectId} clip={clip} /></div>}
 
       {takes.length > 0 && (
         <div className="grid grid-cols-3 gap-2 max-w-3xl">
