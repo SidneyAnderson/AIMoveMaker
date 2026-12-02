@@ -2,11 +2,15 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.dependencies import get_current_active_user
 from backend.models.user import User
+from backend.services import shot_service
 from backend.schemas.timeline import AudioClipCreate, AudioClipListResponse, AudioClipResponse, AudioClipUpdate
 from backend.services.timeline_service import (
     create_audio_clip, delete_audio_clip, get_audio_clip,
@@ -66,3 +70,22 @@ async def delete_audio_clip_endpoint(
 ):
     await delete_audio_clip(db, clip_id)
     return None
+
+
+class DialogueCloneBody(BaseModel):
+    video_clip_id: str
+
+
+@router.post("/{clip_id}/dialogue-clone")
+async def dialogue_clone_endpoint(
+    project_id: str,
+    clip_id: str,
+    body: DialogueCloneBody,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Use this clip's rendered audio as the voice reference of a Continue / Edit / Keep consistent shot."""
+    audio, video = await shot_service.dialogue_clone(db, project_id, clip_id, body.video_clip_id)
+    return JSONResponse(jsonable_encoder({"audio_clip": AudioClipResponse.model_validate(audio).model_dump(),
+                                          "video_clip_id": video.id,
+                                          "voice_reference_asset_id": video.params.get("voice_reference_asset_id")}))

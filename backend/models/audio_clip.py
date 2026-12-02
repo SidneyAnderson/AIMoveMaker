@@ -54,6 +54,9 @@ class AudioClip(Base):
     sync_mode: Mapped[str] = mapped_column(
         Enum("free", "locked", name="sync_mode_enum"), default="free", nullable=False
     )
+    # Phase 3: this clip is the voice reference of a Ref2VA shot (H3 audio reference); forced_latent is TBD (stored).
+    dialogue_cloned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    forced_latent: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

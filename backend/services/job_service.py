@@ -72,7 +72,18 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     if clip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video clip not found")
 
-    operation, request, trace = plan_for_clip(project, clip)
+    # Phase 3: a run may override the clip's operation (reroll-upscale runs restore_refine on the clip's output) and
+    # its options; Seed Hunter previews only for video_preview jobs.
+    override = data.pop("operation_override", None)
+    extra = data.pop("options", None) or {}
+    operation, request, trace = plan_for_clip(project, clip, operation_override=override)
+    request.options.update(extra)
+    if data.get("type") == "video_preview":
+        from backend.config import get_settings
+
+        request.options["previews"] = int(request.options.get("previews") or get_settings().H3_SEED_HUNTER_PREVIEWS)
+    else:
+        request.options.pop("previews", None)
 
     from backend.services.preflight_service import preflight_clip
 

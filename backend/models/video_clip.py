@@ -79,6 +79,12 @@ class VideoClip(Base):
     cfg_scale: Mapped[float | None] = mapped_column(Float, nullable=True)
     params: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=False)
 
+    # Phase 3: Seed Hunter previews and continuation.
+    preview_seeds_json: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [{seed, asset_id, ...}]
+    selected_preview: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overlap_frames: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    drift_counter: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+
     # ControlNet
     cn_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     cn_type: Mapped[str | None] = mapped_column(

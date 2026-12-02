@@ -92,7 +92,7 @@ def test_variant_sets_steps_and_trace(gates):
     assert (t.base_variant, t.steps) == ("quality", 20)
 
 
-def test_run_is_not_ready_until_phase3():
+def test_run_needs_the_worker_context():
     with pytest.raises(EngineNotReady) as exc:
         get_adapter("minimax_h3").run(CoreOperation.generate_shot, _req())
     assert exc.value.error_code == "engine_not_ready"

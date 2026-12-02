@@ -5,8 +5,8 @@ ref2va) for continue, edit and keep-consistent when Phase 0 gate `h3_ref2va` pas
 (Context-IR and Regenerate-2K are not in the open release). Fallbacks use only H3 plus ffmpeg / RIFE / the registered
 spatial upscaler (CORE-04, CORE-05) and never call ComfyUI or another family.
 
-Phase 1 implements plan(). run() lands in Phase 3 with the Diffusers ModularPipeline + ModelOpt NVFP4 worker
-(v1.5 B5); until then it raises EngineNotReady.
+plan() chooses the route (Phase 1); run() executes it through engines.h3_worker on the Diffusers ModularPipeline +
+ModelOpt NVFP4 runtime (Phase 3, v1.5 B5).
 """
 from backend.core_video import H3_DEFAULT_BASE_VARIANT, H3_VARIANT_DEFAULT_STEPS
 from backend.pipelines.adapters.base import (
@@ -54,7 +54,12 @@ class MiniMaxH3Adapter:
         # keep_consistent fallback: one reference as the first frame; multi-reference identity is not claimed.
         return trace("h3.fl2va.reference_as_first_frame", False, "fl2va", "fl2va", REF2VA_GATE, reason)
 
-    def run(self, operation: CoreOperation, request: ShotRequest) -> RouteResult:
-        raise EngineNotReady("engine_not_ready",
-                             "The H3 generation worker lands in Phase 3. The route was planned but not executed.",
-                             {"core_operation": operation.value})
+    def run(self, operation: CoreOperation, request: ShotRequest, ctx=None) -> RouteResult:
+        """Execute on the gpu_h3 worker (Phase 3). `ctx` is an engines.h3_worker.RunContext; the caller holds the
+        GPU mutex. The route is re-planned here so a gate result that changed since the API call is honoured."""
+        if ctx is None:
+            raise EngineNotReady("engine_not_ready", "The H3 adapter runs only inside the gpu_h3 worker.",
+                                 {"core_operation": operation.value})
+        from backend.engines.h3_worker import H3Worker
+
+        return H3Worker(ctx).execute(operation, request, self.plan(operation, request))

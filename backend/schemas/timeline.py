@@ -185,6 +185,10 @@ class VideoClipResponse(BaseModel):
     output_audio_asset_id: str | None = None
     edit_in_ms: int | None = None
     edit_out_ms: int | None = None
+    preview_seeds_json: list | None = None
+    selected_preview: int | None = None
+    overlap_frames: int | None = None
+    drift_counter: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -261,6 +265,8 @@ class AudioClipResponse(BaseModel):
     loop: bool
     sync_to_asset_id: str | None = None
     sync_mode: str
+    dialogue_cloned: bool = False
+    forced_latent: bool = False
     created_at: datetime
     updated_at: datetime
 
