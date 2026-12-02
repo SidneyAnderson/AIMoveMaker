@@ -62,6 +62,23 @@ async def db_session(test_engine):
         await session.rollback()
 
 
+REAL_DISPATCH = None
+
+
+@pytest.fixture(autouse=True)
+def dispatched(monkeypatch):
+    """Record Celery dispatches instead of needing Redis. Tests that need the real path restore REAL_DISPATCH."""
+    global REAL_DISPATCH
+    from backend import task_dispatch
+
+    REAL_DISPATCH = REAL_DISPATCH or task_dispatch.dispatch
+    calls: list[dict] = []
+    monkeypatch.setattr(task_dispatch, "dispatch",
+                        lambda name, args, queue, priority=None: calls.append(
+                            {"task": name, "args": args, "queue": queue, "priority": priority}))
+    return calls
+
+
 @pytest.fixture
 async def h3_profile(db_session):
     """The shipped h3_default workflow profile (seeded by migration c4e1a9b2d7f3)."""

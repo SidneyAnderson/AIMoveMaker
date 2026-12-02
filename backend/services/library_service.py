@@ -85,12 +85,9 @@ async def start_scan(db: AsyncSession, user: User, root_id: str | None = None) -
               source_entity_id=root_id or "all", celery_queue="import_cpu", priority="low")
     db.add(job)
     await db.flush()
-    try:
-        from backend.celery_app import celery_app
+    from backend import task_dispatch
 
-        celery_app.send_task("import.scan_library", args=[job.id], queue="import_cpu")
-    except Exception:
-        pass  # Celery not available (e.g., tests); run_scan_job can be called directly
+    task_dispatch.dispatch("import.scan_library", [job.id], queue="import_cpu")  # 503 when Redis is down
     return job
 
 

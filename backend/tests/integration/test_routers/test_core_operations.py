@@ -73,7 +73,7 @@ async def test_clip_rules(client, db_session, h3_profile):
 
 
 @pytest.mark.asyncio
-async def test_job_routing_and_redaction(client, db_session, h3_profile, tmp_path, monkeypatch):
+async def test_job_routing_and_redaction(client, db_session, h3_profile, tmp_path, monkeypatch, dispatched):
     admin, engineer, creative, pid, track_id = await _setup(client, db_session, h3_profile)
     await seed_h3_pack(db_session, admin, tmp_path, monkeypatch)
     act_as(engineer)
@@ -94,6 +94,10 @@ async def test_job_routing_and_redaction(client, db_session, h3_profile, tmp_pat
     assert job["celery_queue"] == "gpu_h3" and job["core_operation"] == "keep_consistent"
     assert job["route_trace"]["native"] is True and job["route_trace"]["partition"] == "ref2va"  # gate passed
     assert job["route_trace"]["base_variant"] == "turbo4"
+    sent = dispatched[-1]
+    assert (sent["task"], sent["queue"], sent["args"][1], sent["args"][2]) == (
+        "h3.run_core_operation", "gpu_h3", "minimax_h3", "keep_consistent")
+    assert not any(d["task"] == "tasks.video_generation" for d in dispatched)  # never the v1 LTX/WAN task
 
     act_as(creative)
     seen = (await client.get(f"/api/jobs/{job['id']}")).json()

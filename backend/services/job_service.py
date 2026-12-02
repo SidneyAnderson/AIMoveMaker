@@ -91,16 +91,13 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     clip.job_id = job.id
     await db.flush()
 
-    try:
-        from backend.celery_app import celery_app
-        from backend.tasks.generation_tasks import _get_queue
+    from backend import task_dispatch
 
-        priority = {"high": 9, "medium": 7, "normal": 5, "low": 2}.get(job.priority, 5)
-        celery_app.send_task("h3.run_core_operation",
-                             args=[job.id, project.core_video_model, operation.value, asdict(request)],
-                             queue=job.celery_queue, priority=priority)
-    except Exception:
-        pass  # Celery not available (e.g., tests)
+    priority = {"high": 9, "medium": 7, "normal": 5, "low": 2}.get(job.priority, 5)
+    # 503 redis_unavailable when the queue is down; the transaction then rolls back (A4.6).
+    task_dispatch.dispatch("h3.run_core_operation",
+                           [job.id, project.core_video_model, operation.value, asdict(request)],
+                           queue=job.celery_queue, priority=priority)
     return job
 
 
@@ -140,21 +137,13 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     db.add(job)
     await db.flush()
 
-    # Dispatch to Celery queue
-    try:
-        from backend.tasks.generation_tasks import TASK_REGISTRY, _get_queue
+    # Dispatch to Celery queue. Redis down: 503 redis_unavailable and the job row rolls back (v1.4 A4.6).
+    from backend import task_dispatch
+    from backend.tasks.generation_tasks import TASK_REGISTRY, _get_queue
 
-        task_name = TASK_REGISTRY.get(job.type)
-        if task_name:
-            from backend.celery_app import celery_app
-            queue = _get_queue(job.priority)
-            celery_app.send_task(
-                task_name,
-                args=[job.id, data],
-                queue=queue,
-            )
-    except Exception:
-        pass  # Celery not available (e.g., tests)
+    task_name = TASK_REGISTRY.get(job.type)
+    if task_name:
+        task_dispatch.dispatch(task_name, [job.id, data], queue=_get_queue(job.priority))
 
     return job
 

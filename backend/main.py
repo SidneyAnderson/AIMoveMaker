@@ -114,6 +114,18 @@ def create_app() -> FastAPI:
     api.include_router(hardware.router)
     api.include_router(workflow_profiles.router)
 
+    @api.get("/health", tags=["Health"])
+    async def health():
+        """v1.4 A4.6: the process fails its health check while Redis is unreachable."""
+        from fastapi.responses import JSONResponse
+
+        from backend.task_dispatch import redis_available
+
+        ok = redis_available()
+        return JSONResponse({"status": "ok" if ok else "degraded", "redis": ok,
+                             **({} if ok else {"error_code": "redis_unavailable"})},
+                            status_code=200 if ok else 503)
+
     app.include_router(api)
 
     # ── Static file serving (production) ────────────────────────────────
