@@ -1,19 +1,37 @@
-"""VideoClips router with auth."""
+"""VideoClips router with auth.
+
+Phase 1 (v1.4 A5 PROFILE-04, A8.4, A19 CORE-01/03; v1.5): clips carry a user-facing `core_operation`; the API checks
+them against the project's lock, and `mode` (an internal route) is left out of Creative and Viewer responses.
+"""
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.dependencies import get_current_active_user
 from backend.models.user import User
 from backend.schemas.timeline import VideoClipCreate, VideoClipListResponse, VideoClipResponse, VideoClipUpdate
+from backend.services.project_service import get_project
+from backend.services.routing_service import can_see_internal_routes, validate_clip
 from backend.services.timeline_service import (
     create_video_clip, delete_video_clip, get_video_clip,
     list_video_clips, update_video_clip,
 )
 
 router = APIRouter(prefix="/projects/{project_id}/videoclips", tags=["Video Clips"])
+
+INTERNAL_FIELDS = {"mode"}
+
+
+def _clip_payload(clip, internal: bool) -> dict:
+    data = VideoClipResponse.model_validate(clip).model_dump()
+    if not internal:
+        for key in INTERNAL_FIELDS:
+            data.pop(key, None)
+    return jsonable_encoder(data)
 
 
 @router.get("/", response_model=VideoClipListResponse)
@@ -23,7 +41,9 @@ async def list_video_clips_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     clips, total = await list_video_clips(db, project_id)
-    return VideoClipListResponse(items=clips, total=total)
+    internal = await can_see_internal_routes(db, current_user, project_id)
+    return JSONResponse({"items": [_clip_payload(c, internal) for c in clips], "total": total, "page": 1,
+                         "page_size": 100, "pages": 1})
 
 
 @router.post("/", response_model=VideoClipResponse, status_code=status.HTTP_201_CREATED)
@@ -33,7 +53,13 @@ async def create_video_clip_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await create_video_clip(db, body.model_dump())
+    project = await get_project(db, project_id)
+    data = body.model_dump()
+    await validate_clip(db, project, data)
+    data = {k: v for k, v in data.items() if v is not None}
+    clip = await create_video_clip(db, data)
+    internal = await can_see_internal_routes(db, current_user, project_id)
+    return JSONResponse(_clip_payload(clip, internal), status_code=status.HTTP_201_CREATED)
 
 
 @router.get("/{clip_id}", response_model=VideoClipResponse)
@@ -43,7 +69,8 @@ async def get_video_clip_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await get_video_clip(db, clip_id)
+    clip = await get_video_clip(db, clip_id)
+    return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 
 
 @router.patch("/{clip_id}", response_model=VideoClipResponse)
@@ -54,7 +81,11 @@ async def update_video_clip_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await update_video_clip(db, clip_id, body.model_dump(exclude_unset=True))
+    project = await get_project(db, project_id)
+    data = body.model_dump(exclude_unset=True)
+    await validate_clip(db, project, data)
+    clip = await update_video_clip(db, clip_id, data)
+    return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 
 
 @router.delete("/{clip_id}", status_code=status.HTTP_204_NO_CONTENT)

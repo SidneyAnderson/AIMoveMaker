@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     # Webhook for advanced notifications (outbound)
     WEBHOOK_URL: str = ""
 
+    # Phase 0 results consumed by the router and the registry seed (v1.4 A19.2). Empty = <repo>/phase0/results.
+    PHASE0_RESULTS_DIR: str = ""
+
+    # GPU mutex (v1.4 QUEUE-03): lock TTL, heartbeat interval, and how long a task waits to acquire.
+    GPU_MUTEX_TTL_S: int = 120
+    GPU_MUTEX_HEARTBEAT_S: int = 30
+    GPU_MUTEX_WAIT_S: int = 3600
+
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 
 
