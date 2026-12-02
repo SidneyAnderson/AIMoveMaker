@@ -69,7 +69,20 @@ warn_mnt "The install root" "$ROOT"
 # ---------------------------------------------------------------------------
 # 1. System packages: native Redis (INSTALL-02), ffmpeg, rsync, Python, Node
 # ---------------------------------------------------------------------------
+# The spec asks for Redis 7 (v1 3.4). Ubuntu 22.04 ships 6.0, so add the official Redis APT source when the
+# distro candidate is older than 7. Still a native package: no Docker.
+ensure_redis7_source() {
+    local major
+    major="$(apt-cache policy redis-server 2>/dev/null | awk '/Candidate:/{print $2}' | sed -E 's/^[0-9]+://' | cut -d. -f1)"
+    if [[ -n "$major" && "$major" =~ ^[0-9]+$ && "$major" -ge 7 ]]; then return; fi
+    info "Adding the official Redis APT source (the distro package is older than Redis 7)..."
+    run $SUDO apt-get install -y -qq curl gpg lsb-release
+    run bash -c "curl -fsSL https://packages.redis.io/gpg | $SUDO gpg --dearmor --yes -o /usr/share/keyrings/redis-archive-keyring.gpg"
+    run bash -c "echo 'deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs 2>/dev/null || echo jammy) main' | $SUDO tee /etc/apt/sources.list.d/redis.list >/dev/null"
+}
+
 if ! $SKIP_APT; then
+    ensure_redis7_source
     info "Installing system packages (redis-server, ffmpeg, rsync, python3.11, nodejs)..."
     run $SUDO apt-get update -qq
     run $SUDO apt-get install -y -qq redis-server ffmpeg rsync python3.11 python3.11-venv python3.11-dev \
@@ -82,8 +95,14 @@ fi
 # ---------------------------------------------------------------------------
 # 2. Start Redis natively (INSTALL-02, INSTALL-04). No Docker.
 # ---------------------------------------------------------------------------
+redis_version_note() {
+    local v; v="$(redis-server --version 2>/dev/null | sed -nE 's/.*v=([0-9]+)[.]([0-9.]+).*/\1.\2/p')"
+    if [[ "${v%%.*}" =~ ^[0-9]+$ && "${v%%.*}" -lt 7 ]]; then
+        warn "Redis $v is running; the spec asks for Redis 7. Re-run this installer without --skip-apt to upgrade."
+    fi
+}
 start_redis() {
-    if redis-cli ping &>/dev/null; then info "Redis: running"; return; fi
+    if redis-cli ping &>/dev/null; then info "Redis: running"; redis_version_note; return; fi
     if [[ "$(ps -p 1 -o comm= 2>/dev/null)" == "systemd" ]]; then
         run $SUDO systemctl enable --now redis-server
     else

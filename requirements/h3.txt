@@ -1,7 +1,7 @@
 # H3 GPU worker venv (.venvs/h3): gpu_h3 queue. Pins are the versions measured on the RTX 5090 in Phase 0 to 3
 # (December 2026). torch comes from the CUDA 12.8 wheel index.
 --extra-index-url https://download.pytorch.org/whl/cu128
--r ../requirements.txt
+-r base.txt
 torch==2.11.0+cu128
 torchvision==0.26.0+cu128
 torchaudio==2.11.0+cu128
@@ -14,3 +14,5 @@ safetensors==0.8.0
 sentencepiece==0.2.3
 huggingface-hub==2.5.0
 av==18.1.1
+numpy==2.4.6
+pillow==13.0.0

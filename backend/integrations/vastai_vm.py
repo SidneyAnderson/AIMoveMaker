@@ -45,11 +45,21 @@ class VastOffer:
     cuda_version: str
     price_per_hr_usd: float
     reliability: float
+    inet_up_cost_per_gb: float = 0.0     # what the host charges per GB the instance sends
+    inet_down_cost_per_gb: float = 0.0   # per GB the instance receives (our uploads, its own downloads)
+    disk_gb: float = 0.0
+    location: str = ""
 
     def as_dict(self) -> dict:
         return {"instance_id": self.offer_id, "gpu_name": self.gpu_name, "gpu_ram_mb": self.gpu_ram_mb,
                 "num_gpus": self.num_gpus, "cuda_version": self.cuda_version,
-                "price_per_hr_usd": self.price_per_hr_usd, "reliability": self.reliability}
+                "price_per_hr_usd": self.price_per_hr_usd, "reliability": self.reliability,
+                "location": self.location}
+
+    def estimate_usd(self, minutes: float, gb_in: float = 0.0, gb_out: float = 0.0) -> float:
+        """Hourly rate times the estimated duration, plus the host's bandwidth charges (v1 6.4.1 estimate)."""
+        return round(self.price_per_hr_usd * minutes / 60 + gb_in * self.inet_down_cost_per_gb
+                     + gb_out * self.inet_up_cost_per_gb, 4)
 
 
 class VastClient:
@@ -74,14 +84,29 @@ class VastClient:
             raise VastError("vastai_unavailable", f"Vast.ai answered HTTP {r.status_code} for {path.split('/')[1]}.")
         return r.json() if r.content else {}
 
-    def search_offers(self, min_vram_mb: int, min_cuda: float = 12.8, limit: int = 3) -> list[VastOffer]:
+    def search_offers(self, min_vram_mb: int, min_cuda: float = 12.8, limit: int = 3,
+                      gpu_names: list[str] | None = None, min_reliability: float = 0.0, min_disk_gb: float = 0.0,
+                      verified_only: bool = False) -> list[VastOffer]:
+        """v1 9.5: gpu_ram >= min_vram, cuda >= min_cuda, rentable, cheapest first. The optional filters narrow the
+        search to hosts worth renting for H3 (the measured GPU, reliable, verified, enough disk)."""
         body = {"gpu_ram": {"gte": int(min_vram_mb)}, "cuda_max_good": {"gte": min_cuda},
                 "rentable": {"eq": True}, "type": "ondemand", "order": [["dph_total", "asc"]], "limit": limit}
+        if gpu_names:
+            body.update(gpu_name={"in": list(gpu_names)}, num_gpus={"eq": 1})
+        if min_reliability:
+            body["reliability"] = {"gte": min_reliability}
+        if min_disk_gb:
+            body["disk_space"] = {"gte": min_disk_gb}
+        if verified_only:
+            body["verified"] = {"eq": True}
         offers = self._call("POST", "/bundles/", json=body).get("offers") or []
         return [VastOffer(offer_id=str(o["id"]), gpu_name=str(o.get("gpu_name", "")),
                           gpu_ram_mb=int(o.get("gpu_ram") or 0), num_gpus=int(o.get("num_gpus") or 1),
                           cuda_version=str(o.get("cuda_max_good", "")), price_per_hr_usd=float(o.get("dph_total") or 0),
-                          reliability=float(o.get("reliability", o.get("reliability2", 0)) or 0))
+                          reliability=float(o.get("reliability2", o.get("reliability", 0)) or 0),
+                          inet_up_cost_per_gb=float(o.get("inet_up_cost") or 0),
+                          inet_down_cost_per_gb=float(o.get("inet_down_cost") or 0),
+                          disk_gb=float(o.get("disk_space") or 0), location=str(o.get("geolocation") or ""))
                 for o in offers[:limit]]
 
     def create_instance(self, offer_id: str, image: str, disk_gb: int, onstart: str = "", label: str = "") -> str:
@@ -119,8 +144,41 @@ class VastClient:
 Runner = Callable[[list[str]], "subprocess.CompletedProcess"]
 
 
-def _default_runner(args: list[str]):
-    return subprocess.run(args, capture_output=True, text=True, timeout=6 * 3600)
+def _default_runner(args: list[str], timeout: float | None = None):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout or 6 * 3600)
+
+
+def budget_runner(run: "Runner", started: float, dph: float, budget_usd: float) -> "Runner":
+    """Wrap a runner so every command stops when the spend cap would be reached: the time left is
+    (budget / hourly rate) minus the time already used. Raises vastai_budget_exceeded."""
+    import inspect
+
+    try:
+        takes_timeout = "timeout" in inspect.signature(run).parameters
+    except (TypeError, ValueError):
+        takes_timeout = False
+
+    def guarded(args: list[str]):
+        left = budget_usd / max(dph, 1e-6) * 3600 - (time.time() - started)
+        if left <= 0:
+            raise VastError("vastai_budget_exceeded", f"The ${budget_usd:.2f} spend cap was reached.")
+        try:
+            return run(args, timeout=left) if takes_timeout else run(args)
+        except subprocess.TimeoutExpired as exc:
+            raise VastError("vastai_budget_exceeded", f"The ${budget_usd:.2f} spend cap was reached.") from exc
+    return guarded
+
+
+def ssh_target(inst: dict, key_path: str) -> "SshTarget":
+    """Direct SSH (public IP and the mapped port 22) when the instance exposes it; otherwise Vast's SSH proxy. Direct
+    matters for multi-gigabyte rsync: the proxy is slower."""
+    try:
+        port = int((inst.get("ports") or {})["22/tcp"][0]["HostPort"])
+        if inst.get("public_ipaddr"):
+            return SshTarget(host=str(inst["public_ipaddr"]).strip(), port=port, key_path=key_path)
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    return SshTarget(host=inst["ssh_host"], port=int(inst["ssh_port"]), key_path=key_path)
 
 
 @dataclass
@@ -157,12 +215,14 @@ def tree_size(paths: list[str]) -> int:
     return total
 
 
-def push(target: SshTarget, local_paths: list[str], remote_dir: str, run: Runner = _default_runner) -> Transfer:
+def push(target: SshTarget, local_paths: list[str], remote_dir: str, run: Runner = _default_runner,
+         excludes: tuple[str, ...] = ()) -> Transfer:
     """rsync to the instance; size and duration are logged (6.4 step 5)."""
     t0 = time.time()
     run([*target.ssh_base(), f"mkdir -p {shlex.quote(remote_dir)}"])
+    flags = [f"--exclude={e}" for e in excludes]
     for p in local_paths:
-        r = run(["rsync", "-a", "--partial", "-e", target.rsync_shell(), p,
+        r = run(["rsync", "-a", "--partial", *flags, "-e", target.rsync_shell(), p,
                  f"{target.user}@{target.host}:{remote_dir}/"])
         if r.returncode != 0:
             raise VastError("vastai_transfer_failed", f"rsync to the instance failed for {Path(p).name}.")

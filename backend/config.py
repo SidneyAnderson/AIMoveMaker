@@ -83,15 +83,26 @@ class Settings(BaseSettings):
     # script prepare the instance's Python environment (owner review: no image is measured yet).
     VASTAI_SSH_KEY_PATH: str = ""
     VASTAI_IMAGE: str = "pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime"
-    # onstart prepares the instance, then touches the ready marker the worker waits for before transferring.
-    VASTAI_ONSTART: str = (
-        "apt-get update -qq && apt-get install -y -qq ffmpeg rsync && "
-        "pip install -q 'diffusers>=0.43' transformers accelerate nvidia-modelopt sqlalchemy pydantic-settings "
-        "loguru fastapi httpx av pillow numpy celery redis && touch /root/.aimm_ready")
+    # onstart installs ffmpeg and rsync, then touches the ready marker the worker waits for. The Python packages
+    # are installed over SSH from requirements/h3.txt after the code is pushed, so the versions are the pinned ones.
+    VASTAI_ONSTART: str = "apt-get update -qq && apt-get install -y -qq ffmpeg rsync && touch /root/.aimm_ready"
     VASTAI_DISK_GB: int = 120
     VASTAI_START_TIMEOUT_S: float = 900.0
     VASTAI_REMOTE_ROOT: str = "/workspace/aimm"
-    VASTAI_REMOTE_PYTHON: str = "python3"
+    VASTAI_REMOTE_PYTHON: str = "python"
+    # Offer search (Phase 5 live prep): H3 with NVFP4 weights is measured only on the RTX 5090, so offers default to
+    # that GPU on verified, reliable hosts. Empty VASTAI_GPU_NAMES searches every GPU with enough VRAM (v1 9.5).
+    VASTAI_GPU_NAMES: str = "RTX 5090"
+    VASTAI_MIN_RELIABILITY: float = 0.98
+    VASTAI_VERIFIED_ONLY: bool = True
+    # Hard spend cap per burst job in USD: every remote step stops when hourly rate x elapsed time would pass it,
+    # and the instance is destroyed (owner cap of December 2, 2026).
+    VASTAI_MAX_USD_PER_JOB: float = 10.0
+    # The instance fetches the H3 VAEs, tokenizer and configs from Hugging Face itself (about 10.5 GB at datacenter
+    # speed) instead of receiving the local 197 GB model folder. The NVFP4 checkpoints exist only locally and are
+    # uploaded. "upload" sends the needed parts of H3_MODEL_DIR instead.
+    VASTAI_H3_MODEL_SOURCE: str = "hf"
+    VASTAI_H3_HF_REPO: str = "MiniMaxAI/MiniMax-H3"
 
     # Phase 4 audio and mask tools (Note N5 to N7): folder holding whisper-large-v3-turbo, Qwen3-ASR-1.7B,
     # Qwen3-ForcedAligner-0.6B, VoxCPM2, sam3.1. Run in the audio venv (gpu_audio queue).

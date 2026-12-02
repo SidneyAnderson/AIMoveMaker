@@ -14,8 +14,10 @@ def test_install_dry_run_starts_native_redis_and_engine_venvs():
                          cwd=ROOT, timeout=60)
     assert out.returncode == 0, out.stderr
     text = out.stdout
-    assert "redis-server" in text and ("systemctl enable --now redis-server" in text
-                                       or "service redis-server start" in text)
+    # Redis is installed natively and then started, or reported as already running
+    assert "apt-get install -y -qq redis-server" in text
+    assert any(line in text for line in ("systemctl enable --now redis-server", "service redis-server start",
+                                         "Redis: running"))
     for venv in (".venvs/h3", ".venvs/audio", ".venvs/import"):
         assert f"{venv}/bin/pip install -q -r" in text
     assert "alembic upgrade head" in text and "backend.seed" in text and "chmod 600 .env" in text
@@ -30,3 +32,12 @@ def test_no_docker_memurai_or_windows_installer():
     for rel in ("requirements/h3.txt", "requirements/audio.txt", "requirements/import.txt"):
         assert (ROOT / rel).exists()
     assert "diffusers==0.43.0" in (ROOT / "requirements/h3.txt").read_text()
+    # The engine venvs must not include the v1 requirements.txt: its diffusers 0.33 / transformers 4.46 pins conflict
+    # with the pinned GPU stacks (found before the first real install, December 2, 2026).
+    base = [line.split("==")[0].split("[")[0].strip().lower()
+            for line in (ROOT / "requirements/base.txt").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+    assert base and not {"diffusers", "transformers", "torch", "numpy"} & set(base)
+    for rel in ("requirements/h3.txt", "requirements/audio.txt"):
+        body = (ROOT / rel).read_text()
+        assert "-r base.txt" in body and "../requirements.txt" not in body, rel
