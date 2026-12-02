@@ -111,6 +111,22 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
                         {"missing_pieces": pre["missing_pieces"]})
     if pre["vram_estimate_mb"]:
         data["vram_estimate_mb"] = pre["vram_estimate_mb"]
+    offer_id = data.pop("vastai_offer_id", None)
+    if data.get("gpu_target") == "vastai":  # v1 6.4: never dispatched to the cloud without the user's confirmation
+        if not data.get("user_ack"):
+            raise_api_error(422, "vastai_ack_required", "Confirm the Vast.ai offer and its cost before sending.")
+        if not offer_id:
+            raise_api_error(422, "vastai_ack_required", "Choose one of the Vast.ai offers to send the job to.")
+        from datetime import datetime as _dt, timezone as _tz
+
+        from backend import secrets_store
+        from backend.config import get_settings as _gs
+
+        key, _ = secrets_store.resolve("VASTAI_API_KEY", None)
+        if not key or not _gs().VASTAI_SSH_KEY_PATH:
+            raise_api_error(status.HTTP_409_CONFLICT, "vastai_not_configured",
+                            "Vast.ai needs the Admin's API key and SSH key path before jobs can burst.")
+        data["user_ack_at"] = _dt.now(_tz.utc)
     data.update(celery_queue=FAMILY_QUEUE[project.core_video_model], core_operation=operation.value,
                 route_trace=trace.to_dict())
     job = Job(user_id=user_id, **data)
@@ -123,6 +139,12 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
 
     priority = {"high": 9, "medium": 7, "normal": 5, "low": 2}.get(job.priority, 5)
     # 503 redis_unavailable when the queue is down; the transaction then rolls back (A4.6).
+    if job.gpu_target == "vastai":
+        job.celery_queue = "default"  # the local GPU is not used; the instance runs the job
+        task_dispatch.dispatch("vastai.run_core_operation",
+                               [job.id, project.core_video_model, operation.value, asdict(request), offer_id],
+                               queue="default", priority=priority)
+        return job
     task_dispatch.dispatch("h3.run_core_operation",
                            [job.id, project.core_video_model, operation.value, asdict(request)],
                            queue=job.celery_queue, priority=priority)

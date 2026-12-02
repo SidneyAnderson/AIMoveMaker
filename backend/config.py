@@ -78,6 +78,21 @@ class Settings(BaseSettings):
     LLM_MODEL: str = ""
     LLM_TIMEOUT_S: float = 120.0
 
+    # Vast.ai VM worker (v1 PRD 6.4 / 9.5; Phase 5). The API key is the Admin secret VASTAI_API_KEY. The SSH key pair
+    # is the Admin's own (private key path, with `.pub` beside it); the app never creates keys. The image and onstart
+    # script prepare the instance's Python environment (owner review: no image is measured yet).
+    VASTAI_SSH_KEY_PATH: str = ""
+    VASTAI_IMAGE: str = "pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime"
+    # onstart prepares the instance, then touches the ready marker the worker waits for before transferring.
+    VASTAI_ONSTART: str = (
+        "apt-get update -qq && apt-get install -y -qq ffmpeg rsync && "
+        "pip install -q 'diffusers>=0.43' transformers accelerate nvidia-modelopt sqlalchemy pydantic-settings "
+        "loguru fastapi httpx av pillow numpy celery redis && touch /root/.aimm_ready")
+    VASTAI_DISK_GB: int = 120
+    VASTAI_START_TIMEOUT_S: float = 900.0
+    VASTAI_REMOTE_ROOT: str = "/workspace/aimm"
+    VASTAI_REMOTE_PYTHON: str = "python3"
+
     # Phase 4 audio and mask tools (Note N5 to N7): folder holding whisper-large-v3-turbo, Qwen3-ASR-1.7B,
     # Qwen3-ForcedAligner-0.6B, VoxCPM2, sam3.1. Run in the audio venv (gpu_audio queue).
     AUDIO_MODEL_ROOT: str = ""
