@@ -31,6 +31,15 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+def h3_hf_download_command(repo: str, root: str) -> str:
+    """The instance fetches the H3 files that are not uploaded (VAEs, tokenizer, configs) straight from Hugging Face.
+    Each pattern needs its own --exclude: with one flag and several values the CLI reads the rest as file names to
+    download, ignores the exclude, and fetches exactly the 125 GB that must be left out (third live run, December 2,
+    2026)."""
+    excl = " ".join(f"--exclude '{e}'" for e in H3_MODEL_EXCLUDES)
+    return f"hf download {repo} --local-dir {root}/h3_model {excl} --quiet"
+
+
 def build_payload(session: Session, job_id: str, family: str, operation: str, request: dict, remote_root: str
                   ) -> tuple[dict, list[tuple[str, str]]]:
     """Snapshot the rows the job needs, with every file path mapped to the instance. Returns (payload, files) where
@@ -180,6 +189,7 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         root = s.VASTAI_REMOTE_ROOT
         # Non-interactive SSH does not load the image's conda PATH, so every command sets it.
         path = f"export PATH={s.VASTAI_REMOTE_PATH}:$PATH && " if s.VASTAI_REMOTE_PATH else ""
+        log["ssh_tries"] = vm.wait_for_ssh(target, run)
         # Wait for the onstart script (ffmpeg, rsync) to finish.
         vm.remote_command(target, "for i in $(seq 1 180); do test -f /root/.aimm_ready && exit 0; sleep 5; done; "
                                   "exit 1", run)
@@ -204,9 +214,7 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             log["env_setup_s"] = round(time.time() - t_env, 1)
             if s.VASTAI_H3_MODEL_SOURCE == "hf":
                 t_hf = time.time()
-                excl = " ".join(f"'{e}'" for e in H3_MODEL_EXCLUDES)
-                vm.remote_command(target, f"{path}hf download {s.VASTAI_H3_HF_REPO} --local-dir {root}/h3_model "
-                                          f"--exclude {excl} --quiet", run)
+                vm.remote_command(target, f"{path}{h3_hf_download_command(s.VASTAI_H3_HF_REPO, root)}", run)
                 model = vm.Transfer(paths=[], seconds=round(time.time() - t_hf, 1))
                 log["h3_model_from_hf_s"] = model.seconds
             else:

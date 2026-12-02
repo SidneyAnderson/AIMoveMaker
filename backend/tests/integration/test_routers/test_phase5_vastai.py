@@ -102,7 +102,7 @@ class FakeInstance:
         if command.startswith("mkdir -p"):
             Path(command.split(" ", 2)[2].strip("'")).mkdir(parents=True, exist_ok=True)
             return subprocess.CompletedProcess(args, 0, "", "")
-        if "aimm_ready" in command:
+        if "aimm_ready" in command or command == "true":   # onstart wait; SSH readiness probe
             return subprocess.CompletedProcess(args, 0, "", "")
         if "backend.remote_run" in command:
             if self.fail_remote:
@@ -174,7 +174,13 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     assert not any("MiniMax-H3" in p and not p.endswith(".pth") for p in pushed)
     hf = next(c for c in inst.commands if "hf download" in c)
     assert hf.startswith("export PATH=/opt/conda/bin:$PATH && ")  # non-interactive SSH needs the conda PATH
-    assert "MiniMaxAI/MiniMax-H3" in hf and "'transformer/*.safetensors'" in hf and "'text_encoder/*.safetensors'" in hf
+    assert "MiniMaxAI/MiniMax-H3" in hf
+    # One --exclude per pattern: after a single flag the CLI reads further values as files to download and ignores
+    # the exclude, which fetched the 125 GB of bf16 weights on the third live run.
+    from backend.tasks.vastai_tasks import H3_MODEL_EXCLUDES
+    for pattern in H3_MODEL_EXCLUDES:
+        assert f"--exclude '{pattern}'" in hf
+    assert hf.count("--exclude") == len(H3_MODEL_EXCLUDES) >= 3
     assert any("pip install" in c and "requirements/h3.txt" in c for c in inst.commands)
     order = [next(i for i, c in enumerate(inst.commands) if key in c)
              for key in ("pip install", "import backend.remote_run", "hf download", "-m backend.remote_run")]
@@ -260,6 +266,23 @@ def test_budget_runner_limits_each_command():
                             "ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")
     assert (direct.host, direct.port) == ("203.0.113.7", 41022)
     assert vm.ssh_target({"ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k").host == "ssh5.vast.ai"
+
+
+def test_wait_for_ssh_retries_until_the_server_answers():
+    """A running instance may refuse SSH for a while (fourth live run): retry on ssh's own exit code 255."""
+    answers = [255, 255, 0]
+    probes, naps = [], []
+
+    def run(args):
+        probes.append(args)
+        return subprocess.CompletedProcess(args, answers.pop(0), "", "ssh: connect to host x port 1: Connection refused")
+    target = vm.SshTarget(host="203.0.113.7", port=41022, key_path="/k")
+    assert vm.wait_for_ssh(target, run, sleep=naps.append) == 3 and len(naps) == 2
+    assert probes[0][-2:] == ["root@203.0.113.7", "true"] and "ConnectTimeout=10" in probes[0]
+    with pytest.raises(vm.VastError) as exc:
+        vm.wait_for_ssh(target, lambda a: subprocess.CompletedProcess(a, 255, "", "Connection refused"),
+                        timeout_s=-1, sleep=naps.append)
+    assert exc.value.error_code == "vastai_instance_failed" and "Connection refused" in exc.value.message
 
 
 @pytest.mark.asyncio

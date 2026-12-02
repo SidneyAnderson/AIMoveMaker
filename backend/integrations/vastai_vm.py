@@ -264,6 +264,26 @@ def pull(target: SshTarget, remote_path: str, local_dir: str, run: Runner = _def
     return Transfer(paths=[local_dir], bytes=tree_size([local_dir]), seconds=round(time.time() - t0, 1))
 
 
+def wait_for_ssh(target: SshTarget, run: Runner = _default_runner, timeout_s: float = 300, poll_s: float = 10,
+                 sleep: Callable[[float], None] = time.sleep) -> int:
+    """An instance can report `running` before its SSH server accepts connections, or before the attached key is in
+    place (fourth live run, December 2, 2026: "Connection refused" 40 seconds after start). ssh exits 255 for its own
+    connection and authentication errors, so retry on 255 until the window closes. Returns the number of tries."""
+    base = target.ssh_base()
+    probe = [*base[:-1], "-o", "ConnectTimeout=10", base[-1], "true"]
+    deadline = time.monotonic() + timeout_s
+    tries = 0
+    while True:
+        tries += 1
+        r = run(probe)
+        if r.returncode != 255:
+            return tries
+        if time.monotonic() > deadline:
+            tail = (r.stderr or "").strip().splitlines()[-1:]
+            raise VastError("vastai_instance_failed", "SSH on the instance did not come up: " + " ".join(tail)[:300])
+        sleep(poll_s)
+
+
 def remote_command(target: SshTarget, command: str, run: Runner = _default_runner) -> list[dict]:
     """Run on the instance; stdout lines that are JSON objects are progress or result events."""
     r = run([*target.ssh_base(), command])
