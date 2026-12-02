@@ -1,0 +1,141 @@
+{
+  "model_key": "flux_3_image_klein",
+  "test_date": "2026-11-29T00:45:55.771743+00:00",
+  "pytorch": "2.11.0+cu128",
+  "steps": 16,
+  "size": 1024,
+  "test_prompts": [
+    "A weathered fisherman mending nets on a wooden dock at dawn, soft fog over the harbor, 35mm film, shallow depth of field",
+    "Interior of a 1970s diner at night, neon reflections on chrome, a waitress pouring coffee, cinematic lighting",
+    "A lone rider on horseback crossing a red desert canyon at golden hour, wide anamorphic shot",
+    "Close-up portrait of an elderly woman with freckles and silver hair, window light, film grain",
+    "A rain-soaked city street at night, people with umbrellas, reflections in puddles, teal and orange grade",
+    "A medieval castle on a cliff above stormy seas, lightning in the distance, epic matte painting style"
+  ],
+  "calibration_prompts": 16,
+  "kept_bf16": [
+    "*embedder*",
+    "*modulation*",
+    "*norm_out*",
+    "*proj_out*",
+    "*x_embedders*",
+    "*context_embedder*"
+  ],
+  "variants": {
+    "awq": {
+      "status": "ok",
+      "calibration_sec": 1030.1,
+      "psnr_mean": 16.57,
+      "ssim_mean": 0.5506,
+      "per_prompt": [
+        {
+          "psnr": 17.34,
+          "ssim": 0.6256
+        },
+        {
+          "psnr": 13.99,
+          "ssim": 0.425
+        },
+        {
+          "psnr": 15.97,
+          "ssim": 0.6262
+        },
+        {
+          "psnr": 17.45,
+          "ssim": 0.5427
+        },
+        {
+          "psnr": 16.09,
+          "ssim": 0.4414
+        },
+        {
+          "psnr": 18.55,
+          "ssim": 0.6429
+        }
+      ],
+      "compressed_sec_per_image": 6.27,
+      "compressed_peak_vram_gb": 15.77,
+      "transformer_bytes_gb": 3.52
+    },
+    "plain": {
+      "status": "ok",
+      "calibration_sec": 104.5,
+      "psnr_mean": 16.43,
+      "ssim_mean": 0.5307,
+      "per_prompt": [
+        {
+          "psnr": 17.55,
+          "ssim": 0.6035
+        },
+        {
+          "psnr": 13.46,
+          "ssim": 0.38
+        },
+        {
+          "psnr": 15.95,
+          "ssim": 0.6245
+        },
+        {
+          "psnr": 17.5,
+          "ssim": 0.5341
+        },
+        {
+          "psnr": 15.92,
+          "ssim": 0.4257
+        },
+        {
+          "psnr": 18.2,
+          "ssim": 0.6166
+        }
+      ],
+      "compressed_sec_per_image": 7.05,
+      "compressed_peak_vram_gb": 15.77,
+      "transformer_bytes_gb": 3.51
+    },
+    "weight_only": {
+      "status": "ok",
+      "calibration_sec": 85.4,
+      "psnr_mean": 21.69,
+      "ssim_mean": 0.7976,
+      "per_prompt": [
+        {
+          "psnr": 24.08,
+          "ssim": 0.8813
+        },
+        {
+          "psnr": 13.37,
+          "ssim": 0.4604
+        },
+        {
+          "psnr": 21.14,
+          "ssim": 0.8507
+        },
+        {
+          "psnr": 23.79,
+          "ssim": 0.8502
+        },
+        {
+          "psnr": 21.42,
+          "ssim": 0.8361
+        },
+        {
+          "psnr": 26.35,
+          "ssim": 0.9066
+        }
+      ],
+      "compressed_sec_per_image": 6.0,
+      "compressed_peak_vram_gb": 15.77,
+      "transformer_bytes_gb": 3.51
+    }
+  },
+  "bf16": {
+    "peak_vram_gb": 23.15,
+    "sec_per_image": 4.06
+  },
+  "grid_columns": [
+    "bf16",
+    "awq",
+    "plain",
+    "weight_only"
+  ]
+}

@@ -101,6 +101,41 @@ def test_gated_no_access_detection():
     return True
 
 
+def test_runtime_and_plan():
+    """Results record where they ran, and the offload planner picks the smallest plan."""
+    print("Testing runtime info and offload planning...")
+    sys.path.insert(0, str(Path(__file__).parent))
+    import vram_fit
+
+    info = vram_fit.get_runtime_info()
+    assert info["os"] in ("wsl2", "linux", "windows", "darwin"), info["os"]
+    assert "diffusers_version" in info
+
+    plan = vram_fit.choose_strategy
+    assert plan({"transformer": 12.0, "text_encoder": 8.0}, ram_gb=50, activation_gb=4) == "gpu"
+    assert plan({"transformer": 20.0, "text_encoder": 9.0}, ram_gb=50, activation_gb=4) == "model_cpu_offload"
+    assert plan({"transformer": 28.0, "transformer_2": 0.0}, ram_gb=50, activation_gb=4) == "group_offload_cpu"
+    assert plan({"transformer": 62.0, "text_encoder": 62.0}, ram_gb=50, activation_gb=8) == "group_offload_disk"
+
+    # Precision changes only the transformers, and bf16 adds no quantization kwargs.
+    vram_fit.RUN["precision"] = "bf16"
+    assert vram_fit.quant_kwargs_pipeline(["transformer"]) == {}
+    assert vram_fit.quant_kwargs_modular(["transformer"]) == {}
+    vram_fit.RUN["precision"] = "nvfp4"
+    sizes = vram_fit.planned_sizes({"transformer": 66.0, "text_encoder": 62.0})
+    assert sizes["text_encoder"] == 62.0 and sizes["transformer"] < 20.0, sizes
+    vram_fit.RUN["precision"] = "bf16"
+
+    # The spec budget is fixed; the available budget follows free VRAM at start.
+    vram_fit.RUN["vram_budget"] = "spec"
+    assert vram_fit.vram_threshold(20.0) == vram_fit.VRAM_THRESHOLD_GB
+    vram_fit.RUN["vram_budget"] = "available"
+    assert vram_fit.vram_threshold(20.0) == 18.0
+    vram_fit.RUN["vram_budget"] = "spec"
+    print("  ✅ runtime info and offload planning OK")
+    return True
+
+
 def main():
     print("Phase 0 CI Tests (CPU-only)")
     print("=" * 60)
@@ -110,6 +145,7 @@ def main():
         ("Script imports", test_imports),
         ("Results schema", test_schema),
         ("gated_no_access detection", test_gated_no_access_detection),
+        ("Runtime info and offload planning", test_runtime_and_plan),
     ]
     
     results = []

@@ -1,0 +1,90 @@
+{
+  "model_key": "krea_2_turbo_lora",
+  "model": "krea2",
+  "test_date": "2026-11-29T08:08:19.724501+00:00",
+  "pytorch": "2.11.0+cu128",
+  "steps": 8,
+  "size": 1024,
+  "lora": "/mnt/a/CodeModels/models/loras/krea2-lenovo-ultrareal/lenovo_krea2.safetensors",
+  "test_prompts": [
+    "A weathered fisherman mending nets on a wooden dock at dawn, soft fog over the harbor, 35mm film, shallow depth of field",
+    "Interior of a 1970s diner at night, neon reflections on chrome, a waitress pouring coffee, cinematic lighting",
+    "A lone rider on horseback crossing a red desert canyon at golden hour, wide anamorphic shot",
+    "Close-up portrait of an elderly woman with freckles and silver hair, window light, film grain",
+    "A rain-soaked city street at night, people with umbrellas, reflections in puddles, teal and orange grade",
+    "A medieval castle on a cliff above stormy seas, lightning in the distance, epic matte painting style"
+  ],
+  "calibration_prompts": 16,
+  "kept_bf16": [
+    "*embedder*",
+    "*modulation*",
+    "*norm_out*",
+    "*proj_out*",
+    "*x_embedders*",
+    "*context_embedder*",
+    "*img_in*",
+    "*txt_in*",
+    "*time_embed*",
+    "*time_mod_proj*",
+    "*projector*"
+  ],
+  "variants": {
+    "weight_only_awq": {
+      "status": "ok",
+      "calibration_sec": 2534.5,
+      "psnr_mean": 20.71,
+      "ssim_mean": 0.7813,
+      "per_prompt": [
+        {
+          "psnr": 20.96,
+          "ssim": 0.7908
+        },
+        {
+          "psnr": 16.76,
+          "ssim": 0.6101
+        },
+        {
+          "psnr": 16.07,
+          "ssim": 0.6821
+        },
+        {
+          "psnr": 26.98,
+          "ssim": 0.9312
+        },
+        {
+          "psnr": 20.17,
+          "ssim": 0.7929
+        },
+        {
+          "psnr": 23.33,
+          "ssim": 0.8808
+        }
+      ],
+      "lora_vs_bf16_lora": {
+        "psnr_mean": 20.01,
+        "ssim_mean": 0.7942
+      },
+      "lora_effect_vs_variant": {
+        "psnr_mean": 15.04,
+        "ssim_mean": 0.6546
+      },
+      "compressed_sec_per_image": 20.25,
+      "compressed_peak_vram_gb": 10.23,
+      "transformer_bytes_gb": 7.68
+    }
+  },
+  "bf16": {
+    "peak_vram_gb": 26.56,
+    "sec_per_image": 32.35,
+    "lora_effect_vs_bf16": {
+      "psnr_mean": 14.82,
+      "ssim_mean": 0.6493
+    }
+  },
+  "grid_columns": [
+    "bf16",
+    "bf16+lora",
+    "weight_only_awq",
+    "weight_only_awq+lora"
+  ]
+}

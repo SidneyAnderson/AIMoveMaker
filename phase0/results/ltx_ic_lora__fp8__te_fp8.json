@@ -1,0 +1,59 @@
+{
+  "model_key": "ltx_ic_lora",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0",
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "notes": "Representative Diffusers load for the LTX-2.5 Creative Lab collection (https://huggingface.co/collections/Lightricks/ltx-25-creative-lab). Vendor path is ComfyUI; a pass here is a Diffusers load plus a short render with both adapters active, not a quality claim. The same pass/fail covers the rest of the collection until a per-adapter result exists.",
+  "model_path": "/mnt/a/CodeModels/models/LTX-2.5-Diffusers",
+  "component_bf16_gb": {
+    "transformer": 37.98,
+    "text_encoder": 23.92,
+    "connectors": 6.34,
+    "vae": 1.45,
+    "audio_vae": 0.11,
+    "vocoder": 0.26,
+    "prompt_enhancer": 10.21
+  },
+  "offload_strategy": "model_cpu_offload",
+  "precision": "fp8",
+  "quantized_components": [
+    "transformer"
+  ],
+  "vram_budget": "spec",
+  "text_encoder_precision": "fp8",
+  "component_placement": null,
+  "output_resolution": "768x448x49",
+  "num_inference_steps": 4,
+  "test_date": "2026-11-29T05:25:18.121670+00:00",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "status": "fail_vram",
+  "vram_fit": false,
+  "vram_threshold_gb": 28.8,
+  "peak_vram_gb": 31.36,
+  "peak_allocated_gb": 31.25,
+  "peak_reserved_gb": 31.36,
+  "free_at_start_gb": 32.23,
+  "used_by_others_at_start_gb": 1.93,
+  "min_free_gb": 0.66,
+  "card_overflowed": false,
+  "load_time_sec": 166.0,
+  "inference_time_sec": 171.2,
+  "it_per_sec": 0.023,
+  "sample_path": "/mnt/d/AI_Projects/AIMoveMaker/phase0/results/samples/ltx_ic_lora_sample__fp8.mp4",
+  "errors": []
+}

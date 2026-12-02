@@ -1,0 +1,70 @@
+{
+  "model_key": "minimax_h3",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0",
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "notes": "FL2VA t2va workflow, 4 steps (default 50). 124 frames is the shortest legal clip (17n+5, at least 5 s at 24 fps). Generated audio is muxed into the sample. Turbo LoRA: minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors.",
+  "model_path": "/mnt/a/CodeModels/models/MiniMax-H3",
+  "component_bf16_gb": {
+    "transformer": 66.25,
+    "text_encoder": 66.71,
+    "vae": 5.21,
+    "audio_vae": 0.3
+  },
+  "offload_strategy": "per_component",
+  "precision": "nvfp4",
+  "quantized_components": [
+    "transformer"
+  ],
+  "vram_budget": "spec",
+  "text_encoder_precision": "bf16",
+  "modelopt_transformer": null,
+  "lora": "/home/sid/AIModels/loras/MiniMaxH3/Turbo/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+  "modelopt_text_encoder": null,
+  "component_placement": {
+    "transformer": "gpu",
+    "transformer_ref": "gpu",
+    "text_encoder": "group_offload_disk",
+    "vae": "group_offload_cpu",
+    "audio_vae": "gpu",
+    "default": "gpu"
+  },
+  "output_resolution": "1024x576x124",
+  "num_inference_steps": 4,
+  "test_date": "2026-11-29T12:34:28.750062+00:00",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "status": "error",
+  "vram_fit": false,
+  "vram_threshold_gb": 28.8,
+  "peak_vram_gb": 32.93,
+  "peak_allocated_gb": 30.24,
+  "peak_reserved_gb": 32.93,
+  "free_at_start_gb": 32.43,
+  "used_by_others_at_start_gb": 1.73,
+  "min_free_gb": 0.0,
+  "card_overflowed": true,
+  "load_time_sec": 1215.8,
+  "inference_time_sec": 182.8,
+  "it_per_sec": 0.022,
+  "sample_path": "/mnt/d/AI_Projects/AIMoveMaker/phase0/results/samples/minimax_h3_sample_minimax_h3_fl2v_turbo_4step_v1.0_768p_co_4step__nvfp4.mp4",
+  "errors": [
+    "Card overflowed: free VRAM reached 0.0 GB while 1.73 GB was held by other processes at start. Timing and fit are not valid. Set NVIDIA 'CUDA - Sysmem Fallback Policy' to 'Prefer No Sysmem Fallback' and re-run with GPU-heavy apps closed."
+  ],
+  "superseded_by": "minimax_h3.json",
+  "superseded_reason": "Earlier method: torchao NVFP4 applied at load and/or the turbo LoRA attached at run time, measured before 2026-11-30, when a peak-counter reset after the text-encoder stage under-reported the peak. Replaced by the ModelOpt NVFP4 converted bases."
+}

@@ -1,0 +1,68 @@
+{
+  "model_key": "h3_ref2va",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0",
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "notes": "Internal route for continue_shot, edit_shot, and keep_consistent on minimax_h3. Diffusers ModularPipeline ref2va workflow over transformer_ref, one reference image. Open release excludes Context-IR and Regenerate-2K. Failure selects the Section A19 fallback; it does not remove the core operation. 20 steps (default 50). 124 frames is the shortest legal clip (17n+5, at least 5 s at 24 fps). Generated audio is muxed into the sample. Two-stage render: the text encoder runs alone and its tensors are released before denoising. The diffusion transformer waits in system RAM during that stage and moves back to the GPU for denoising. Peak includes the encode stage (results before 2026-11-30 lost it to a peak-counter reset). Converted transformer_ref: /mnt/a/CodeModels/models/converted/MiniMax-H3/transformer_ref-modelopt-nvfp4/modelopt_nvfp4.pth.",
+  "model_path": "/mnt/a/CodeModels/models/MiniMax-H3",
+  "component_bf16_gb": {
+    "transformer_ref": 66.25,
+    "text_encoder": 66.71,
+    "vae": 5.21,
+    "audio_vae": 0.3
+  },
+  "offload_strategy": "per_component",
+  "precision": "nvfp4",
+  "quantized_components": [
+    "transformer_ref"
+  ],
+  "vram_budget": "spec",
+  "text_encoder_precision": "bf16",
+  "modelopt_transformer": "/mnt/a/CodeModels/models/converted/MiniMax-H3/transformer_ref-modelopt-nvfp4/modelopt_nvfp4.pth",
+  "lora": null,
+  "modelopt_text_encoder": "/mnt/a/CodeModels/models/converted/MiniMax-H3/text_encoder-modelopt-nvfp4/modelopt_nvfp4.pth",
+  "component_placement": {
+    "transformer": "gpu",
+    "transformer_ref": "gpu",
+    "text_encoder": "group_offload_cpu",
+    "vae": "group_offload_cpu",
+    "audio_vae": "gpu",
+    "default": "gpu"
+  },
+  "output_resolution": "1024x576x124",
+  "num_inference_steps": 20,
+  "test_date": "2026-11-30T23:44:50.415294+00:00",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "status": "pass",
+  "vram_fit": true,
+  "vram_threshold_gb": 28.8,
+  "max_used_by_others_gb": 2.35,
+  "card_shared_during_run": false,
+  "peak_vram_gb": 27.54,
+  "peak_allocated_gb": 25.97,
+  "peak_reserved_gb": 27.54,
+  "free_at_start_gb": 32.43,
+  "used_by_others_at_start_gb": 1.73,
+  "min_free_gb": 4.28,
+  "card_overflowed": false,
+  "load_time_sec": 117.1,
+  "inference_time_sec": 518.3,
+  "it_per_sec": 0.039,
+  "sample_path": "/mnt/d/AI_Projects/AIMoveMaker/phase0/results/samples/h3_ref2va_sample_modelopt__nvfp4.mp4",
+  "errors": []
+}

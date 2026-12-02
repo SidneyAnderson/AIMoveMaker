@@ -1,0 +1,105 @@
+{
+  "model_key": "flux_3_image_klein_round2",
+  "test_date": "2026-11-29T04:00:49.990628+00:00",
+  "pytorch": "2.11.0+cu128",
+  "steps": 16,
+  "size": 1024,
+  "test_prompts": [
+    "A weathered fisherman mending nets on a wooden dock at dawn, soft fog over the harbor, 35mm film, shallow depth of field",
+    "Interior of a 1970s diner at night, neon reflections on chrome, a waitress pouring coffee, cinematic lighting",
+    "A lone rider on horseback crossing a red desert canyon at golden hour, wide anamorphic shot",
+    "Close-up portrait of an elderly woman with freckles and silver hair, window light, film grain",
+    "A rain-soaked city street at night, people with umbrellas, reflections in puddles, teal and orange grade",
+    "A medieval castle on a cliff above stormy seas, lightning in the distance, epic matte painting style"
+  ],
+  "calibration_prompts": 16,
+  "kept_bf16": [
+    "*embedder*",
+    "*modulation*",
+    "*norm_out*",
+    "*proj_out*",
+    "*x_embedders*",
+    "*context_embedder*"
+  ],
+  "variants": {
+    "weight_only_awq": {
+      "status": "ok",
+      "calibration_sec": 972.8,
+      "psnr_mean": 22.31,
+      "ssim_mean": 0.8089,
+      "per_prompt": [
+        {
+          "psnr": 20.61,
+          "ssim": 0.8279
+        },
+        {
+          "psnr": 13.86,
+          "ssim": 0.4881
+        },
+        {
+          "psnr": 25.75,
+          "ssim": 0.9149
+        },
+        {
+          "psnr": 27.11,
+          "ssim": 0.9164
+        },
+        {
+          "psnr": 19.48,
+          "ssim": 0.7836
+        },
+        {
+          "psnr": 27.02,
+          "ssim": 0.9225
+        }
+      ],
+      "compressed_sec_per_image": 7.0,
+      "compressed_peak_vram_gb": 15.77,
+      "transformer_bytes_gb": 3.52
+    },
+    "svdquant": {
+      "status": "ok",
+      "calibration_sec": 2880.3,
+      "psnr_mean": 16.57,
+      "ssim_mean": 0.5555,
+      "per_prompt": [
+        {
+          "psnr": 17.42,
+          "ssim": 0.6244
+        },
+        {
+          "psnr": 14.13,
+          "ssim": 0.4139
+        },
+        {
+          "psnr": 16.12,
+          "ssim": 0.6411
+        },
+        {
+          "psnr": 17.16,
+          "ssim": 0.5514
+        },
+        {
+          "psnr": 16.05,
+          "ssim": 0.4599
+        },
+        {
+          "psnr": 18.51,
+          "ssim": 0.6422
+        }
+      ],
+      "compressed_sec_per_image": 6.72,
+      "compressed_peak_vram_gb": 15.92,
+      "transformer_bytes_gb": 3.68
+    }
+  },
+  "bf16": {
+    "peak_vram_gb": 23.15,
+    "sec_per_image": 4.07
+  },
+  "grid_columns": [
+    "bf16",
+    "weight_only_awq",
+    "svdquant"
+  ]
+}

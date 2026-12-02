@@ -251,6 +251,23 @@ Each test produces:
 }
 ```
 
+### MiniMax H3 results (measured 2026-11-30 to 2026-12-01, WSL 2, RTX 5090)
+
+H3 was measured under many variant tags, so `summarize_h3.py` writes the two files the registry seed reads:
+
+| File | Operation route | Peak VRAM | Base |
+|---|---|---|---|
+| `minimax_h3.json` | FL2VA (generate_shot) | 24.62 GB, pass | MiniMax 4-step turbo merged, ModelOpt NVFP4 |
+| `h3_ref2va.json` | Ref2VA (continue, edit, consistency) | 27.53 GB, pass | Same |
+
+Both use the ModelOpt NVFP4 text encoder and transformer from `modelopt_convert.py` and render 1024x576x124 with audio. Each file lists every converted base variant (`base_variants`) and the run-time user LoRA runs (`runtime_lora`). What the runs established:
+
+- **Three base variants per partition, all passing at the same peak:** 4-step turbo merged, 8-step turbo merged, and quant only (20 steps). The owner picked MiniMax's own turbo LoRAs over LightX2V's after side-by-side clips. The turbo LoRA is merged before quantizing (`--merge-lora`); attaching it at run time on a torchao NVFP4 base did not fit (31.35 GB).
+- **Two-stage render with the transformer parked:** the text encoder runs alone, then is released, and the diffusion transformer waits in system RAM during that stage. With the transformer on the card, the Ref2VA encode (prompt plus reference image) peaked at 31.65 GB.
+- **User LoRAs at run time need the in-place LoRA add (`--lora-inplace`).** PEFT's `result + B(A(x)) * scale` makes full-size temporaries, about 3 GB on H3's feed-forward layers. Measured on a clear card: FL2VA with 3 user LoRAs 27.14 GB with PEFT's add and 25.48 GB in place; Ref2VA with 3 user LoRAs (ranks 16 to 32) 28.40 GB in place, about 0.4 GB under the line. Ref2VA is the binding case for the 3-LoRA cap.
+- **Measurement fixes in `vram_fit.py`:** a peak-counter reset after the encode stage hid that stage's peak in results before 2026-11-30; the probe no longer flags a large free as another app's memory; `--stage-log` prints VRAM per pipeline block. Older H3 results carry `superseded_by` and `superseded_reason` and keep their measured values.
+- **Converter check:** `converter_check.json` is `not_implemented` by design. The ComfyUI-checkpoint converter (QKV split, pruned AdaLN expansion) is Phase 2 work. ComfyUI and kohya LoRA formats already load through Diffusers.
+
 ---
 
 ## Submitting Results

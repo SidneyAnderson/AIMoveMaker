@@ -43,8 +43,8 @@
     },
     "precision": {
       "type": "string",
-      "enum": ["fp8", "bf16", "fp16", "bfloat16"],
-      "description": "Model precision used in test"
+      "enum": ["fp8", "nvfp4", "bf16", "fp16", "bfloat16"],
+      "description": "Weight precision of the diffusion transformers in this test. fp8 and nvfp4 results are written to <model_key>__<precision>.json"
     },
     "vram_fit": {
       "type": "boolean",
@@ -94,7 +94,45 @@
     "notes": {
       "type": "string",
       "description": "Optional notes (e.g. 'With 1 LoRA loaded')"
-    }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "Where the test ran. Only results with os=wsl2 are committed, because the application runs in WSL 2 (addendum INSTALL-03).",
+      "properties": {
+        "os": {"type": "string", "enum": ["wsl2", "linux", "windows", "darwin"]},
+        "os_release": {"type": "string"},
+        "distro": {"type": ["string", "null"]},
+        "python": {"type": "string"},
+        "driver_version": {"type": ["string", "null"]},
+        "system_ram_gb": {"type": ["number", "null"]},
+        "diffusers_version": {"type": ["string", "null"]},
+        "transformers_version": {"type": ["string", "null"]},
+        "torchao_version": {"type": ["string", "null"]}
+      }
+    },
+    "offload_strategy": {
+      "type": "string",
+      "enum": ["gpu", "model_cpu_offload", "group_offload_cpu", "group_offload_disk", "per_component"],
+      "description": "Placement used for the measurement. A model that passes only with offloading is recorded with that plan and its speed."
+    },
+    "component_placement": {"type": ["object", "null"], "description": "Strategy per component when offload_strategy is per_component", "additionalProperties": {"type": "string"}},
+    "component_bf16_gb": {
+      "type": "object",
+      "description": "bf16 size of each component, computed from the safetensors headers",
+      "additionalProperties": {"type": "number"}
+    },
+    "peak_allocated_gb": {"type": "number", "description": "torch.cuda.max_memory_allocated"},
+    "peak_reserved_gb": {"type": "number", "description": "torch.cuda.max_memory_reserved"},
+    "free_at_start_gb": {"type": "number", "description": "Free VRAM when the test started"},
+    "used_by_others_at_start_gb": {"type": "number", "description": "VRAM held by other processes (the desktop, other apps) when the test started"},
+    "min_free_gb": {"type": "number", "description": "Lowest free VRAM seen during the test"},
+    "card_overflowed": {"type": "boolean", "description": "True when free VRAM reached zero. The driver may have spilled into system RAM, so the result is status=error, not a measurement"},
+    "vram_budget": {"type": "string", "enum": ["spec", "available"], "description": "spec: pass under 32 GB * 0.9. available: pass under 90% of the VRAM free at test start"},
+    "vram_threshold_gb": {"type": "number", "description": "The pass line actually applied"},
+    "quantized_components": {"type": "array", "items": {"type": "string"}, "description": "Components quantized with torchao for fp8 or nvfp4 runs"},
+    "num_inference_steps": {"type": "integer", "minimum": 0},
+    "model_path": {"type": "string"},
+    "sample_path": {"type": ["string", "null"]}
   },
   "examples": [
     {
