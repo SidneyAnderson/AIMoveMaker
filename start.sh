@@ -63,18 +63,28 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Celery worker (background)
+# 3. Celery workers (background): v1 priority queues plus the engine queues (v1.5 B7-01)
 # ---------------------------------------------------------------------------
+# gpu_h3 runs in the H3 venv (torch, diffusers, modelopt); one task at a time, the GPU mutex guards the card.
+# Override the venvs with H3_VENV / AUDIO_VENV / IMPORT_VENV. A missing venv falls back to the app's celery.
+venv_celery() {
+    local venv="$1"
+    if [ -n "$venv" ] && [ -x "$venv/bin/celery" ]; then echo "$venv/bin/celery"; else command -v celery; fi
+}
+start_worker() {
+    local name="$1" queues="$2" celery_bin="$3" concurrency="$4"
+    "$celery_bin" -A backend.celery_app worker -Q "$queues" -n "$name@%h" --concurrency="$concurrency"         --loglevel=info --logfile="logs/celery-$name.log" --pidfile="logs/celery-$name.pid" --detach 2>/dev/null         && info "Celery worker $name ($queues): started"         || warn "Celery worker $name failed to start (non-critical for dev)"
+}
+CELERY_WORKERS=(main h3 audio import)
 if command -v celery &> /dev/null && redis-cli ping &> /dev/null 2>&1; then
-    info "Starting Celery worker (background)..."
-    celery -A backend.celery_app worker \
-        --loglevel=info \
-        --logfile=logs/celery.log \
-        --pidfile=logs/celery.pid \
-        --detach 2>/dev/null && info "Celery worker: started" \
-        || warn "Celery worker failed to start (non-critical for dev)"
+    info "Starting Celery workers (background)..."
+    H3_VENV="${H3_VENV:-$([ -d .venvs/h3 ] && echo .venvs/h3 || echo "$HOME/.venvs/aimm-modelopt")}"
+    start_worker main "high,medium,default,low" "$(command -v celery)" 2
+    start_worker h3 "gpu_h3" "$(venv_celery "$H3_VENV")" 1
+    start_worker audio "gpu_audio" "$(venv_celery "${AUDIO_VENV:-.venvs/audio}")" 1
+    start_worker import "import_cpu" "$(venv_celery "${IMPORT_VENV:-$H3_VENV}")" 1
 else
-    warn "Skipping Celery worker (redis or celery not available)"
+    warn "Skipping Celery workers (redis or celery not available)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -105,14 +115,16 @@ cleanup() {
         info "Stopping Vite dev server..."
         kill "$FRONTEND_PID" 2>/dev/null || true
     fi
-    # Stop Celery if we have a pidfile
-    if [ -f "logs/celery.pid" ]; then
-        CELERY_PID=$(cat logs/celery.pid 2>/dev/null)
-        if [[ -n "$CELERY_PID" ]] && kill -0 "$CELERY_PID" 2>/dev/null; then
-            info "Stopping Celery worker..."
-            kill "$CELERY_PID" 2>/dev/null || true
+    # Stop the Celery workers we started
+    for name in "${CELERY_WORKERS[@]}"; do
+        if [ -f "logs/celery-$name.pid" ]; then
+            CELERY_PID=$(cat "logs/celery-$name.pid" 2>/dev/null)
+            if [[ -n "$CELERY_PID" ]] && kill -0 "$CELERY_PID" 2>/dev/null; then
+                info "Stopping Celery worker $name..."
+                kill "$CELERY_PID" 2>/dev/null || true
+            fi
         fi
-    fi
+    done
 }
 trap cleanup EXIT
 
