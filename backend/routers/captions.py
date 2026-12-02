@@ -53,6 +53,7 @@ class MaskBody(BaseModel):
     text: str | None = None
     points: list[list[float]] | None = None
     box: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    all_matches: bool = False   # True: one mask covering every instance the prompt matched; False: the best one
 
 
 @router.post("/captions/transcribe", status_code=status.HTTP_202_ACCEPTED)

@@ -212,8 +212,11 @@ def execute_segmentation(session: Session, job_id: str, params: dict, publish=No
         masks, scores = _np(masks), _np(scores)
         if masks.size == 0:
             raise RoutingError("mask_empty", "SAM 3.1 found nothing matching the prompt.")
-        best = masks.reshape(-1, *masks.shape[-2:])[int(np.argmax(scores.reshape(-1)))] if scores.size else \
-            masks.reshape(-1, *masks.shape[-2:])[0]
+        flat = masks.reshape(-1, *masks.shape[-2:])
+        if params.get("all_matches"):  # every instance the prompt matched, as one mask
+            best = flat.max(axis=0)
+        else:
+            best = flat[int(np.argmax(scores.reshape(-1)))] if scores.size else flat[0]
         path = _out_dir(job.project_id, job.id, "images") / "mask.png"
         Image.fromarray((np.asarray(best) > 0.5).astype("uint8") * 255).save(path)
         h, w = np.asarray(best).shape
@@ -223,7 +226,9 @@ def execute_segmentation(session: Session, job_id: str, params: dict, publish=No
         session.add(asset)
         session.flush()
         return {"tool_id": "segmenter.sam3_1", "assets": [asset.id], "mask_of": params["asset_id"],
-                "score": float(scores.max()) if scores.size else None}
+                "score": float(scores.max()) if scores.size else None, "instances": int(flat.shape[0]),
+                "all_matches": bool(params.get("all_matches")), "coverage": round(float((np.asarray(best) > 0.5).mean()), 4),
+                "load_note": getattr(masker, "load_note", None)}
     return _run(session, job_id, body, publish)
 
 

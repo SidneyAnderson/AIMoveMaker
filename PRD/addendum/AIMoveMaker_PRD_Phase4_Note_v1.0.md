@@ -128,7 +128,9 @@ N7A-01. The forced aligner returns bare words without punctuation. The transcrip
 
 N7A-02. Times include loading each model from `/mnt/a`. The times are single runs, not benchmarks.
 
-N7A-03. SAM 3.1 has not run: its repo is gated and the owner has not accepted the license yet (N7-02).
+N7A-03. SAM 3.1 ran on December 2, 2026 after the owner's access was approved. On a 1024x576 frame of the same clip: the text prompt "person in a yellow raincoat" returned one mask (score 0.92); "window" returned 10 instances (best 0.89), merged with `all_matches`; a box prompt around the subject returned one mask (score 0.93); "lantern" returned nothing and the job failed with `mask_empty`. Each job took about 14 s including the model load, peak 4.45 GB.
+
+N7A-04. SAM 3.1 specifics found in that run. The release is one merged checkpoint (`sam3.1_multiplex.pt`); the image model loads its `detector.*` weights from it. Four neck weights the image builder expects (`backbone.vision_backbone.convs.3.*`) are not in the file and keep their initial values; the job's `load_note` records this. Inference MUST run under bf16 autocast (float32 fails with a dtype mismatch). Box prompts work (`box` in pixels). Point prompts need the interactive SAM 1 task predictor and still answer `capability_unavailable`. `sam3` is installed from source and also needs `pycocotools`.
 
 ## N8. Acceptance Criteria
 

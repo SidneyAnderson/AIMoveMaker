@@ -139,11 +139,12 @@ async def start_narration(db: AsyncSession, user: User, project_id: str, audio_c
 
 
 async def start_mask(db: AsyncSession, user: User, project_id: str, *, asset_id: str, text: str | None,
-                     points: list | None, box: list | None) -> Job:
+                     points: list | None, box: list | None, all_matches: bool = False) -> Job:
     await _project(db, user, project_id)
     await _asset(db, project_id, asset_id, ("image",))
     if not (text or points or box):
         raise_api_error(422, "source_asset_required", "Give a text, point or box prompt for the mask.")
     await _require_tools(db, [SEGMENTER_KEY])
     return await _queue(db, user, project_id, "segmentation", ("project", project_id), "audio.segment",
-                        {"asset_id": asset_id, "text": text, "points": points, "box": box})
+                        {"asset_id": asset_id, "text": text, "points": points, "box": box,
+                         "all_matches": all_matches})

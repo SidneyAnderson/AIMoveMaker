@@ -218,26 +218,50 @@ class VoxCPM2TTS:
 
 
 class Sam31Masker:
+    """SAM 3.1 image masks from a text prompt and / or a box (verified on the RTX 5090, December 2, 2026).
+
+    The 3.1 release is one merged checkpoint (`sam3.1_multiplex.pt`); the image model reads its `detector.*` weights.
+    Four neck weights the image builder expects (`backbone.vision_backbone.convs.3.*`) are not in that file and stay
+    at their initial values; text prompts still segmented correctly in the QA run, and the load note records it.
+    Inference runs under bf16 autocast, as the upstream examples do (float32 fails with a dtype mismatch).
+    Point prompts need the interactive SAM 1 task predictor, which is not wired: capability_unavailable.
+    """
+
     def __init__(self, checkpoint_dir: str):
+        import contextlib
+        import io as _io
+
         from sam3.model.sam3_image_processor import Sam3Processor
         from sam3.model_builder import build_sam3_image_model
 
         ckpt = next(iter(sorted(Path(checkpoint_dir).glob("*.pt"))), None)
-        try:
-            model = build_sam3_image_model(checkpoint_path=str(ckpt)) if ckpt else build_sam3_image_model()
-        except TypeError as exc:  # local checkpoint loading is not documented (Note N7, TBD)
-            raise RoutingError("capability_unavailable",
-                               "SAM 3.1 could not be loaded from the local checkpoint.") from exc
+        if ckpt is None:
+            raise RoutingError("missing_model_piece", "No SAM 3.1 checkpoint (.pt) in the registered folder.",
+                               {"machine_key": "sam3_1"})
+        said = _io.StringIO()
+        with contextlib.redirect_stdout(said):
+            model = build_sam3_image_model(checkpoint_path=str(ckpt), load_from_HF=False)
+        self.load_note = "checkpoint lacks some image-neck weights" if "missing" in said.getvalue() else None
         self.processor = Sam3Processor(model)
 
     def mask(self, image_path: str, text: str | None, points=None, box=None):
-        if points or box or not text:
+        if points:
             raise RoutingError("capability_unavailable",
-                               "SAM 3.1 point and box prompts are not wired yet; use a text prompt.")
+                               "SAM 3.1 point prompts are not wired yet; use a text prompt or a box.")
+        if not text and not box:
+            raise RoutingError("source_asset_required", "Give a text prompt or a box for the mask.")
+        import torch
         from PIL import Image
 
-        state = self.processor.set_image(Image.open(image_path).convert("RGB"))
-        out = self.processor.set_text_prompt(state=state, prompt=text)
+        image = Image.open(image_path).convert("RGB")
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+            state = self.processor.set_image(image)
+            out = self.processor.set_text_prompt(state=state, prompt=text) if text else None
+            if box:
+                x0, y0, x1, y1 = (float(v) for v in box)
+                w, h = image.size
+                norm = [(x0 + x1) / 2 / w, (y0 + y1) / 2 / h, abs(x1 - x0) / w, abs(y1 - y0) / h]  # cx, cy, w, h
+                out = self.processor.add_geometric_prompt(box=norm, label=True, state=state)
         return out["masks"], out["scores"]
 
     def unload(self):
