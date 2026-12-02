@@ -28,7 +28,7 @@ from backend.models.video_clip import VideoClip
 from backend.services.job_service import create_job
 
 REF2VA_OPERATIONS = {"continue_shot", "edit_shot", "keep_consistent"}
-LEGAL_OVERLAPS = (5, 22, 39, 56)  # CONT-01
+LEGAL_OVERLAPS = (22, 39, 56)  # CONT-01 as measured: Ref2VA needs a reference of at least 13 frames (v1.5 B4-03)
 FPS = 24
 
 

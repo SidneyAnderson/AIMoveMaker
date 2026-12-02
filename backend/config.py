@@ -46,8 +46,9 @@ class Settings(BaseSettings):
     IMPORT_GATE_STEPS: int = 4
 
     # H3 core operations (Phase 3; v1.4 A9, v1.5 B4/B5). Defaults are starting points for the owner, not measurements.
-    # Continuation overlap (CONT-01): one of 5, 22, 39, 56 frames of the source's end, video and audio; default 5.
-    H3_CONTINUE_OVERLAP_FRAMES: int = 5
+    # Continuation overlap (CONT-01, v1.5 B4-03): 22, 39 or 56 frames of the source's end, video and audio; default 22.
+    # Diffusers Ref2VA reads a reference video at 2 fps in pairs and refuses fewer than 13 frames, so 5 is not legal.
+    H3_CONTINUE_OVERLAP_FRAMES: int = 22
     # CONT-03 / v1.5 B5-04 (owner decision pending): true runs continuation on the `quality` base with
     # H3_CONTINUE_QUALITY_STEPS (Turbo off); false keeps the project's base variant (preflight warns).
     H3_CONTINUE_QUALITY_BASE: bool = False

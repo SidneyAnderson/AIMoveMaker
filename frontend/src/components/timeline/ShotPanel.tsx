@@ -2,7 +2,7 @@
  * Shot panel for a selected video clip: Seed Hunter review and continuity (PRD addendum v1.4 A9.7).
  * - Preview tray: three Stage-1 takes (seeds a, a+1000, a+2000), playable with audio, and Promote.
  * - Stage-2: the labeled spatial fallback while the H3 latent upscaler is not ported.
- * - Continue: overlap 5 / 22 / 39 / 56 frames; at the drift limit, acknowledge or run a quality reset.
+ * - Continue: overlap 22 / 39 / 56 frames; at the drift limit, acknowledge or run a quality reset.
  * - Stale descendants show a badge.
  * Shows only the five core operation names, never internal routes (CORE-03).
  */
@@ -67,7 +67,7 @@ export function LineageBadges({ clip }: { clip: any }) {
 export default function ShotPanel({ projectId, clip, onClose }: { projectId: string; clip: any; onClose: () => void }) {
   const queryClient = useQueryClient()
   const [frames, setFrames] = useState<number>(124)
-  const [overlap, setOverlap] = useState<number>(5)
+  const [overlap, setOverlap] = useState<number>(22)
   const [prompt, setPrompt] = useState<string>('')
   const [resetMethod, setResetMethod] = useState<'pinned_last_frame' | 'camera_away'>('pinned_last_frame')
   const [resetAsset, setResetAsset] = useState<string>('')

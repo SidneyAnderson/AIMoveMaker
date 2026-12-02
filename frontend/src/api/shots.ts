@@ -10,8 +10,8 @@ export const CORE_OPERATION_LABELS: Record<string, string> = {
   restore_refine: 'Restore / refine',
 }
 
-/** CONT-01: continuation overlap lengths (17n+5); default 5. */
-export const OVERLAP_CHOICES = [5, 22, 39, 56]
+/** CONT-01 as measured (v1.5 B4-03): H3 Ref2VA needs at least 13 reference frames, so 22, 39 or 56; default 22. */
+export const OVERLAP_CHOICES = [22, 39, 56]
 
 /** H3 renders 124 to 345 frames on the 17n+5 series (5 to 15 s at 24 fps, v1.5 B3-03). */
 export const H3_FRAME_CHOICES = Array.from({ length: 13 }, (_, i) => 124 + 17 * i)

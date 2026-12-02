@@ -19,6 +19,7 @@ from backend.services.routing_service import plan_for_clip
 # Measured run-time LoRA cost with the in-place add (v1.5 B6-03): about 0.3 GB per LoRA on FL2VA, up to 0.9 GB on
 # Ref2VA for three rank-32 LoRAs. Used only for the warning text, not as a gate.
 _REF2VA_THREE_LORA_PEAK_GB = 28.40
+_MEASURED_VIDEO_REF_FRAMES = 48  # v1.5 B4-04: Edit shot with a 2 s span, 28.67 GB
 
 
 async def preflight_clip(db: AsyncSession, project: Project, clip: VideoClip) -> dict:
@@ -59,6 +60,22 @@ async def preflight_clip(db: AsyncSession, project: Project, clip: VideoClip) ->
                               "message": f"Ref2VA with user LoRAs is the tightest VRAM case: three rank-32 LoRAs "
                                          f"measured {_REF2VA_THREE_LORA_PEAK_GB} GB against the "
                                          f"{VRAM_PASS_LINE_GB} GB line."})
+    # v1.5 B4-04: Ref2VA with a video reference peaked 28.67 GB for a 2 s span; longer spans or added LoRAs are
+    # unmeasured.
+    ref_frames = None
+    if trace.partition == "ref2va":
+        if operation is CoreOperation.continue_shot:
+            ref_frames = request.options.get("overlap_frames") or 22
+        elif operation is CoreOperation.edit_shot and request.edit_out_ms is not None:
+            ref_frames = round((request.edit_out_ms - (request.edit_in_ms or 0)) * 24 / 1000)
+        elif operation is CoreOperation.keep_consistent and request.source_asset_id:
+            ref_frames = 125  # the whole source shot as a video reference
+    if ref_frames is not None and (ref_frames > _MEASURED_VIDEO_REF_FRAMES or stack):
+        warnings.append({"code": "profile_unverified", "severity": "warning",
+                         "message": f"Ref2VA with a {ref_frames}-frame video reference"
+                                    f"{' and user LoRAs' if stack else ''} is unmeasured; the measured case (a "
+                                    f"{_MEASURED_VIDEO_REF_FRAMES}-frame span, no LoRAs) peaked at 28.67 GB against "
+                                    f"the {VRAM_PASS_LINE_GB} GB line."})
     if operation is CoreOperation.continue_shot and trace.base_variant in ("turbo4", "turbo8"):
         lora_warnings.append({"code": "lora_continuation_warning", "severity": "warning",
                               "message": "Continuation on a turbo base: Seed Hunter v3 continues with turbo off "

@@ -206,21 +206,22 @@ async def test_continuation_drift_reset_and_stale(client, db_session, test_engin
     row.output_asset_id = src
     await db_session.commit()
 
-    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{root['id']}/continue", json={"overlap_frames": 6})
-    assert resp.status_code == 422 and _err(resp) == "profile_limit_violation"
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{root['id']}/continue", json={"overlap_frames": 5})
+    assert resp.status_code == 422 and _err(resp) == "profile_limit_violation"  # Ref2VA needs 13+ frames
 
-    # A9.9: overlap 5 conditions on the last 5 frames and their audio; the timeline does not repeat the overlap
+    # A9.9 (overlap as measured, v1.5 B4-03): overlap 22 conditions on the last 22 frames and their audio; the
+    # timeline does not repeat the overlap
     resp = await client.post(f"/api/projects/{env.pid}/videoclips/{root['id']}/continue",
-                             json={"overlap_frames": 5, "prompt": "he opens the door"})
+                             json={"overlap_frames": 22, "prompt": "he opens the door"})
     assert resp.status_code == 202, resp.text
     c1 = resp.json()["clip"]
-    assert (c1["continuation_of_clip_id"], c1["extension_index"], c1["overlap_frames"]) == (root["id"], 1, 5)
+    assert (c1["continuation_of_clip_id"], c1["extension_index"], c1["overlap_frames"]) == (root["id"], 1, 22)
     assert c1["start_ms"] == root["end_ms"] and c1["order"] == root["order"] + 1
     assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
     call = log[-1]
     assert call["partition"] == "ref2va" and call["prompt"].startswith("<Video 1> Continue this shot")
     ref = media.probe(call["refs"][0][1])
-    assert call["refs"][0][0] == "video" and abs(ref.frames - 5) <= 1 and ref.has_audio
+    assert call["refs"][0][0] == "video" and abs(ref.frames - 22) <= 1 and ref.has_audio
     job = await _job(db_session, resp.json()["job"]["id"])
     assert job.route_trace["tool_id"] == "h3.ref2va.continue" and job.route_trace["native"] is True
     out = await db_session.get(Asset, (await _get(client, env, c1["id"]))["output_asset_id"])
