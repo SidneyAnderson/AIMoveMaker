@@ -27,6 +27,18 @@ def test_install_dry_run_starts_native_redis_and_engine_venvs():
                              capture_output=True, text=True, cwd=ROOT, timeout=60).stdout
     assert ".venvs/upscale" not in skipped and ".venvs/h3/bin/pip" in skipped
     assert "alembic upgrade head" in text and "backend.seed" in text and "chmod 600 .env" in text
+    # Redis stays on the release line the spec names: the official source also carries Redis 8, so apt is pinned
+    assert "Pin: version 6:7.4.*" in text and "--force-confold" in text
+    only = subprocess.run(["bash", str(ROOT / "scripts" / "install.sh"), "--dry-run", "--redis-only"],
+                          capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert only.returncode == 0, only.stderr
+    assert "apt-get install -y -qq redis-server" in only.stdout and "Redis only, done" in only.stdout
+    for other in ("ffmpeg", ".venvs/", "alembic", "backend.seed", "npm", "chmod 600 .env"):
+        assert other not in only.stdout, other   # nothing but Redis is touched
+    line8 = subprocess.run(["bash", str(ROOT / "scripts" / "install.sh"), "--dry-run", "--redis-only"],
+                           capture_output=True, text=True, cwd=ROOT, timeout=60,
+                           env={**__import__("os").environ, "REDIS_SERIES": "8.12"}).stdout
+    assert "Pin: version 6:8.12.*" in line8
 
 
 def test_no_docker_memurai_or_windows_installer():
