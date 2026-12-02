@@ -1,6 +1,6 @@
 # Agent Instructions: AIMoveMaker Movie Maker Implementation
 
-**Last Updated:** November 27, 2026  
+**Last Updated:** December 2, 2026 (H3-only amendment v1.5)  
 **Target:** Coding agents implementing Movie Maker layers on AI Movie Maker v1
 
 ---
@@ -11,7 +11,9 @@ You are implementing the Movie Maker layers on top of the existing AI Movie Make
 
 **Runtime environment: WSL only.** The solution runs in WSL 2 (Ubuntu 22.04) on the owner's Windows 11 PC by design, and addendum v1.4 (INSTALL-03, amended November 27, 2026) makes WSL 2 the only Windows path. `setup.sh` and `start.sh` are bash scripts on purpose, so run them from the WSL shell. Do not build a native Windows installer, a PowerShell launcher, or a Memurai setup.
 
-**Your role:** Build the features specified in the PRD addendum v1.4 using the existing codebase as the framework. You will extend, not replace, the working v1 application.
+**Your role:** Build the features specified in the PRD addendum v1.4, as amended by v1.5, using the existing codebase as the framework. You will extend, not replace, the working v1 application.
+
+**H3 only (v1.5, December 2, 2026):** MiniMax H3 is the only core video family. LTX-2.5 and Wan / Wan Animate 2 / Bernini-R were dropped by the owner. Do not build LTX or Wan profiles, queues, venvs, adapters, or gates. Where this file or v1.4 still mentions them, v1.5 wins.
 
 ---
 
@@ -24,6 +26,9 @@ Before writing any code, read these documents in this exact order:
    - This is the specification you must implement
    - Every requirement ID (PROFILE-01, LIB-02, IMPORT-05, etc.) is a contract
    - Where this conflicts with the original PRD, the addendum wins
+2a. **`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md`** — **H3-only amendment to v1.4**
+   - A delta: it wins over v1.4 for every requirement it names (B-numbered sections)
+   - Removes LTX-2.5 and Wan / Bernini; records the Phase 0 H3 runtime, base variants (`turbo4`, `turbo8`, `quality`), Ref2VA gate pass, and the run-time LoRA budget
 3. **`PRD/BUILD_GUIDE.md`** — Implementation guide with:
    - Repo map and existing patterns to copy
    - Hard rules (never break these)
@@ -40,7 +45,7 @@ Before writing any code, read these documents in this exact order:
 - `PRD/prd_text.txt` and `PRD/ai_movie_maker_prd_v1.docx` — Original v1 baseline (implemented)
 - `PRD/history/AIMoveMaker_PRD_Addendum_MovieMaker_v1.1.md`, `v1.2.md`, and `v1.3.md` — Previous versions
 
-**Where conflicts exist:** v1.4 addendum > v1.3 addendum > v1.2 addendum > v1.1 addendum > original PRD for the specific rows changed.
+**Where conflicts exist:** v1.5 amendment > v1.4 addendum > v1.3 addendum > v1.2 addendum > v1.1 addendum > original PRD for the specific rows changed.
 
 ---
 
@@ -50,7 +55,7 @@ Before writing any code, read these documents in this exact order:
 
 1. **Keep Redis + Celery + Multi-User**
    - Redis 7 pub/sub for WebSocket progress updates
-   - Celery 5 queues: keep the four v1 priority queues that `backend/celery_app.py` declares today (`high`, `medium`, `default`, `low`), and add the five engine queues in Phase 1 (`gpu_h3`, `gpu_ltx`, `gpu_wan`, `gpu_audio`, `import_cpu`)
+   - Celery 5 queues: keep the four v1 priority queues that `backend/celery_app.py` declares today (`high`, `medium`, `default`, `low`), and add the three engine queues in Phase 1 (`gpu_h3`, `gpu_audio`, `import_cpu`). `gpu_ltx` and `gpu_wan` were removed in v1.5
    - JWT/OAuth authentication
    - DO NOT replace with single-user SQLite queues
 
@@ -61,7 +66,8 @@ Before writing any code, read these documents in this exact order:
    - DO NOT add a `solo_creator` bypass
 
 3. **One Core Video Model Per Project (Immutable)**
-   - Each project locks ONE core video model at creation: [`minimax_h3`](https://huggingface.co/MiniMaxAI/MiniMax-H3), [`ltx_2_5`](https://huggingface.co/Lightricks/LTX-2.5), or [`wan_bernini`](https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B) (with [Bernini-R](https://huggingface.co/ByteDance/Bernini-R-Diffusers) editing/reference support)
+   - Each project locks ONE core video model at creation. Since v1.5 the only family is [`minimax_h3`](https://huggingface.co/MiniMaxAI/MiniMax-H3); the column and its lock stay so a family can be added later by amendment
+   - Each H3 project also picks one base variant at setup (`h3_base_variant`: `turbo4`, `turbo8`, `quality`; v1.5 B2-02). It is the same family, so it is not a family switch
    - This choice is immutable in place
    - Migration requires cloning into a new project
    - That lock covers the whole video pipeline: generate, continue, edit, consistency, and restore/refine
@@ -70,11 +76,11 @@ Before writing any code, read these documents in this exact order:
    - DO NOT mix video families inside one project
 
 3a. **One User-Facing Operation Set**
-   - Every family implements the same five operations: `generate_shot`, `continue_shot`, `edit_shot`, `keep_consistent`, `restore_refine` (addendum Section A19)
-   - Family tools are internal: H3 FL2VA and Ref2VA (Ref2VA is its own SGLang service with `--model-variant ref2va`, or a Diffusers ModularPipeline; open release excludes Context-IR and Regenerate-2K); Wan 2.2 + Wan Animate 2 + [Bernini-R](https://huggingface.co/ByteDance/Bernini-R-Diffusers) (ByteDance code in `.venvs/bernini` because it pins `diffusers==0.35.2`); LTX-2.5 base + Creative Lab IC-LoRAs ([collection](https://huggingface.co/collections/Lightricks/ltx-25-creative-lab)), which need a Phase 0 Diffusers load or the documented fallback
+   - The H3 family implements five operations: `generate_shot`, `continue_shot`, `edit_shot`, `keep_consistent`, `restore_refine` (addendum Section A19, routing in v1.5 Section B4)
+   - Family tools are internal: H3 FL2VA and Ref2VA (Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints, the measured default; or an SGLang service with `--model-variant ref2va`). The open release excludes Context-IR and Regenerate-2K
    - The UI shows only the five operations. Engineer/Admin may see routing in diagnostics only
-   - If `phase0/results/h3_ref2va.json`, `ltx_ic_lora.json`, or `bernini_r.json` is missing or not `"status": "pass"`, run the Section A19 fallback. Do not drop the operation and do not call ComfyUI
-   - [Bernini-R-S2V](https://huggingface.co/rzgar/Bernini-R-S2V) stays out of scope
+   - If `phase0/results/h3_ref2va.json` is missing or not `"status": "pass"`, run the Section A19 fallback. Do not drop the operation and do not call ComfyUI. (It is `pass` as of December 1, 2026)
+   - User LoRAs at run time: at most 3, added in place (v1.5 Section B6); Ref2VA is the binding VRAM case
 
 4. **Runtime-Agnostic: Diffusers/SGLang Only**
    - Use `"diffusers>=0.40"` or `"sglang>=0.5.17"`
@@ -256,14 +262,14 @@ AIMoveMaker/                       # Repo root (the PRD guides write this as /wo
 
 Follow the phase sequence in BUILD_GUIDE.md:
 
-Estimate: **49–67 days (estimate)**, superseding 41–58. See addendum Section A16.
+Estimate for Phases 1 to 5: **33–47 days (estimate)** after v1.5 (Section B9), superseding 49–67.
 
-- **Phase 0 (Owner, 6–9d):** GPU proof on RTX 5090 — H3 + LoRA + converter, plus `h3_ref2va`, `ltx_ic_lora`, and `bernini_r` gates
-- **Phase 1 (You, 6–8d):** Project lock, `FamilyAdapter` / `CoreOperation` interface (continuation and consistency first), Celery queues, library
-- **Phase 2 (You, 7–10d):** Import Model pipeline
-- **Phase 3 (You, 14–18d):** Per-family adapters for all five core operations, then Seed Hunter extras. Bernini stays in its own venv
+- **Phase 0 (Owner): done** (November 28 to December 1, 2026). H3 ModelOpt NVFP4 bases, Ref2VA gate pass, run-time LoRA budget. See `phase0/README.md`
+- **Phase 1 (You, 5–7d):** Project lock (H3 only) plus `h3_base_variant`, `FamilyAdapter` / `CoreOperation` interface (continuation and consistency first), Celery queues, library
+- **Phase 2 (You, 6–9d):** Import Model pipeline (H3 converter, ModelOpt path)
+- **Phase 3 (You, 8–11d):** H3 adapter for all five core operations, then Seed Hunter extras
 - **Phase 4 (You, 6–9d):** Prompt IDE, LoRA gate, ASR/SAM
-- **Phase 5 (You, 10–13d):** NLE seams, Vast.ai, native Redis, Bernini venv installer
+- **Phase 5 (You, 8–11d):** NLE seams, Vast.ai, native Redis installer
 
 **Incremental delivery:** Each phase ends with a runnable checkpoint. Commit after each work package.
 
@@ -436,9 +442,10 @@ Seed the first-party model pack on startup or migration:
 ```python
 # backend/seed.py
 VIDEO_MODELS = [
-    {"machine_key": "minimax_h3", "name": "MiniMax H3", "type": "video", "hf_repo": "MiniMaxAI/MiniMax-H3", ...},
-    {"machine_key": "ltx_2_5", "name": "LTX-2.5", "type": "video", "hf_repo": "Lightricks/LTX-2.5", ...},
-    {"machine_key": "wan_bernini", "name": "Wan 2.2 + Bernini-R", "type": "video", "hf_repo": "Wan-AI/Wan2.2-I2V-A14B", "bernini_hf_repo": "ByteDance/Bernini-R-Diffusers", ...},
+    # v1.5: H3 only. One generator row per (base variant, partition), plus companions (text encoder, video VAE, audio VAE)
+    {"machine_key": "minimax_h3_turbo4_fl2va", "name": "MiniMax H3 4-step turbo (FL2VA)", "type": "video", "hf_repo": "MiniMaxAI/MiniMax-H3", ...},
+    {"machine_key": "minimax_h3_turbo4_ref2va", "name": "MiniMax H3 4-step turbo (Ref2VA)", "type": "video", "hf_repo": "MiniMaxAI/MiniMax-H3", ...},
+    # ... turbo8 and quality rows; see backend/seed.py
 ]
 
 IMAGE_MODELS = [
@@ -450,12 +457,7 @@ IMAGE_MODELS = [
 
 # Full model links:
 # VIDEO MODELS:
-# - MiniMax H3: https://huggingface.co/MiniMaxAI/MiniMax-H3
-# - LTX-2.5: https://huggingface.co/Lightricks/LTX-2.5 (gated)
-# - Wan 2.2 I2V: https://huggingface.co/Wan-AI/Wan2.2-I2V-A14B
-# - Wan 2.2 T2V: https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers
-# - Wan Animate 2: https://huggingface.co/Wan-AI/Wan2.2-Animate-14B
-# - Bernini-R (wan_bernini editing/reference): https://huggingface.co/ByteDance/Bernini-R-Diffusers (requires ByteDance inference code)
+# - MiniMax H3: https://huggingface.co/MiniMaxAI/MiniMax-H3 (only video family since v1.5)
 # IMAGE MODELS:
 # - Krea 2 Turbo: https://huggingface.co/krea/Krea-2-Turbo (gated)
 # - Krea 2 Raw: https://huggingface.co/krea/Krea-2-Raw (gated, for LoRA training)

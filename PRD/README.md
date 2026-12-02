@@ -41,6 +41,14 @@ The build-contract addendum extending AI Movie Maker v1 with the Movie Maker lay
 - Celery per-engine GPU queue routing (`.venvs/h3`, `.venvs/ltx`, `.venvs/audio`)
 - Effort estimate: 49–67 days (estimate) across Phases 0–5. The earlier 41–58 day figure did not include the core-operation routing layer.
 
+### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md**
+**Version:** 1.5. Amends Addendum v1.4  
+**Status:** In force. Phase 0 complete; Phase 1 in progress  
+**Date:** December 2, 2026  
+**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Remaining delivery estimate 33–47 days (estimate).
+
+v1.5 is a delta: it wins over v1.4 for every requirement it names, and v1.4 stays the base contract for everything else.
+
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.docx**
 Word format version of the v1.4 addendum.
 
@@ -179,7 +187,7 @@ All PRD documents follow the build-contract convention system:
 
 1. **Multi-user foundation preserved:** Redis 7, Celery 5, JWT/OAuth, Creative/Engineer RBAC, and Redis pub/sub WebSockets remain as core platform infrastructure.
 
-2. **Project-level core model lock:** Every project is immutable to one core video model family (`minimax_h3`, `ltx_2_5`, or `wan_bernini`) for the whole video pipeline. Image keyframe models are a separate layer, not a second video family. Migration requires cloning into a new project.
+2. **Project-level core model lock:** Every project is immutable to one core video model family for the whole video pipeline. Since v1.5 (December 2, 2026) the only family is `minimax_h3`, with a per-project base variant (`turbo4`, `turbo8`, `quality`). Image keyframe models are a separate layer, not a second video family. Migration requires cloning into a new project.
 
 2a. **One operation set:** Generate shot, continue, edit part of a shot, keep consistent, and restore/upscale/refine. The same five appear on every family. FL2VA, Ref2VA, IC-LoRA, Wan Animate 2, and Bernini-R are internal routes. See addendum Section A19.
 
@@ -193,7 +201,7 @@ All PRD documents follow the build-contract convention system:
 
 7. **Ubuntu and WSL 2 only:** Native `redis-server` on Ubuntu 22.04+. A Windows host runs the application inside WSL 2. There is no native Windows installer and no Memurai. Docker is explicitly not used.
 
-8. **Celery GPU routing:** Per-engine queues (`gpu_h3`, `gpu_ltx`, `gpu_wan`, `gpu_audio`, `import_cpu`) with workers in isolated `.venvs/<engine>`.
+8. **Celery GPU routing:** Per-engine queues (`gpu_h3`, `gpu_audio`, `import_cpu`; `gpu_ltx` and `gpu_wan` removed in v1.5) with workers in isolated `.venvs/<engine>`.
 
 ---
 
