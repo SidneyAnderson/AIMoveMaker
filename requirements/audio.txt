@@ -1,12 +1,15 @@
-# Audio and mask worker venv (.venvs/audio): gpu_audio queue (Phase 4 Note N5 to N7). Versions are not pinned yet:
-# these engines have not run on real weights in this project (owner download approval pending).
+# Audio and mask worker venv (.venvs/audio): gpu_audio queue (Phase 4 Note N5 to N7). Pins are the versions that ran
+# Whisper large-v3 turbo, Qwen3-ASR 1.7B, Qwen3 ForcedAligner 0.6B and VoxCPM2 on the RTX 5090 on December 2, 2026.
+# torchvision must match torch (an unpinned 0.29 broke both speech engines); qwen-asr pins transformers 4.57.x, so
+# this venv cannot share the H3 venv (transformers 5.x); VoxCPM2 needs voxcpm 2.x (1.0.2 looks for a .bin checkpoint).
 --extra-index-url https://download.pytorch.org/whl/cu128
 -r ../requirements.txt
 torch==2.11.0+cu128
 torchaudio==2.11.0+cu128
-transformers>=4.57
-accelerate
-qwen-asr
-voxcpm
-soundfile
+torchvision==0.26.0+cu128
+transformers==4.57.6
+accelerate==1.12.0
+qwen-asr==0.0.6
+voxcpm==2.0.3
+soundfile==0.14.0
 # SAM 3.1 is installed from source after the owner accepts its license: pip install -e <clone of facebookresearch/sam3>

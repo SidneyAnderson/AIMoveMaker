@@ -96,7 +96,7 @@ def _out_dir(project_id: str, job_id: str, kind: str) -> Path:
 def execute_transcription(session: Session, job_id: str, params: dict, publish=None,
                           engine_factory: EngineFactory | None = None) -> dict:
     from backend.audio_registry import ALIGNER_KEY, ASR_ENGINES
-    from backend.engines.audio_tools import words_to_cues
+    from backend.engines.audio_tools import restore_punctuation, words_to_cues
     from backend.models.caption_cue import CaptionCue
 
     factory = engine_factory or default_factory
@@ -120,7 +120,8 @@ def execute_transcription(session: Session, job_id: str, params: dict, publish=N
             if aligner_dir and result.text:
                 asr.unload()
                 aligner = factory("aligner", aligner_dir)
-                result.words = aligner.align(wav, result.text, params.get("language") or "English", duration)
+                result.words = restore_punctuation(
+                    result.text, aligner.align(wav, result.text, params.get("language") or "English", duration))
                 result.aligned_by = "qwen3_forced_aligner"
                 aligner.unload()
         asr.unload()
@@ -176,12 +177,13 @@ def execute_narration(session: Session, job_id: str, params: dict, publish=None,
             session.add(asset)
             session.flush()
             ids.append(asset.id)
+        sample_rate = tts.sample_rate  # read before unload releases the model
         tts.unload()
         clip.output_asset_id = ids[0]
         clip.render_state = "done"
         clip.params = {**(clip.params or {}), "script": params["text"], "takes": ids,
                        "voice_asset_id": params.get("voice_asset_id")}
-        return {"tool_id": "tts.voxcpm2", "assets": ids, "voice_cloned": bool(voice), "sample_rate": tts.sample_rate}
+        return {"tool_id": "tts.voxcpm2", "assets": ids, "voice_cloned": bool(voice), "sample_rate": sample_rate}
     return _run(session, job_id, body, publish)
 
 

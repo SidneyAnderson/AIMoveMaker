@@ -113,6 +113,23 @@ N7-01. `POST /api/projects/{id}/masks`, body `{asset_id, points?: [[x, y, label]
 
 N7-02. `facebook/sam3.1` is gated (manual). Until the owner accepts its license and the weights are registered, the endpoint returns 409 `missing_model_piece` with the repo id and the license step. Nothing works around the gate (AGENTS.md).
 
+## N7A. Real-Model Results (December 2, 2026, RTX 5090, audio venv pinned in `requirements/audio.txt`)
+
+Source: a 5.2 s H3 clip with two spoken English lines. Peaks are torch reserved memory for the audio worker.
+
+| Tool | Result | Time | Peak |
+|---|---|---|---|
+| Whisper large-v3 turbo, own word timestamps | Both lines correct, 2 cues, 13 words | 9.1 s | 4.82 GB |
+| Whisper plus Qwen3 ForcedAligner | Same text, aligner word timings | 35.8 s | 4.84 GB |
+| Qwen3-ASR 1.7B plus Qwen3 ForcedAligner | Same text | 40.3 s | 6.04 GB |
+| VoxCPM2, voice cloned from the clip, 2 takes | 48 kHz mono; take 2 transcribed back word for word, take 1 lost one word | 39.0 s | 6.54 GB |
+
+N7A-01. The forced aligner returns bare words without punctuation. The transcript's own tokens are put back onto the aligned words (`restore_punctuation`), so cues still close at sentence ends. Without this, every sentence merged into one cue.
+
+N7A-02. Times include loading each model from `/mnt/a`. The times are single runs, not benchmarks.
+
+N7A-03. SAM 3.1 has not run: its repo is gated and the owner has not accepted the license yet (N7-02).
+
 ## N8. Acceptance Criteria
 
 - GIVEN a structured prompt with `[Shot 1]` then `[Shot 3]` WHEN the client commits it THEN HTTP 422 `prompt_invalid` names the gap.
