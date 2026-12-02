@@ -99,7 +99,8 @@ Pin-Priority: 1001"
 if ! $SKIP_APT; then
     ensure_redis_source
     run $SUDO apt-get update -qq
-    info "Installing Redis $REDIS_SERIES.x (an existing /etc/redis/redis.conf is kept)..."
+    # dpkg keeps a redis.conf that was edited; an untouched one is replaced by the new release's defaults.
+    info "Installing Redis $REDIS_SERIES.x (a redis.conf you edited is kept)..."
     run $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq redis-server redis-tools \
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
     if ! $REDIS_ONLY; then
