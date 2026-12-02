@@ -160,7 +160,7 @@ async def continue_clip(db: AsyncSession, user: User, project_id: str, clip_id: 
         core_operation="continue_shot", source_asset_id=src.output_asset_id, continuation_of_clip_id=src.id,
         positive_prompt=prompt if prompt is not None else src.positive_prompt, frames=n, fps=FPS,
         lora_stack=list(src.lora_stack or []), reference_asset_ids=list(src.reference_asset_ids or []), seed=-1,
-        params={}, overlap_frames=overlap, extension_index=src.extension_index + 1,
+        params={}, overlap_frames=overlap, extension_index=src.extension_index + 1, seam_grade_required=True,
         drift_ack=bool(acknowledge_drift and src.extension_index >= s.H3_DRIFT_LIMIT))
     if reset:  # CONT-05: the reset starts the count again
         new.extension_index = 1

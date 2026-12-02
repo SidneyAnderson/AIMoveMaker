@@ -86,6 +86,10 @@ async def update_video_clip_endpoint(
     project = await get_project(db, project_id)
     data = body.model_dump(exclude_unset=True)
     await validate_clip(db, project, data)
+    if any(k in data for k in ("seam_grade", "seam_transition", "spatial_upscale")):
+        from backend.services.finishing_service import validate_seam_patch
+
+        await validate_seam_patch(db, await get_video_clip(db, clip_id), data)
     clip = await update_video_clip(db, clip_id, data)
     return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 

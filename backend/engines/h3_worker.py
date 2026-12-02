@@ -404,6 +404,8 @@ class H3Worker:
             current = res.output_path
             self.metrics["rife_multiplier"] = int(str(mult).rstrip("x"))
         factor = float(request.options.get("upscale_factor") or self.s.H3_RESTORE_UPSCALE_FACTOR)
+        if request.options.get("upscale_target_h"):  # EDIT-05: spatial upscale to a target height
+            factor = int(request.options["upscale_target_h"]) / media.probe(current).height
         if factor and factor != 1:
             self._progress(60, f"upscale x{factor:g}")
             current = media.upscale(current, factor, self._out("restore"))

@@ -74,6 +74,7 @@ def create_app() -> FastAPI:
         prompt_history,
         prompts,
         captions,
+        finishing,
         prompt_templates,
         secrets,
         settings,
@@ -115,6 +116,7 @@ def create_app() -> FastAPI:
     api.include_router(prompt_history.router)
     api.include_router(prompts.router)
     api.include_router(captions.router)
+    api.include_router(finishing.router)
     api.include_router(hardware.router)
     api.include_router(workflow_profiles.router)
 
