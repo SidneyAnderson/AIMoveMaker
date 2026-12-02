@@ -186,10 +186,16 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     assert "MiniMaxAI/MiniMax-H3" in hf
     # One --exclude per pattern: after a single flag the CLI reads further values as files to download and ignores
     # the exclude, which fetched the 125 GB of bf16 weights on the third live run.
-    from backend.tasks.vastai_tasks import H3_MODEL_EXCLUDES
+    from backend.tasks.vastai_tasks import H3_MODEL_EXCLUDES, H3_MODEL_INCLUDES
     for pattern in H3_MODEL_EXCLUDES:
         assert f"--exclude '{pattern}'" in hf
     assert hf.count("--exclude") == len(H3_MODEL_EXCLUDES) >= 3
+    # An allow-list as well: the repository also holds FL2VA/ and Ref2VA/ folders (144 GB each) that a deny-list
+    # alone let through on the eighth live run. Only top-level Diffusers pieces are named, never a bare wildcard.
+    for pattern in H3_MODEL_INCLUDES:
+        assert f"--include '{pattern}'" in hf
+    assert hf.count("--include") == len(H3_MODEL_INCLUDES) and "'vae/*'" in hf
+    assert not any(p.startswith("*") or p.startswith(("FL2VA", "Ref2VA")) for p in H3_MODEL_INCLUDES)
     assert any("pip install" in c and "requirements/h3.txt" in c for c in inst.commands)
     order = [next(i for i, c in enumerate(inst.commands) if key in c)
              for key in ("pip install", "import backend.remote_run", "hf download", "-m backend.remote_run")]

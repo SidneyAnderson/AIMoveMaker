@@ -25,6 +25,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # The H3 text encoder and transformers run from the NVFP4 checkpoints, so their bf16 weights (187 GB) never travel.
 H3_MODEL_EXCLUDES = ("transformer/*.safetensors", "transformer_ref/*.safetensors", "text_encoder/*.safetensors",
                      "assets/*", "docs/*")
+# What the instance fetches from Hugging Face is an allow-list: the Diffusers layout at the top of the repository.
+# The repository is about 500 GB and also holds FL2VA/ and Ref2VA/ folders in the native format (144 GB each), which a
+# deny-list alone let through on the eighth live run. With these patterns the download is about 11 GB (the VAEs).
+H3_MODEL_INCLUDES = ("model_index.json", "modular_model_index.json", "scheduler/*", "audio_scheduler/*",
+                     "tokenizer/*", "processor/*", "vae/*", "audio_vae/*", "text_encoder/*", "transformer/*",
+                     "transformer_ref/*")
 
 
 def _now():
@@ -33,11 +39,12 @@ def _now():
 
 def h3_hf_download_command(repo: str, root: str) -> str:
     """The instance fetches the H3 files that are not uploaded (VAEs, tokenizer, configs) straight from Hugging Face.
-    Each pattern needs its own --exclude: with one flag and several values the CLI reads the rest as file names to
+    Each pattern needs its own flag: with one flag and several values the CLI reads the rest as file names to
     download, ignores the exclude, and fetches exactly the 125 GB that must be left out (third live run, December 2,
     2026)."""
+    incl = " ".join(f"--include '{i}'" for i in H3_MODEL_INCLUDES)
     excl = " ".join(f"--exclude '{e}'" for e in H3_MODEL_EXCLUDES)
-    return f"hf download {repo} --local-dir {root}/h3_model {excl} --quiet"
+    return f"hf download {repo} --local-dir {root}/h3_model {incl} {excl} --quiet"
 
 
 def build_payload(session: Session, job_id: str, family: str, operation: str, request: dict, remote_root: str
