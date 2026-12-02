@@ -1,0 +1,3 @@
+# Import worker venv (.venvs/import): import_cpu queue. ModelOpt NVFP4 quantization (phase0/modelopt_convert.py) needs
+# the same stack as the H3 worker.
+-r h3.txt

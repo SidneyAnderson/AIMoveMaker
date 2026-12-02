@@ -98,6 +98,13 @@ class VideoClip(Base):
     drift_ack: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     stale: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
 
+    # Phase 5 seam finishing (v1.4 A10.2.1).
+    seam_grade: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    seam_transition: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    cadence_limit_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    spatial_upscale: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    seam_grade_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+
     @property
     def stage1_cached(self) -> bool:
         return bool(self.stage1_cache_key)

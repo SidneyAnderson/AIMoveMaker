@@ -9,9 +9,11 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, Captions, Check, Dices, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
+import { AlertTriangle, Captions, Check, Cloud, Dices, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
 import PromptIDE from '@/components/prompt/PromptIDE'
 import LoraSlots from '@/components/timeline/LoraSlots'
+import SeamPanel from '@/components/timeline/SeamPanel'
+import CloudRenderDialog from '@/components/timeline/CloudRenderDialog'
 import { apiProblems, transcribe } from '@/api/promptIde'
 import { fetchAssetAsBlob, listAssets } from '@/api/assets'
 import {
@@ -74,7 +76,8 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   const [prompt, setPrompt] = useState<string>('')
   const [resetMethod, setResetMethod] = useState<'pinned_last_frame' | 'camera_away'>('pinned_last_frame')
   const [resetAsset, setResetAsset] = useState<string>('')
-  const [section, setSection] = useState<'none' | 'prompt' | 'loras'>('none')
+  const [section, setSection] = useState<'none' | 'prompt' | 'loras' | 'seam'>('none')
+  const [cloud, setCloud] = useState(false)
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
   const takes: string[] = clip.preview_asset_ids || []
   const operation = clip.core_operation || 'generate_shot'
@@ -150,6 +153,9 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
           >
             <Maximize2 className="w-3 h-3" /> Stage-2 (spatial fallback)
           </button>
+          <button onClick={() => setCloud(true)} disabled={busy} className={btn} title="Render this shot on a Vast.ai GPU">
+            <Cloud className="w-3 h-3" /> Cloud
+          </button>
           <button
             onClick={() => captions.mutate()}
             disabled={!clip.output_asset_id || captions.isPending}
@@ -165,13 +171,13 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
       </div>
 
       <div className="flex gap-2">
-        {(['prompt', 'loras'] as const).map((k) => (
+        {(['prompt', 'loras', 'seam'] as const).map((k) => (
           <button
             key={k}
             onClick={() => setSection(section === k ? 'none' : k)}
             className={`px-2 py-0.5 rounded-btn border ${section === k ? 'border-accent text-accent' : 'border-border text-text-muted'}`}
           >
-            {k === 'prompt' ? 'Prompt IDE' : 'LoRAs'}
+            {k === 'prompt' ? 'Prompt IDE' : k === 'loras' ? 'LoRAs' : 'Seam'}
           </button>
         ))}
       </div>
@@ -181,6 +187,8 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
         </div>
       )}
       {section === 'loras' && <div className="max-w-3xl"><LoraSlots projectId={projectId} clip={clip} /></div>}
+      {section === 'seam' && <SeamPanel projectId={projectId} clip={clip} />}
+      {cloud && <CloudRenderDialog projectId={projectId} clip={clip} onClose={() => setCloud(false)} />}
 
       {takes.length > 0 && (
         <div className="grid grid-cols-3 gap-2 max-w-3xl">

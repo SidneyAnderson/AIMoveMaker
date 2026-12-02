@@ -1,0 +1,12 @@
+# Audio and mask worker venv (.venvs/audio): gpu_audio queue (Phase 4 Note N5 to N7). Versions are not pinned yet:
+# these engines have not run on real weights in this project (owner download approval pending).
+--extra-index-url https://download.pytorch.org/whl/cu128
+-r ../requirements.txt
+torch==2.11.0+cu128
+torchaudio==2.11.0+cu128
+transformers>=4.57
+accelerate
+qwen-asr
+voxcpm
+soundfile
+# SAM 3.1 is installed from source after the owner accepts its license: pip install -e <clone of facebookresearch/sam3>

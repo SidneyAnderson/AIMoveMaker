@@ -87,7 +87,7 @@ if command -v redis-cli &> /dev/null; then
     info "Redis: found ✓"
 else
     warn "Redis not found. Celery worker and real-time features require Redis 7+."
-    warn "Install Redis or use Docker: docker run -d -p 6379:6379 redis:7"
+    warn "Install Redis natively: sudo apt install redis-server (or run scripts/install.sh). Docker is not used."
 fi
 
 # CUDA GPU

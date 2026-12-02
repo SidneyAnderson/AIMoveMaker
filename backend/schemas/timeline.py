@@ -104,6 +104,10 @@ class VideoClipCreate(BaseModel):
     structured_prompt_json: dict | None = None
     structured_prompt_draft_json: dict | None = None
     refmods_json: list | None = None
+    seam_grade: dict | None = None
+    seam_transition: dict | None = None
+    cadence_limit_enabled: bool | None = None
+    spatial_upscale: dict | None = None
 
 
 class VideoClipUpdate(BaseModel):
@@ -146,6 +150,10 @@ class VideoClipUpdate(BaseModel):
     structured_prompt_json: dict | None = None
     structured_prompt_draft_json: dict | None = None
     refmods_json: list | None = None
+    seam_grade: dict | None = None
+    seam_transition: dict | None = None
+    cadence_limit_enabled: bool | None = None
+    spatial_upscale: dict | None = None
 
 
 class VideoClipResponse(BaseModel):
@@ -207,6 +215,11 @@ class VideoClipResponse(BaseModel):
     structured_prompt_json: dict | None = None
     structured_prompt_draft_json: dict | None = None
     refmods_json: list | None = None
+    seam_grade: dict | None = None
+    seam_transition: dict | None = None
+    cadence_limit_enabled: bool = False
+    spatial_upscale: dict | None = None
+    seam_grade_required: bool = False
 
     model_config = {"from_attributes": True}
 

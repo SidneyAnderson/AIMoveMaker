@@ -327,32 +327,18 @@ export default function TimelineView() {
     onError: () => toast.error('Failed to delete track'),
   })
 
+  // Phase 5 (v1.4 A10): render the timeline with seam grades and transitions; preflight warnings are shown first.
   const renderMutation = useMutation({
-    mutationFn: () => {
-      const videoClipsForRender = videoClips.map((c: any) => ({
-        asset_path: c.asset_path || '', // assume backend or store provides storage path
-        start_frame: c.start_frame,
-        end_frame: c.end_frame,
-      }))
-      const audioClipsForRender = audioClips.map((c: any) => ({
-        asset_path: c.asset_path || '',
-        start_frame: c.start_frame,
-        end_frame: c.end_frame,
-      }))
-
-      return createJob({
-        job_type: 'render',
-        project_id: projectId!,
-        params: {
-          video_clips: videoClipsForRender,
-          audio_clips: audioClipsForRender,
-          resolution: '1280x720',
-          fps: 24,
-        },
-      })
+    mutationFn: async () => (await api.post(`/projects/${projectId}/render`, { resolution: '1920x1080', fps: 24 })).data,
+    onSuccess: (res: any) => {
+      const warnings = res?.warnings || []
+      if (warnings.length) toast.warning(`Render queued with ${warnings.length} warning(s): ${warnings.slice(0, 3).map((w: any) => w.message).join(' ')}`)
+      else toast.success('Render job submitted')
     },
-    onSuccess: () => toast.success('Render job submitted'),
-    onError: () => toast.error('Failed to submit render job'),
+    onError: (err: any) => {
+      const d = err?.response?.data?.detail
+      toast.error((typeof d === 'object' ? d?.message : d) || 'Failed to submit render job')
+    },
   })
 
   // Determine total timeline length in frames for the ruler

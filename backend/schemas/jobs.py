@@ -12,6 +12,8 @@ class JobCreate(BaseModel):
     priority: str = "normal"
     gpu_target: str = "local"
     user_ack: bool = False
+    vastai_offer_id: str | None = None      # the offer the user confirmed (v1 6.4.1)
+    cost_estimate_usd: float | None = None  # shown to the user with the disclaimer before confirming
 
 
 class JobResponse(BaseModel):

@@ -39,8 +39,10 @@ class VastaiOffer(BaseModel):
     cuda_version: str
     price_per_hr_usd: float
     reliability: float
+    estimated_cost_usd: float | None = None
 
 
 class VastaiOffersResponse(BaseModel):
     offers: list[VastaiOffer]
     total: int
+    estimate_disclaimer: str | None = None

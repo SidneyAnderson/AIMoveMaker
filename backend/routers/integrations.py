@@ -40,6 +40,22 @@ async def get_vastai_offers(
     current_user: Annotated[User, Depends(get_current_active_user)],
     min_vram_mb: int = 0,
     max_price_per_hr: float = 10.0,
+    est_minutes: float = 15.0,
 ):
-    """Get available Vast.ai GPU offers."""
-    return VastaiOffersResponse(offers=[], total=0)
+    """Top 3 Vast.ai offers with at least `min_vram_mb`, cheapest first (v1 6.4.1, 9.5). `est_minutes` gives each
+    offer an estimated cost; the estimate is the hourly rate times the estimated duration, and actual cost may vary."""
+    import asyncio
+
+    from backend import secrets_store
+    from backend.api_errors import raise_api_error
+    from backend.integrations import vastai_vm as vm
+
+    key, _ = secrets_store.resolve("VASTAI_API_KEY", None)
+    try:
+        offers = await asyncio.to_thread(lambda: vm.VastClient(key or "").search_offers(max(min_vram_mb, 1), limit=3))
+    except vm.VastError as exc:
+        raise_api_error(409 if exc.error_code == "vastai_not_configured" else 503, exc.error_code, exc.message)
+    items = [o.as_dict() for o in offers if o.price_per_hr_usd <= max_price_per_hr]
+    for o in items:
+        o["estimated_cost_usd"] = round(o["price_per_hr_usd"] * est_minutes / 60, 4)
+    return {"offers": items, "total": len(items), "estimate_disclaimer": vm.COST_DISCLAIMER}

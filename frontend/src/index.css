@@ -31,31 +31,32 @@
     --info: #2563eb;
   }
 
+  /* Movie Maker theme (BUILD_GUIDE Phase 5): base #081A24, accent #36A9E8, teal #2DD4BF. */
   .dark {
-    --bg-base: #0d0d0d;
-    --bg-surface: #161616;
-    --bg-raised: #1f1f1f;
-    --bg-elevated: #1f1f1f;
-    --bg-subtle: #2a2a2a;
-    --border-default: #2e2e2e;
-    --border: #2e2e2e;
-    --border-strong: #404040;
-    --border-focus: #8b5cf6;
-    --text-primary: #f0f0f0;
-    --text-secondary: #a0a0a0;
-    --text-muted: #606060;
-    --accent: #8b5cf6;
-    --accent-hover: #7c3aed;
-    --accent-subtle: #1e1230;
-    --accent-fg: #ffffff;
-    --accent-blue: #3b82f6;
-    --accent-green: #22c55e;
+    --bg-base: #081a24;
+    --bg-surface: #0c2330;
+    --bg-raised: #112d3d;
+    --bg-elevated: #112d3d;
+    --bg-subtle: #16394d;
+    --border-default: #1c4458;
+    --border: #1c4458;
+    --border-strong: #2a5a73;
+    --border-focus: #36a9e8;
+    --text-primary: #e6f1f7;
+    --text-secondary: #9db8c7;
+    --text-muted: #6a8a9b;
+    --accent: #36a9e8;
+    --accent-hover: #1e8fcf;
+    --accent-subtle: #0e3046;
+    --accent-fg: #04121a;
+    --accent-blue: #36a9e8;
+    --accent-green: #2dd4bf;
     --accent-amber: #f59e0b;
     --accent-red: #ef4444;
-    --success: #22c55e;
+    --success: #2dd4bf;
     --warning: #f59e0b;
     --error: #ef4444;
-    --info: #3b82f6;
+    --info: #36a9e8;
   }
 
   * {
