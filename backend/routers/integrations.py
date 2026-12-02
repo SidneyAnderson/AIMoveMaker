@@ -66,11 +66,12 @@ async def get_vastai_offers(
         raise_api_error(409 if exc.error_code == "vastai_not_configured" else 503, exc.error_code, exc.message)
     items = []
     for o in offers:
-        if o.price_per_hr_usd > max_price_per_hr:
+        if o.hourly_with_disk(s.VASTAI_DISK_GB) > max_price_per_hr:
             continue
         d = o.as_dict()
         # About 50 GB reach the instance for an H3 shot (39 GB of checkpoints uploaded, 10.5 GB from Hugging Face).
-        d["estimated_cost_usd"] = o.estimate_usd(est_minutes, gb_in=50.0, gb_out=0.1)
+        d["price_per_hr_usd"] = round(o.hourly_with_disk(s.VASTAI_DISK_GB), 4)   # the rate the instance will bill
+        d["estimated_cost_usd"] = o.estimate_usd(est_minutes, gb_in=50.0, gb_out=0.1, disk_gb=s.VASTAI_DISK_GB)
         items.append(d)
     return {"offers": items, "total": len(items), "estimate_disclaimer": vm.COST_DISCLAIMER}
 

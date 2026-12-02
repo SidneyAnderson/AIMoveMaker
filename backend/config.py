@@ -87,7 +87,9 @@ class Settings(BaseSettings):
     # are installed over SSH from requirements/h3.txt after the code is pushed, so the versions are the pinned ones.
     VASTAI_ONSTART: str = "apt-get update -qq && apt-get install -y -qq ffmpeg rsync && touch /root/.aimm_ready"
     VASTAI_DISK_GB: int = 120
-    VASTAI_START_TIMEOUT_S: float = 900.0
+    # How long to wait for a rented instance to finish pulling the image. Vast.ai does not bill GPU time while an
+    # instance is loading, so waiting is cheap; the first live attempt (December 2, 2026) needed more than 15 minutes.
+    VASTAI_START_TIMEOUT_S: float = 2400.0
     VASTAI_REMOTE_ROOT: str = "/workspace/aimm"
     VASTAI_REMOTE_PYTHON: str = "python"
     VASTAI_REMOTE_PATH: str = "/opt/conda/bin"   # where the pytorch image keeps python, pip and hf

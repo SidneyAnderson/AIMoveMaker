@@ -40,6 +40,10 @@ def test_client_search_create_wait_destroy():
         assert sent["gpu_ram"] == {"gte": 30000} and sent["order"] == [["dph_total", "asc"]]
         assert search.calls[0].request.headers["Authorization"] == "Bearer secret-key"
         assert [o.offer_id for o in offers] == ["11", "12"] and offers[0].price_per_hr_usd == 0.62
+        # The billed rate includes storage for the rented disk (seen live: $0.621/h listed, $0.724/h billed)
+        o = vm.VastOffer("1", "RTX 5090", 32607, 1, "13.0", 0.621, 0.99, storage_cost_per_gb_month=0.63)
+        assert abs(o.hourly_with_disk(120) - 0.7246) < 0.001
+        assert abs(o.estimate_usd(120, disk_gb=120) - 1.449) < 0.005
 
         mock.put(f"{API}/asks/11/").mock(return_value=httpx.Response(405))
         mock.post(f"{API}/asks/11/").mock(return_value=httpx.Response(200, json={"success": True,

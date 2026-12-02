@@ -49,6 +49,12 @@ class VastOffer:
     inet_down_cost_per_gb: float = 0.0   # per GB the instance receives (our uploads, its own downloads)
     disk_gb: float = 0.0
     location: str = ""
+    storage_cost_per_gb_month: float = 0.0   # the host's disk price; the rented disk is billed on top of dph_total
+
+    def hourly_with_disk(self, disk_gb: float) -> float:
+        """What the instance actually bills per hour: the offer's rate plus storage for the disk we ask for. The
+        first live run (December 2, 2026) billed $0.724/h on an offer listed at $0.621/h with a 120 GB disk."""
+        return self.price_per_hr_usd + self.storage_cost_per_gb_month * disk_gb / 730.0
 
     def as_dict(self) -> dict:
         return {"instance_id": self.offer_id, "gpu_name": self.gpu_name, "gpu_ram_mb": self.gpu_ram_mb,
@@ -56,9 +62,9 @@ class VastOffer:
                 "price_per_hr_usd": self.price_per_hr_usd, "reliability": self.reliability,
                 "location": self.location}
 
-    def estimate_usd(self, minutes: float, gb_in: float = 0.0, gb_out: float = 0.0) -> float:
-        """Hourly rate times the estimated duration, plus the host's bandwidth charges (v1 6.4.1 estimate)."""
-        return round(self.price_per_hr_usd * minutes / 60 + gb_in * self.inet_down_cost_per_gb
+    def estimate_usd(self, minutes: float, gb_in: float = 0.0, gb_out: float = 0.0, disk_gb: float = 0.0) -> float:
+        """Hourly rate (with disk storage) times the estimated duration, plus the host's bandwidth charges."""
+        return round(self.hourly_with_disk(disk_gb) * minutes / 60 + gb_in * self.inet_down_cost_per_gb
                      + gb_out * self.inet_up_cost_per_gb, 4)
 
 
@@ -106,7 +112,8 @@ class VastClient:
                           reliability=float(o.get("reliability2", o.get("reliability", 0)) or 0),
                           inet_up_cost_per_gb=float(o.get("inet_up_cost") or 0),
                           inet_down_cost_per_gb=float(o.get("inet_down_cost") or 0),
-                          disk_gb=float(o.get("disk_space") or 0), location=str(o.get("geolocation") or ""))
+                          disk_gb=float(o.get("disk_space") or 0), location=str(o.get("geolocation") or ""),
+                          storage_cost_per_gb_month=float(o.get("storage_cost") or 0))
                 for o in offers[:limit]]
 
     def create_instance(self, offer_id: str, image: str, disk_gb: int, onstart: str = "", label: str = "") -> str:

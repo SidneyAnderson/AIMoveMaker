@@ -190,7 +190,10 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             code = vm.push(target, [str(REPO_ROOT / "backend"), str(REPO_ROOT / "requirements")], root, run,
                            excludes=("__pycache__", "tests", "*.pyc"))
             t_env = time.time()
-            vm.remote_command(target, f"{path}cd {root} && {s.VASTAI_REMOTE_PYTHON} -m pip install -q "
+            # The instance is disposable and its image marks the system Python as externally managed (PEP 668), so
+            # the install is allowed explicitly (first live run, December 2, 2026).
+            vm.remote_command(target, f"{path}cd {root} && PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore "
+                                      f"{s.VASTAI_REMOTE_PYTHON} -m pip install -q "
                                       f"--extra-index-url https://download.pytorch.org/whl/cu128 "
                                       f"-r requirements/h3.txt", run)
             # Fail fast and cheaply: prove the environment imports the whole job path before any large transfer.
