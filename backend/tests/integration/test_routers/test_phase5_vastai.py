@@ -304,6 +304,26 @@ async def test_burst_failure_destroys_instance(client, db_session, test_engine, 
                                    sleep=lambda _: None)
     assert out == {"status": "failed", "error_code": "vastai_instance_failed"} and delete.called
 
+    # The instance never starts (ninth live run: 40 minutes pulling the image): it is destroyed, and the cost is
+    # the disk storage that was billed meanwhile, not zero
+    job5 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job5)
+    await db_session.commit()
+    monkeypatch.setattr(get_settings(), "VASTAI_START_TIMEOUT_S", -1)
+    never = FakeInstance([])
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock)
+        mock.get(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"instances": {
+            "actual_status": "loading", "storage_total_cost": 0.0222, "dph_total": 0.62}}))
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job5.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=never, sleep=lambda _: None)
+    assert out == {"status": "failed", "error_code": "vastai_instance_failed"} and delete.called and never.calls == []
+    await db_session.refresh(job5)
+    assert job5.route_trace["vastai"]["billed"] == "storage only (the instance never started)"
+    assert job5.cost_actual_usd is not None and job5.cost_actual_usd < 0.01
+
 
 def test_budget_runner_limits_each_command():
     import time
