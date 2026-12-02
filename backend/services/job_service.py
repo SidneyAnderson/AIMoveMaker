@@ -42,8 +42,72 @@ async def list_jobs(
     return list(result.scalars().all()), total
 
 
+# Job types that run on the project's video family (v1.4 GEN-01, A11.2).
+VIDEO_JOB_TYPES = {"video_generation", "video_preview", "video_continuation", "latent_upscale", "video_upscale"}
+
+
+async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -> Job:
+    """Route a video job through the project's family adapter (v1.4 A19; v1.5 B4, B7).
+
+    The project must be assigned (409 core_model_required, v1.5 B2-04). The adapter plans the internal route from the
+    clip's core_operation; the job records celery_queue, core_operation and route_trace, and is sent to the family's
+    GPU queue. It is never sent to the v1 LTX/WAN task (v1.5 B1-06).
+    """
+    from dataclasses import asdict
+
+    from backend.api_errors import raise_api_error
+    from backend.core_video import FAMILY_QUEUE
+    from backend.models.project import Project
+    from backend.models.video_clip import VideoClip
+    from backend.services.project_service import require_core_model_assigned
+    from backend.services.routing_service import plan_for_clip
+
+    project = await db.get(Project, data["project_id"])
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    require_core_model_assigned(project)
+    if data.get("source_entity_type") != "videoclip":
+        raise_api_error(422, "source_asset_required", "Video jobs must reference a video clip.")
+    clip = await db.get(VideoClip, data["source_entity_id"])
+    if clip is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video clip not found")
+
+    operation, request, trace = plan_for_clip(project, clip)
+
+    from backend.services.preflight_service import preflight_clip
+
+    pre = await preflight_clip(db, project, clip)  # LIB-06: no GPU job when a piece is missing
+    if any(p.get("reason") == "license_authorization_required" for p in pre["missing_pieces"]):
+        raise_api_error(status.HTTP_403_FORBIDDEN, "license_authorization_required",
+                        "MiniMax H3 needs a recorded license authorization for this deployment before generating.")
+    if not pre["ok"]:
+        raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece",
+                        "Required model pieces are missing for this operation.",
+                        {"missing_pieces": pre["missing_pieces"]})
+    if pre["vram_estimate_mb"]:
+        data["vram_estimate_mb"] = pre["vram_estimate_mb"]
+    data.update(celery_queue=FAMILY_QUEUE[project.core_video_model], core_operation=operation.value,
+                route_trace=trace.to_dict())
+    job = Job(user_id=user_id, **data)
+    db.add(job)
+    await db.flush()
+    clip.job_id = job.id
+    await db.flush()
+
+    from backend import task_dispatch
+
+    priority = {"high": 9, "medium": 7, "normal": 5, "low": 2}.get(job.priority, 5)
+    # 503 redis_unavailable when the queue is down; the transaction then rolls back (A4.6).
+    task_dispatch.dispatch("h3.run_core_operation",
+                           [job.id, project.core_video_model, operation.value, asdict(request)],
+                           queue=job.celery_queue, priority=priority)
+    return job
+
+
 async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     """Create a job with VRAM profiling and dispatch to Celery."""
+    if data.get("type") in VIDEO_JOB_TYPES:
+        return await _create_family_video_job(db, user_id, data)
     # VRAM profiling gate (per PRD §6.1.3)
     model_id = data.get("model_id")
     vram_estimate = None
@@ -76,21 +140,13 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     db.add(job)
     await db.flush()
 
-    # Dispatch to Celery queue
-    try:
-        from backend.tasks.generation_tasks import TASK_REGISTRY, _get_queue
+    # Dispatch to Celery queue. Redis down: 503 redis_unavailable and the job row rolls back (v1.4 A4.6).
+    from backend import task_dispatch
+    from backend.tasks.generation_tasks import TASK_REGISTRY, _get_queue
 
-        task_name = TASK_REGISTRY.get(job.type)
-        if task_name:
-            from backend.celery_app import celery_app
-            queue = _get_queue(job.priority)
-            celery_app.send_task(
-                task_name,
-                args=[job.id, data],
-                queue=queue,
-            )
-    except Exception:
-        pass  # Celery not available (e.g., tests)
+    task_name = TASK_REGISTRY.get(job.type)
+    if task_name:
+        task_dispatch.dispatch(task_name, [job.id, data], queue=_get_queue(job.priority))
 
     return job
 

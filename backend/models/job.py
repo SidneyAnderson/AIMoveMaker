@@ -1,9 +1,10 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from backend.core_video import CORE_OPERATIONS, JOB_TYPES
 from backend.database import Base
 
 
@@ -13,8 +14,9 @@ class Job(Base):
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
-    project_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("projects.id"), nullable=False
+    # Null for system-scoped jobs (library scans and imports, v1.4 A4.2 / LIB-07).
+    project_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("projects.id"), nullable=True
     )
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id"), nullable=False
@@ -22,16 +24,9 @@ class Job(Base):
     batch_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("batches.id"), nullable=True
     )
-    type: Mapped[str] = mapped_column(
-        Enum(
-            "image_generation", "video_generation", "audio_generation",
-            "interpolation", "inpaint", "outpaint", "render", "export",
-            name="job_type_enum",
-        ),
-        nullable=False,
-    )
+    type: Mapped[str] = mapped_column(Enum(*JOB_TYPES, name="job_type_enum"), nullable=False)
     source_entity_type: Mapped[str] = mapped_column(
-        Enum("keyframe", "videoclip", "audioclip", "project", name="source_entity_type_enum"),
+        Enum("keyframe", "videoclip", "audioclip", "project", "library", name="source_entity_type_enum"),
         nullable=False,
     )
     source_entity_id: Mapped[str] = mapped_column(String(36), nullable=False)
@@ -70,6 +65,13 @@ class Job(Base):
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_msg: Mapped[str | None] = mapped_column(Text, nullable=True)
     log_stream_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # v1.4 A11.2 / A19: routed Celery queue, user-facing operation, and the internal route that ran.
+    celery_queue: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    core_operation: Mapped[str | None] = mapped_column(
+        Enum(*CORE_OPERATIONS, name="core_operation_enum"), nullable=True
+    )
+    # {tool_id, native, phase0_gate, fallback_reason, base_variant}. Omitted from Creative/Viewer payloads (CORE-06).
+    route_trace: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     queued_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

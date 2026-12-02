@@ -62,6 +62,92 @@ async def db_session(test_engine):
         await session.rollback()
 
 
+REAL_DISPATCH = None
+
+
+@pytest.fixture(autouse=True)
+def dispatched(monkeypatch):
+    """Record Celery dispatches instead of needing Redis. Tests that need the real path restore REAL_DISPATCH."""
+    global REAL_DISPATCH
+    from backend import task_dispatch
+
+    REAL_DISPATCH = REAL_DISPATCH or task_dispatch.dispatch
+    calls: list[dict] = []
+    monkeypatch.setattr(task_dispatch, "dispatch",
+                        lambda name, args, queue, priority=None: calls.append(
+                            {"task": name, "args": args, "queue": queue, "priority": priority}))
+    return calls
+
+
+@pytest.fixture
+async def h3_profile(db_session):
+    """The shipped h3_default workflow profile (seeded by migration c4e1a9b2d7f3)."""
+    from sqlalchemy import select
+
+    from backend.models.workflow_profile import WorkflowProfile
+
+    result = await db_session.execute(select(WorkflowProfile).where(WorkflowProfile.profile_key == "h3_default"))
+    return result.scalar_one()
+
+
+def h3_lock(profile) -> dict:
+    """create_project kwargs for an H3 project (v1.5)."""
+    return {"core_video_model": "minimax_h3", "workflow_profile_id": profile.id}
+
+
+async def make_user(db_session, role: str = "admin", email: str | None = None):
+    from backend.models.user import User
+
+    user = User(
+        id=str(uuid.uuid4()),
+        email=email or f"{uuid.uuid4().hex[:8]}@example.test",
+        full_name=role.title(),
+        password_hash=None,
+        global_role="admin" if role == "admin" else "user",
+        is_active=True,
+        approval_state="approved",
+        force_password_change=False,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    return user
+
+
+async def seed_h3_pack(db_session, admin, tmp_path, monkeypatch, skip: tuple[str, ...] = (),
+                       minimax_authorized: bool = True):
+    """Seed the H3 registry pack against fake files in tmp_path and the committed Phase 0 results."""
+    from backend.config import get_settings
+    from backend.h3_registry import COMPANION_SPECS, _generator_specs, seed_h3_registry
+
+    monkeypatch.setattr(get_settings(), "MINIMAX_AUTHORIZATION_RECORDED", minimax_authorized)
+
+    conv, repo = tmp_path / "converted", tmp_path / "MiniMax-H3"
+    for spec in [*_generator_specs(), *COMPANION_SPECS]:
+        if spec["machine_key"] in skip:
+            continue
+        target = conv / spec["converted_rel"] if "converted_rel" in spec else repo / spec["model_rel"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if "converted_rel" in spec:
+            target.write_bytes(b"x")
+        else:
+            target.mkdir(exist_ok=True)
+    monkeypatch.setattr(get_settings(), "H3_CONVERTED_DIR", str(conv))
+    monkeypatch.setattr(get_settings(), "H3_MODEL_DIR", str(repo))
+    counts = await seed_h3_registry(db_session, admin.id)
+    await db_session.commit()
+    return counts
+
+
+def act_as(user) -> None:
+    """Make the API treat requests as coming from `user` (cleared by the client fixture)."""
+    from backend.dependencies import get_current_active_user
+
+    async def _override():
+        return user
+
+    app.dependency_overrides[get_current_active_user] = _override
+
+
 @pytest.fixture
 async def client(test_engine):
     session_factory = async_sessionmaker(

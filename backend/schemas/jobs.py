@@ -16,7 +16,7 @@ class JobCreate(BaseModel):
 
 class JobResponse(BaseModel):
     id: str
-    project_id: str
+    project_id: str | None = None  # null for system-scoped library jobs
     user_id: str
     batch_id: str | None = None
     type: str
@@ -43,6 +43,9 @@ class JobResponse(BaseModel):
     error_code: str | None = None
     error_msg: str | None = None
     log_stream_id: str | None = None
+    celery_queue: str | None = None
+    core_operation: str | None = None
+    route_trace: dict | None = None  # omitted for Creative / Viewer (CORE-06)
     queued_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None

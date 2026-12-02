@@ -69,7 +69,7 @@ class VideoClipCreate(BaseModel):
     start_ms: int
     end_ms: int
     source_asset_id: str | None = None
-    mode: str = "i2v"
+    mode: str | None = None
     model_id: str | None = None
     lora_stack: list | None = None
     positive_prompt: str | None = None
@@ -90,6 +90,17 @@ class VideoClipCreate(BaseModel):
     rife_enabled: bool = False
     rife_multiplier: str = "2x"
     scene_cut_detect: bool = True
+    # v1.4 A8.4 / A19: user-facing operation and its inputs. `mode` is an internal route set by the adapter.
+    core_operation: str | None = None
+    reference_asset_ids: list[str] | None = None
+    first_frame_asset_id: str | None = None
+    last_frame_asset_id: str | None = None
+    force_audio_asset_id: str | None = None
+    force_audio_mode: str | None = None
+    video_shift: float | None = None
+    audio_shift: float | None = None
+    edit_in_ms: int | None = None
+    edit_out_ms: int | None = None
 
 
 class VideoClipUpdate(BaseModel):
@@ -118,6 +129,17 @@ class VideoClipUpdate(BaseModel):
     rife_enabled: bool | None = None
     rife_multiplier: str | None = None
     scene_cut_detect: bool | None = None
+    # v1.4 A8.4 / A19: user-facing operation and its inputs. `mode` is an internal route set by the adapter.
+    core_operation: str | None = None
+    reference_asset_ids: list[str] | None = None
+    first_frame_asset_id: str | None = None
+    last_frame_asset_id: str | None = None
+    force_audio_asset_id: str | None = None
+    force_audio_mode: str | None = None
+    video_shift: float | None = None
+    audio_shift: float | None = None
+    edit_in_ms: int | None = None
+    edit_out_ms: int | None = None
 
 
 class VideoClipResponse(BaseModel):
@@ -130,7 +152,7 @@ class VideoClipResponse(BaseModel):
     output_asset_id: str | None = None
     job_id: str | None = None
     render_state: str
-    mode: str
+    mode: str | None = None  # omitted for Creative / Viewer (CORE-03)
     model_id: str | None = None
     lora_stack: list | None = None
     positive_prompt: str | None = None
@@ -152,6 +174,17 @@ class VideoClipResponse(BaseModel):
     rife_multiplier: str
     scene_cut_detect: bool
     interp_blend_mode: str | None = None
+    core_operation: str | None = None
+    reference_asset_ids: list | None = None
+    first_frame_asset_id: str | None = None
+    last_frame_asset_id: str | None = None
+    force_audio_asset_id: str | None = None
+    force_audio_mode: str | None = None
+    video_shift: float | None = None
+    audio_shift: float | None = None
+    output_audio_asset_id: str | None = None
+    edit_in_ms: int | None = None
+    edit_out_ms: int | None = None
     created_at: datetime
     updated_at: datetime
 

@@ -1,0 +1,157 @@
+"""Keyframe image-model pack and default resolution (PRD addendum v1.4 Section A18; unchanged by v1.5 B8).
+
+Pack (IMG-01): krea_2_turbo, krea_2_raw, z_image_turbo, flux_3_image_klein, flux_3_image_klein_base,
+minimax_h3_image. Rows are inactive until their weights exist. Phase 0 measurements are copied only from
+pass/fail_vram results (AGENTS.md); MiniMax-H3-Image stays fits_target_vram=false until a measured 32 GB pass
+(IMG-GATE-02; Phase 0 recorded fail_vram at 30.71 GB).
+
+Gates: a row can be a live default only when it is active, its license gate is not `required_missing`
+(IMG-GATE-01 for MiniMax, IMG-10 acknowledgement for Krea 2 and FLUX Klein) and it fits the 32 GB budget.
+"""
+from pathlib import Path
+
+from fastapi import status
+from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.api_errors import raise_api_error
+from backend.config import get_settings
+from backend.h3_registry import minimax_license_status, phase0_measurement
+from backend.models.model_registry import ModelRegistry
+from backend.models.project import Project
+from backend.models.workflow_profile import WorkflowProfile
+
+T2I_FALLBACK = "z_image_turbo"                   # IMG-03
+GLOBAL_T2I_DEFAULT = "krea_2_turbo"              # IMG-02
+GLOBAL_EDIT_DEFAULT = "flux_3_image_klein"       # IMG-04
+H3_IMAGE = "minimax_h3_image"                    # IMG-05
+
+IMAGE_MODEL_PACK = [
+    {"machine_key": "krea_2_turbo", "display_name": "Krea 2 Turbo", "image_role": "t2i", "folder": "Krea-2-Turbo",
+     "hf_repo_id": "krea/Krea-2-Turbo", "license": "Krea 2 Community License", "gate": "acknowledge",
+     "phase0": "krea_2_turbo.json", "base_model": "Krea 2"},
+    {"machine_key": "krea_2_raw", "display_name": "Krea 2 Raw (LoRA training base)", "image_role": "training_base",
+     "folder": "Krea-2-Raw", "hf_repo_id": "krea/Krea-2-Raw", "license": "Krea 2 Community License",
+     "gate": "acknowledge", "phase0": None, "base_model": "Krea 2"},
+    {"machine_key": "z_image_turbo", "display_name": "Z-Image-Turbo", "image_role": "t2i", "folder": "Z-Image-Turbo",
+     "hf_repo_id": "Tongyi-MAI/Z-Image-Turbo", "license": "Apache-2.0", "gate": None,
+     "phase0": "z_image_turbo.json", "base_model": "Z-Image"},
+    {"machine_key": "flux_3_image_klein", "display_name": "FLUX 3 Image Klein", "image_role": "both",
+     "folder": "flux-3-image-klein", "hf_repo_id": "black-forest-labs/flux-3-image-klein",
+     "license": "FLUX Kommunity License v.1.0", "gate": "acknowledge", "phase0": "flux_3_image_klein.json",
+     "base_model": "Flux.3 Klein"},
+    {"machine_key": "flux_3_image_klein_base", "display_name": "FLUX 3 Image Klein base (LoRA training base)",
+     "image_role": "training_base", "folder": "flux-3-image-klein-base",
+     "hf_repo_id": "black-forest-labs/flux-3-image-klein-base", "license": "FLUX Kommunity License v.1.0",
+     "gate": "acknowledge", "phase0": None, "base_model": "Flux.3 Klein-base"},
+    {"machine_key": H3_IMAGE, "display_name": "MiniMax-H3-Image", "image_role": "both", "folder": "MiniMax-H3-Image",
+     "hf_repo_id": "MiniMaxAI/MiniMax-H3-Image", "license": "MiniMax-H3-Image Community License",
+     "gate": "minimax", "phase0": "minimax_h3_image__nvfp4.json", "base_model": "MiniMax H3 Image"},
+]
+
+
+async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
+    """Create or refresh the image pack (idempotent by machine_key). An Admin-recorded license acknowledgement on an
+    existing row is kept; the seed never downgrades it."""
+    settings = get_settings()
+    counts = {"created": 0, "updated": 0, "active": 0}
+    for spec in IMAGE_MODEL_PACK:
+        storage = str(Path(settings.IMAGE_MODEL_ROOT) / spec["folder"]) if settings.IMAGE_MODEL_ROOT else ""
+        exists = bool(storage) and Path(storage).exists()
+        measured = phase0_measurement(spec["phase0"]) if spec["phase0"] else None
+        license_status = {"acknowledge": "required_missing", "minimax": minimax_license_status(),
+                          None: "not_required"}[spec["gate"]]
+        fields = {
+            "name": spec["machine_key"], "display_name": spec["display_name"], "type": "image",
+            "architecture": spec["machine_key"], "vram_floor_mb": 0, "vram_recommended_mb": 0,
+            "storage_path": storage, "hf_repo_id": spec["hf_repo_id"], "visibility": "global",
+            "owner_id": admin_id, "base_model": spec["base_model"], "role": "generator", "layout":
+            "standard_diffusers", "image_role": spec["image_role"], "license_spdx_or_name": spec["license"],
+            "is_active": exists, "original_disposition": "not_applicable",
+        }
+        if measured:
+            mb = int(round((measured.get("peak_vram_gb") or 0) * 1024))
+            fields.update(fits_target_vram=bool(measured.get("vram_fit")), peak_vram_gb=measured.get("peak_vram_gb"),
+                          load_time_sec=measured.get("load_time_sec"), phase0_result=spec["phase0"],
+                          vram_floor_mb=mb, vram_recommended_mb=mb)
+        else:
+            fields.update(fits_target_vram=False, peak_vram_gb=None, load_time_sec=None, phase0_result=None)
+
+        row = (await session.execute(
+            select(ModelRegistry).where(ModelRegistry.machine_key == spec["machine_key"]))).scalar_one_or_none()
+        if row is None:
+            session.add(ModelRegistry(machine_key=spec["machine_key"], added_by=admin_id,
+                                      license_authorization_status=license_status, **fields))
+            counts["created"] += 1
+        else:
+            for k, v in fields.items():
+                setattr(row, k, v)
+            if spec["gate"] == "minimax" or row.license_authorization_status != "recorded":
+                row.license_authorization_status = license_status
+            counts["updated"] += 1
+        counts["active"] += int(exists)
+    await session.flush()
+    logger.info("Image model pack seeded", extra=counts)
+    return counts
+
+
+def gates_pass(row: ModelRegistry | None) -> bool:
+    return bool(row) and row.is_active and row.type == "image" and row.fits_target_vram \
+        and row.license_authorization_status != "required_missing"
+
+
+async def _row(db: AsyncSession, key: str | None) -> ModelRegistry | None:
+    if not key:
+        return None
+    return (await db.execute(select(ModelRegistry).where(ModelRegistry.machine_key == key))).scalar_one_or_none()
+
+
+async def image_default_candidates(db: AsyncSession, project: Project, is_edit: bool) -> list[str]:
+    profile = await db.get(WorkflowProfile, project.workflow_profile_id) if project.workflow_profile_id else None
+    keys: list[str] = []
+    if profile is not None and profile.profile_key == "h3_default":
+        keys.append(H3_IMAGE)  # IMG-05: only when both gates pass
+    if is_edit:
+        keys.append((profile and profile.default_image_edit_model_key) or GLOBAL_EDIT_DEFAULT)
+    else:
+        keys += [(profile and profile.default_image_model_key) or GLOBAL_T2I_DEFAULT, T2I_FALLBACK]
+    return list(dict.fromkeys(keys))
+
+
+async def resolve_image_default(db: AsyncSession, project: Project, is_edit: bool = False) -> ModelRegistry:
+    """IMG-05 / IMG-06 / IMG-07. Raises 409 image_default_unavailable when nothing passes its gates."""
+    for key in await image_default_candidates(db, project, is_edit):
+        row = await _row(db, key)
+        if gates_pass(row):
+            return row
+    raise_api_error(status.HTTP_409_CONFLICT, "image_default_unavailable",
+                    "No default image model is enabled. Pick a registered image model for this keyframe.")
+
+
+async def check_explicit_image_model(db: AsyncSession, model_id: str) -> None:
+    """IMG-06: an explicit model_id is honored only for a registered, active, gate-passing image model."""
+    row = await db.get(ModelRegistry, model_id)
+    if row is not None and row.license_authorization_status == "required_missing":
+        raise_api_error(status.HTTP_403_FORBIDDEN, "license_authorization_required",
+                        f"{row.display_name} needs a recorded license authorization before it can be used.")
+    if not gates_pass(row):
+        raise_api_error(422, "image_default_unavailable",
+                        "That image model is not registered, active and within the VRAM budget.")
+
+
+async def live_image_defaults(db: AsyncSession, project: Project) -> dict:
+    """For the UI (IMG-03: say which default is live)."""
+    out = {}
+    for label, is_edit in (("t2i", False), ("edit", True)):
+        keys = await image_default_candidates(db, project, is_edit)
+        live = None
+        for key in keys:
+            row = await _row(db, key)
+            if gates_pass(row):
+                live = {"machine_key": key, "display_name": row.display_name, "model_id": row.id}
+                break
+        preferred = next((k for k in keys if k != H3_IMAGE), keys[0])
+        out[label] = live
+        out[f"{label}_is_fallback"] = bool(live) and live["machine_key"] not in (preferred, H3_IMAGE)
+    return out

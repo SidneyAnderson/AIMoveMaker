@@ -12,6 +12,8 @@ from backend.schemas.projects import (
     HandoffCreate,
     HandoffListResponse,
     HandoffResponse,
+    ProjectAssignCoreModel,
+    ProjectClone,
     ProjectCreate,
     ProjectListResponse,
     ProjectMemberCreate,
@@ -23,6 +25,8 @@ from backend.schemas.projects import (
 from backend.services.project_service import (
     accept_handoff,
     add_member,
+    assign_core_model,
+    clone_project,
     create_handoff,
     create_project,
     decline_handoff,
@@ -77,6 +81,71 @@ async def update_project_endpoint(
 ):
     project = await get_project(db, project_id)
     return await update_project(db, project, body.model_dump(exclude_unset=True), is_admin=True)
+
+
+@router.post("/{project_id}/assign-core-model", response_model=ProjectResponse)
+async def assign_core_model_endpoint(
+    project_id: str,
+    body: ProjectAssignCoreModel,
+    admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """One-time family assignment for a project created before Phase 1 (v1.5 B2-04)."""
+    project = await get_project(db, project_id)
+    return await assign_core_model(db, project, body.model_dump())
+
+
+@router.post("/{project_id}/clone", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+async def clone_project_endpoint(
+    project_id: str,
+    body: ProjectClone,
+    admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """v1.4 PROFILE-05: changing family or profile means cloning into a new project."""
+    source = await get_project(db, project_id)
+    return await clone_project(db, admin.id, source, body.model_dump())
+
+
+@router.post("/{project_id}/preflight")
+async def preflight_endpoint(
+    project_id: str,
+    body: dict,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """v1.4 A6.4 / LIB-06: {"clip_id"} -> {ok, missing_pieces, vram_estimate_mb, warnings, lora_warnings}.
+
+    route_trace is included only for Admin and the project's Engineer (CORE-03).
+    """
+    from backend.api_errors import raise_api_error
+    from backend.services.preflight_service import preflight_clip
+    from backend.services.project_service import require_core_model_assigned
+    from backend.services.routing_service import can_see_internal_routes
+    from backend.services.timeline_service import get_video_clip
+
+    project = await get_project(db, project_id)
+    require_core_model_assigned(project)
+    if not body.get("clip_id"):
+        raise_api_error(422, "source_asset_required", "clip_id is required.")
+    result = await preflight_clip(db, project, await get_video_clip(db, body["clip_id"]))
+    if not await can_see_internal_routes(db, current_user, project_id):
+        result.pop("route_trace", None)
+        for piece in result["missing_pieces"]:
+            piece.pop("machine_key", None)
+    return result
+
+
+@router.get("/{project_id}/image-defaults")
+async def image_defaults_endpoint(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """v1.4 IMG-03/05: the live keyframe defaults for this project, and whether the T2I default is the fallback."""
+    from backend.image_registry import live_image_defaults
+
+    return await live_image_defaults(db, await get_project(db, project_id))
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

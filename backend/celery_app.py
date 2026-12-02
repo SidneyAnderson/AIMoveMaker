@@ -27,6 +27,15 @@ celery_app.conf.update(
         "medium": {"exchange": "medium", "routing_key": "medium"},
         "default": {"exchange": "default", "routing_key": "default"},
         "low": {"exchange": "low", "routing_key": "low"},
+        # Engine queues (v1.4 QUEUE-01 as amended by v1.5 B7-01: gpu_ltx and gpu_wan removed).
+        # GPU queues are consumed by workers in .venvs/<engine> and take the GPU mutex (QUEUE-03).
+        "gpu_h3": {"exchange": "gpu_h3", "routing_key": "gpu_h3"},
+        "gpu_audio": {"exchange": "gpu_audio", "routing_key": "gpu_audio"},
+        "import_cpu": {"exchange": "import_cpu", "routing_key": "import_cpu"},
+    },
+    task_routes={
+        "h3.*": {"queue": "gpu_h3"},
+        "import.*": {"queue": "import_cpu"},
     },
     task_default_priority=5,
     task_queue_max_priority=10,
@@ -34,3 +43,4 @@ celery_app.conf.update(
 
 # Auto-discover task modules
 celery_app.autodiscover_tasks(["backend.tasks"])
+celery_app.conf.imports = ("backend.tasks.generation_tasks", "backend.tasks.h3_tasks", "backend.tasks.import_tasks")

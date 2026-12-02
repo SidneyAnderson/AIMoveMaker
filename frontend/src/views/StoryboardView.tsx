@@ -165,7 +165,15 @@ export default function StoryboardView() {
         project_id: projectId,
       }).catch(() => {})
     },
-    onError: () => toast.error('Failed to create keyframe'),
+    onError: (err: any) =>
+      toast.error(err?.response?.data?.detail?.message || 'Failed to create keyframe'),
+  })
+
+  // v1.4 IMG-03: say which keyframe image model is the live default for this project.
+  const { data: imageDefaults } = useQuery({
+    queryKey: ['image-defaults', projectId],
+    queryFn: async () => (await api.get(`/projects/${projectId}/image-defaults`)).data,
+    enabled: !!projectId,
   })
 
   const deleteMutation = useMutation({
@@ -204,6 +212,17 @@ export default function StoryboardView() {
         {/* Toolbar */}
         <div className="h-10 flex items-center justify-between px-4 border-b border-border bg-bg-surface">
           <div className="flex items-center gap-2">
+            <span className="text-xs text-text-muted" title="Model used when a keyframe does not pick one">
+              Image model:{' '}
+              {imageDefaults?.t2i ? (
+                <span className="text-text-secondary">
+                  {imageDefaults.t2i.display_name}
+                  {imageDefaults.t2i_is_fallback ? ' (fallback)' : ''}
+                </span>
+              ) : (
+                <span className="text-warning">none enabled</span>
+              )}
+            </span>
             <span className="text-xs text-text-muted">Zoom:</span>
             {['12', '6', '3', '1'].map((z) => (
               <button key={z} className="text-xs px-2 py-1 rounded-tag text-text-secondary hover:bg-bg-subtle">

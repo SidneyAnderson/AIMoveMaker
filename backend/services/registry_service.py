@@ -1,10 +1,90 @@
-"""Model registry and LoRA registry service."""
+"""Model registry and LoRA registry service.
+
+Phase 1 adds the multi-user library rules (v1.4 A4.4 VIS-01 to VIS-05, A4.2, A6.4, A7.1 LORA-01/02/10):
+- `global` rows are visible to every authenticated user; `user` rows only to their owner and Admins.
+- A row the caller cannot see answers 404 (not 403) so its existence does not leak, except for Admins.
+- Defaults: Admin registrations are `global`, everyone else's are `user` (VIS-04).
+- Visibility changes: Admin on any row, an owner on their own rows.
+- Delete: Admin, or the owner of a `user` row, and only when no active project or job references it
+  (409 resource_in_use). Deletion stays a soft delete (is_active=false), as in v1.
+"""
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api_errors import raise_api_error
+from backend.core_video import VISIBILITY
 from backend.models.lora_registry import LoRARegistry
 from backend.models.model_registry import ModelRegistry
+from backend.models.user import User
+
+
+def _is_admin(user: User | None) -> bool:
+    return user is not None and user.global_role == "admin"
+
+
+def _visible(cls, user: User | None):
+    """SQL filter for rows `user` may see. user=None means an internal (system) caller."""
+    if user is None or _is_admin(user):
+        return True
+    return or_(cls.visibility == "global", cls.owner_id == user.id)
+
+
+def _check_visibility_value(value: str | None) -> None:
+    if value is not None and value not in VISIBILITY:
+        raise_api_error(422, "profile_limit_violation", f"visibility must be one of {list(VISIBILITY)}")
+
+
+def _apply_owner_defaults(user: User, data: dict) -> None:
+    _check_visibility_value(data.get("visibility"))
+    data["owner_id"] = user.id
+    if not data.get("visibility"):
+        data["visibility"] = "global" if _is_admin(user) else "user"
+
+
+def _check_can_manage(user: User, row, action: str) -> None:
+    if _is_admin(user):
+        return
+    if row.owner_id != user.id:
+        raise_api_error(status.HTTP_403_FORBIDDEN, "insufficient_role",
+                        f"Only an Admin or the owner can {action} this entry.")
+    if action == "delete" and row.visibility != "user":
+        raise_api_error(status.HTTP_403_FORBIDDEN, "insufficient_role",
+                        "Only an Admin can delete a global entry.")
+
+
+async def _active_references(db: AsyncSession, model_id: str | None = None, lora_id: str | None = None) -> int:
+    """Clips/keyframes/audio clips in projects that are not completed, or queued/running jobs on them (IMPORT-13)."""
+    from backend.models.audio_clip import AudioClip
+    from backend.models.keyframe import Keyframe
+    from backend.models.project import Project
+    from backend.models.storyboard import Storyboard
+    from backend.models.timeline import Timeline
+    from backend.models.track import Track
+    from backend.models.video_clip import VideoClip
+
+    count = 0
+    if model_id:
+        for q in (
+            select(func.count()).select_from(VideoClip).join(Track, Track.id == VideoClip.track_id)
+            .join(Timeline, Timeline.id == Track.timeline_id).join(Project, Project.id == Timeline.project_id)
+            .where(VideoClip.model_id == model_id, Project.state != "completed"),
+            select(func.count()).select_from(AudioClip).join(Track, Track.id == AudioClip.track_id)
+            .join(Timeline, Timeline.id == Track.timeline_id).join(Project, Project.id == Timeline.project_id)
+            .where(AudioClip.model_id == model_id, Project.state != "completed"),
+            select(func.count()).select_from(Keyframe).join(Storyboard, Storyboard.id == Keyframe.storyboard_id)
+            .join(Project, Project.id == Storyboard.project_id)
+            .where(Keyframe.model_id == model_id, Project.state != "completed"),
+        ):
+            count += (await db.execute(q)).scalar() or 0
+    if lora_id:
+        # lora_stack is JSON; match the id text inside it (portable across SQLite and PostgreSQL).
+        rows = await db.execute(
+            select(VideoClip.lora_stack).join(Track, Track.id == VideoClip.track_id)
+            .join(Timeline, Timeline.id == Track.timeline_id).join(Project, Project.id == Timeline.project_id)
+            .where(Project.state != "completed"))
+        count += sum(1 for (stack,) in rows if any((e or {}).get("lora_id") == lora_id for e in (stack or [])))
+    return count
 
 
 # ---------------------------------------------------------------------------
@@ -17,23 +97,30 @@ async def list_models(
     architecture: str | None = None,
     skip: int = 0,
     limit: int = 100,
+    user: User | None = None,
+    core_video_model: str | None = None,
+    role: str | None = None,
+    layout: str | None = None,
 ) -> tuple[list[ModelRegistry], int]:
-    q = select(ModelRegistry).where(ModelRegistry.is_active == True)
-    cq = select(func.count()).select_from(ModelRegistry).where(ModelRegistry.is_active == True)
-
+    conds = [ModelRegistry.is_active == True, _visible(ModelRegistry, user)]  # noqa: E712
     if type_filter:
-        q = q.where(ModelRegistry.type == type_filter)
-        cq = cq.where(ModelRegistry.type == type_filter)
+        conds.append(ModelRegistry.type == type_filter)
     if architecture:
-        q = q.where(ModelRegistry.architecture == architecture)
-        cq = cq.where(ModelRegistry.architecture == architecture)
-
+        conds.append(ModelRegistry.architecture == architecture)
+    if core_video_model:
+        conds.append(ModelRegistry.core_video_model == core_video_model)
+    if role:
+        conds.append(ModelRegistry.role == role)
+    if layout:
+        conds.append(ModelRegistry.layout == layout)
+    q = select(ModelRegistry).where(*conds)
+    cq = select(func.count()).select_from(ModelRegistry).where(*conds)
     total = (await db.execute(cq)).scalar() or 0
     result = await db.execute(q.order_by(ModelRegistry.added_at.desc()).offset(skip).limit(limit))
     return list(result.scalars().all()), total
 
 
-async def register_model(db: AsyncSession, user_id: str, data: dict) -> ModelRegistry:
+async def register_model(db: AsyncSession, user_id: str, data: dict, user: User | None = None) -> ModelRegistry:
     # Check name uniqueness
     existing = await db.execute(
         select(ModelRegistry).where(ModelRegistry.name == data.get("name"))
@@ -57,24 +144,35 @@ async def register_model(db: AsyncSession, user_id: str, data: dict) -> ModelReg
                 detail=f"Model with same sha256 already exists: {existing_model.name}",
             )
 
+    if user is not None:
+        _apply_owner_defaults(user, data)
+    data = {k: v for k, v in data.items() if v is not None}
     model = ModelRegistry(added_by=user_id, **data)
     db.add(model)
     await db.flush()
     return model
 
 
-async def get_model(db: AsyncSession, model_id: str) -> ModelRegistry:
-    result = await db.execute(select(ModelRegistry).where(ModelRegistry.id == model_id))
+async def get_model(db: AsyncSession, model_id: str, user: User | None = None) -> ModelRegistry:
+    result = await db.execute(
+        select(ModelRegistry).where(ModelRegistry.id == model_id, _visible(ModelRegistry, user)))
     model = result.scalar_one_or_none()
     if model is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Model not found"
-        )
+        raise_api_error(status.HTTP_404_NOT_FOUND, "not_found", "Model not found")
     return model
 
 
-async def update_model(db: AsyncSession, model_id: str, data: dict) -> ModelRegistry:
-    model = await get_model(db, model_id)
+async def update_model(db: AsyncSession, model_id: str, data: dict, user: User | None = None) -> ModelRegistry:
+    model = await get_model(db, model_id, user)
+    if user is not None:
+        _check_can_manage(user, model, "change")
+        # License acknowledgement and measured VRAM fit are Admin decisions (IMG-GATE-01/02, IMG-10).
+        if not _is_admin(user) and any(k in data for k in ("license_authorization_status", "fits_target_vram")):
+            raise_api_error(status.HTTP_403_FORBIDDEN, "insufficient_role",
+                            "Only an Admin can record a license authorization or a VRAM fit.")
+    if data.get("license_authorization_status") not in (None, "not_required", "required_missing", "recorded"):
+        raise_api_error(422, "profile_limit_violation", "Unknown license_authorization_status.")
+    _check_visibility_value(data.get("visibility"))
     for key, value in data.items():
         if value is not None and hasattr(model, key):
             setattr(model, key, value)
@@ -82,8 +180,13 @@ async def update_model(db: AsyncSession, model_id: str, data: dict) -> ModelRegi
     return model
 
 
-async def delete_model(db: AsyncSession, model_id: str) -> None:
-    model = await get_model(db, model_id)
+async def delete_model(db: AsyncSession, model_id: str, user: User | None = None) -> None:
+    model = await get_model(db, model_id, user)
+    if user is not None:
+        _check_can_manage(user, model, "delete")
+    if await _active_references(db, model_id=model.id):
+        raise_api_error(status.HTTP_409_CONFLICT, "resource_in_use",
+                        "An active project or job still references this model.")
     model.is_active = False  # Soft delete
     await db.flush()
 
@@ -97,20 +200,35 @@ async def list_loras(
     architecture: str | None = None,
     skip: int = 0,
     limit: int = 100,
+    user: User | None = None,
+    core_video_model: str | None = None,
+    base_model: str | None = None,
+    target_partition: str | None = None,
+    project_id: str | None = None,
 ) -> tuple[list[LoRARegistry], int]:
-    q = select(LoRARegistry).where(LoRARegistry.is_active == True)
-    cq = select(func.count()).select_from(LoRARegistry).where(LoRARegistry.is_active == True)
+    conds = [LoRARegistry.is_active == True, _visible(LoRARegistry, user)]  # noqa: E712
+    if project_id:
+        # LORA-01: the project filter shows only LoRAs of the project's video family, silently.
+        from backend.models.project import Project
 
+        project = await db.get(Project, project_id)
+        core_video_model = project.core_video_model if project else "__none__"
     if architecture:
-        q = q.where(LoRARegistry.architecture == architecture)
-        cq = cq.where(LoRARegistry.architecture == architecture)
-
+        conds.append(LoRARegistry.architecture == architecture)
+    if core_video_model:
+        conds.append(LoRARegistry.core_video_model == core_video_model)
+    if base_model:
+        conds.append(LoRARegistry.base_model == base_model)
+    if target_partition:
+        conds.append(LoRARegistry.target_partition.in_([target_partition, "both"]))
+    q = select(LoRARegistry).where(*conds)
+    cq = select(func.count()).select_from(LoRARegistry).where(*conds)
     total = (await db.execute(cq)).scalar() or 0
     result = await db.execute(q.order_by(LoRARegistry.added_at.desc()).offset(skip).limit(limit))
     return list(result.scalars().all()), total
 
 
-async def register_lora(db: AsyncSession, user_id: str, data: dict) -> LoRARegistry:
+async def register_lora(db: AsyncSession, user_id: str, data: dict, user: User | None = None) -> LoRARegistry:
     sha = data.get("sha256_hash")
     if sha:
         dup = await db.execute(
@@ -123,18 +241,42 @@ async def register_lora(db: AsyncSession, user_id: str, data: dict) -> LoRARegis
                 detail=f"LoRA with same sha256 already exists: {existing.name}",
             )
 
+    if user is not None:
+        _apply_owner_defaults(user, data)
+    data = {k: v for k, v in data.items() if v is not None}
     lora = LoRARegistry(added_by=user_id, **data)
     db.add(lora)
     await db.flush()
     return lora
 
 
-async def delete_lora(db: AsyncSession, lora_id: str) -> None:
-    result = await db.execute(select(LoRARegistry).where(LoRARegistry.id == lora_id))
+async def get_lora(db: AsyncSession, lora_id: str, user: User | None = None) -> LoRARegistry:
+    result = await db.execute(
+        select(LoRARegistry).where(LoRARegistry.id == lora_id, _visible(LoRARegistry, user)))
     lora = result.scalar_one_or_none()
     if lora is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="LoRA not found"
-        )
+        raise_api_error(status.HTTP_404_NOT_FOUND, "not_found", "LoRA not found")
+    return lora
+
+
+async def update_lora(db: AsyncSession, lora_id: str, data: dict, user: User | None = None) -> LoRARegistry:
+    lora = await get_lora(db, lora_id, user)
+    if user is not None:
+        _check_can_manage(user, lora, "change")
+    _check_visibility_value(data.get("visibility"))
+    for key, value in data.items():
+        if value is not None and hasattr(lora, key):
+            setattr(lora, key, value)
+    await db.flush()
+    return lora
+
+
+async def delete_lora(db: AsyncSession, lora_id: str, user: User | None = None) -> None:
+    lora = await get_lora(db, lora_id, user)
+    if user is not None:
+        _check_can_manage(user, lora, "delete")
+    if await _active_references(db, lora_id=lora.id):
+        raise_api_error(status.HTTP_409_CONFLICT, "resource_in_use",
+                        "An active project or job still references this LoRA.")
     lora.is_active = False  # Soft delete
     await db.flush()

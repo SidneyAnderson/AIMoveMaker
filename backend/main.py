@@ -65,6 +65,7 @@ def create_app() -> FastAPI:
         invites,
         jobs,
         keyframes,
+        library,
         lora_registry,
         model_registry,
         notifications,
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
         projects,
         prompt_history,
         prompt_templates,
+        secrets,
         settings,
         hardware,
         snapshots,
@@ -81,6 +83,7 @@ def create_app() -> FastAPI:
         users,
         video_clips,
         websockets,
+        workflow_profiles,
     )
 
     api.include_router(auth.router)
@@ -97,9 +100,11 @@ def create_app() -> FastAPI:
     api.include_router(assets.router)
     api.include_router(jobs.router)
     api.include_router(batches.router)
+    api.include_router(library.router)  # before model_registry: /models/scan-roots is not a model id
     api.include_router(model_registry.router)
     api.include_router(lora_registry.router)
     api.include_router(integrations.router)
+    api.include_router(secrets.router)  # before settings: /settings/secrets is not a setting key
     api.include_router(settings.router)
     api.include_router(snapshots.router)
     api.include_router(notifications.router)
@@ -107,6 +112,19 @@ def create_app() -> FastAPI:
     api.include_router(prompt_templates.router)
     api.include_router(prompt_history.router)
     api.include_router(hardware.router)
+    api.include_router(workflow_profiles.router)
+
+    @api.get("/health", tags=["Health"])
+    async def health():
+        """v1.4 A4.6: the process fails its health check while Redis is unreachable."""
+        from fastapi.responses import JSONResponse
+
+        from backend.task_dispatch import redis_available
+
+        ok = redis_available()
+        return JSONResponse({"status": "ok" if ok else "degraded", "redis": ok,
+                             **({} if ok else {"error_code": "redis_unavailable"})},
+                            status_code=200 if ok else 503)
 
     app.include_router(api)
 
