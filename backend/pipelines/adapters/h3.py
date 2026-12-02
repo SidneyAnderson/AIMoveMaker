@@ -40,9 +40,14 @@ class MiniMaxH3Adapter:
             return trace("h3.finishing.ffmpeg_rife_upscaler", False, None, None,
                          reason="No native H3 restore: Context-IR and Regenerate-2K are not in the open release.")
 
-        if operation is CoreOperation.continue_shot and get_settings().H3_CONTINUE_QUALITY_BASE:
-            # CONT-03 / v1.5 B5-04: Turbo off for continuation (owner decision pending; off by default).
-            variant, steps = "quality", get_settings().H3_CONTINUE_QUALITY_STEPS
+        if operation is CoreOperation.continue_shot:
+            # CONT-03 / v1.5 B5-04 (owner decision 2026-12-02: both). Each continuation chooses the project's base
+            # or the quality base with Turbo off; H3_CONTINUE_QUALITY_BASE is the default when it does not choose.
+            quality = request.options.get("continue_quality_base")
+            if quality is None:
+                quality = get_settings().H3_CONTINUE_QUALITY_BASE
+            if quality:
+                variant, steps = "quality", get_settings().H3_CONTINUE_QUALITY_STEPS
 
         ref2va_ok = gate_passed(REF2VA_GATE)
         if ref2va_ok:

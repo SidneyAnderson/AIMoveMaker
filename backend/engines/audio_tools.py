@@ -94,6 +94,20 @@ def _items_to_words(items, duration_s: float | None) -> list[dict]:
 
 
 # --- engines (GPU worker only) -------------------------------------------------------------------------------------
+def _free() -> None:
+    """Return the engine's GPU memory before the next tool loads (dropping a reference is not enough)."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
 class WhisperASR:
     def __init__(self, model_dir: str):
         import torch
@@ -115,6 +129,7 @@ class WhisperASR:
 
     def unload(self):
         self.pipe = None
+        _free()
 
 
 class Qwen3ASR:
@@ -141,6 +156,7 @@ class Qwen3ASR:
 
     def unload(self):
         self.model = None
+        _free()
 
 
 class Qwen3Aligner:
@@ -155,6 +171,7 @@ class Qwen3Aligner:
 
     def unload(self):
         self.model = None
+        _free()
 
 
 class VoxCPM2TTS:
@@ -175,6 +192,7 @@ class VoxCPM2TTS:
 
     def unload(self):
         self.model = None
+        _free()
 
 
 class Sam31Masker:
@@ -202,3 +220,4 @@ class Sam31Masker:
 
     def unload(self):
         self.processor = None
+        _free()

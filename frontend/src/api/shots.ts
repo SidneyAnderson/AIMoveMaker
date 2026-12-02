@@ -48,7 +48,7 @@ export async function upscaleLatent(projectId: string, clipId: string, spatialFa
 export async function continueClip(
   projectId: string,
   clipId: string,
-  body: { prompt?: string; frames?: number; overlap_frames?: number; acknowledge_drift?: boolean },
+  body: { prompt?: string; frames?: number; overlap_frames?: number; acknowledge_drift?: boolean; quality_base?: boolean },
 ): Promise<{ clip: any; job: any }> {
   const res = await api.post(`${clipUrl(projectId, clipId)}/continue`, body)
   return res.data
