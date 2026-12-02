@@ -2,7 +2,7 @@ import { useParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useProjectStore } from '@/stores/projectStore'
 import { useAuthStore } from '@/stores/authStore'
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, type ReactNode } from 'react'
 import {
   DndContext,
   closestCenter,
@@ -222,10 +222,26 @@ function findNearestSnap(targetFrame: number, clips: any[], excludeClipId?: stri
   return nearest
 }
 
+/**
+ * One sortable item. useSortable is a hook, so it cannot run inside the parent's .map(): the number of hooks then
+ * changes with the number of tracks and clips, and React blanks the page ("rendered more hooks"). Each item gets its
+ * own component; the caller renders through the function child.
+ */
+function Sortable({ id, children }: { id: string; children: (s: ReturnType<typeof useSortable>) => ReactNode }) {
+  return <>{children(useSortable({ id }))}</>
+}
+
 export default function TimelineView() {
   const { projectId } = useParams<{ projectId: string }>()
   const queryClient = useQueryClient()
   const setCurrentProject = useProjectStore((s) => s.setCurrentProject)
+  // Drag sensors are hooks, so they are created once here. Creating them inside the JSX below (only when tracks had
+  // loaded, and once per track) changed the number of hooks between renders and blanked the page on a direct load.
+  const trackSensors = useSensors(
+    useSensor(PointerSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  const clipSensors = useSensors(useSensor(PointerSensor))
 
   const [showAddTrack, setShowAddTrack] = useState(false)
   const [newTrackName, setNewTrackName] = useState('')
@@ -810,10 +826,7 @@ export default function TimelineView() {
             </div>
           ) : (
             <DndContext
-              sensors={useSensors(
-                useSensor(PointerSensor),
-                useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
-              )}
+              sensors={trackSensors}
               collisionDetection={closestCenter}
               onDragStart={(event) => {
                 setActiveDragId(event.active.id as string)
@@ -854,17 +867,11 @@ export default function TimelineView() {
               }}
             >
               <SortableContext items={tracks.map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
-                {tracks.map((track: any) => {
+                {tracks.map((track: any) => (
+                  <Sortable key={track.id} id={track.id}>
+                  {({ attributes, listeners, setNodeRef, transform, transition }) => {
                   const clips = clipsByTrack(track.id)
                   const Icon = TRACK_TYPE_ICONS[track.type] || Layers
-
-                  const {
-                    attributes,
-                    listeners,
-                    setNodeRef,
-                    transform,
-                    transition,
-                  } = useSortable({ id: track.id })
 
                   const style = {
                     transform: CSS.Transform.toString(transform),
@@ -919,7 +926,7 @@ export default function TimelineView() {
                   <div className="flex-1 relative bg-bg-base overflow-hidden">
                     <div className="relative h-full" style={{ width: rulerWidthPx }}>
                       <DndContext
-                        sensors={useSensors(useSensor(PointerSensor))}
+                        sensors={clipSensors}
                         collisionDetection={closestCenter}
                         onDragStart={(event) => {
                           setActiveDragId(event.active.id as string)
@@ -980,7 +987,10 @@ export default function TimelineView() {
                         }}
                       >
                         <SortableContext items={clips.map((c: any) => c.id)} strategy={verticalListSortingStrategy}>
-                          {clips.map((clip: any) => {
+                          {clips.map((clip: any) => (
+                            <Sortable key={clip.id} id={clip.id}>
+                            {({ attributes: clipAttributes, listeners: clipListeners, setNodeRef: setClipNodeRef,
+                                isDragging: isClipDragging }) => {
                             const ov = clipOverrides[clip.id] || {}
                             const start = ov.start_frame ?? clip.start_frame ?? 0
                             const end = ov.end_frame ?? clip.end_frame ?? 0
@@ -990,13 +1000,6 @@ export default function TimelineView() {
                             const colorClass = TRACK_TYPE_COLORS[track.type] || 'bg-bg-subtle border-border'
 
                             const isResizingThis = resizing?.clipId === clip.id
-
-                            const {
-                              attributes: clipAttributes,
-                              listeners: clipListeners,
-                              setNodeRef: setClipNodeRef,
-                              isDragging: isClipDragging,
-                            } = useSortable({ id: clip.id })
 
                             // Overlap conflict visual during clip reordering on this track
                             const isReorderActive = activeDragType === 'clip' && activeDragData && activeDragData.track_id === track.id
@@ -1069,7 +1072,9 @@ export default function TimelineView() {
                                 )}
                               </div>
                             )
-                          })}
+                            }}
+                            </Sortable>
+                          ))}
                         </SortableContext>
                       </DndContext>
 
@@ -1082,7 +1087,9 @@ export default function TimelineView() {
                   </div>
                 </div>
               )
-            })}
+                  }}
+                  </Sortable>
+                ))}
               </SortableContext>
 
               <DragOverlay>
