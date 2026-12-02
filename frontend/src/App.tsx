@@ -8,6 +8,7 @@ import StoryboardView from '@/views/StoryboardView'
 import TimelineView from '@/views/TimelineView'
 import SettingsView from '@/views/SettingsView'
 import ProjectsView from '@/views/ProjectsView'
+import LibraryView from '@/views/LibraryView'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((s) => s.accessToken)
@@ -48,6 +49,7 @@ export default function App() {
                 <Route path="/projects/:projectId/timeline" element={<TimelineView />} />
                 <Route path="/admin" element={<AdminView />} />
                 <Route path="/settings" element={<SettingsView />} />
+                <Route path="/library" element={<LibraryView />} />
               </Routes>
             </AppShell>
           </ProtectedRoute>

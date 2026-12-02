@@ -35,6 +35,16 @@ class Settings(BaseSettings):
     H3_MODEL_DIR: str = ""
     H3_CONVERTED_DIR: str = ""
 
+    # Import Model (v1.4 A6.2, INSTALL-07): staging, converted-library storage and the python that runs ModelOpt
+    # quantization (the import / GPU venv; the API venv has no torch). Empty dirs default under STORAGE_BASE_PATH.
+    IMPORT_STAGING_DIR: str = ""
+    LIBRARY_STORAGE_DIR: str = ""
+    IMPORT_QUANT_PYTHON: str = "~/.venvs/aimm-modelopt/bin/python"
+    # Safety-gate sample render (IMPORT-10): the shortest clip H3 renders (124 frames = 17*7+5, 5 s at 24 fps; the
+    # Diffusers pipeline refuses anything outside 124 to 345, measured 2026-12-02).
+    IMPORT_GATE_FRAMES: int = 124
+    IMPORT_GATE_STEPS: int = 4
+
     # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
     IMAGE_MODEL_ROOT: str = ""
 

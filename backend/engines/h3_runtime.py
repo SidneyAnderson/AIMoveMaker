@@ -1,0 +1,258 @@
+"""MiniMax H3 runtime (PRD addendum v1.5 Section B5; measured in Phase 0 by phase0/vram_fit.py).
+
+Diffusers ModularPipeline (workflows t2va, fl2va, ref2va) with NVIDIA ModelOpt NVFP4 weights-only checkpoints for
+the text encoder and the transformer partition. What Phase 0 showed is required to fit 32 GB:
+- Two-stage render: the encode blocks run first, the text encoder's weights are then released, and the rest of
+  the pipeline denoises and decodes (B5-05).
+- The diffusion transformer waits in system RAM during encoding and returns to the GPU for denoising (B5-05).
+- Run-time LoRAs are added in place (B6-02, lora_inplace.py); at most 3 user LoRAs (B6-03).
+- Placement: transformer on GPU; text encoder and video VAE stream from RAM layer by layer; audio VAE on GPU
+  (its weight-normalised convolutions do not stream).
+
+Used by the Import Model safety gate (Phase 2, a short render) and the H3 adapter (Phase 3). Runs only in the GPU
+worker venv (.venvs/h3); torch, diffusers and modelopt are imported lazily.
+"""
+import gc
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+WORKFLOW_FOR_PARTITION = {"fl2va": "t2va", "ref2va": "ref2va"}
+TRANSFORMER_FOR_PARTITION = {"fl2va": "transformer", "ref2va": "transformer_ref"}
+ENCODE_BLOCKS = {"before_encode", "text_encoder"}
+
+
+@dataclass
+class H3Checkpoints:
+    model_dir: str                 # official MiniMaxAI/MiniMax-H3 layout (VAEs, configs, tokenizer)
+    text_encoder_ckpt: str         # ModelOpt NVFP4 text encoder (modelopt_nvfp4.pth)
+    transformer_ckpt: str          # ModelOpt NVFP4 transformer for the partition
+    partition: str = "fl2va"       # fl2va (transformer/) or ref2va (transformer_ref/)
+
+
+@dataclass
+class RenderOutput:
+    frames: Any                    # list of HxWx3 float arrays in [0, 1]
+    audio: Any | None              # (channels, samples) tensor or None
+    sample_rate: int | None
+    seconds: float
+    peak_reserved_gb: float
+    peak_allocated_gb: float
+    stage_notes: list = field(default_factory=list)
+
+
+def load_modelopt_component(model_dir: str, subfolder: str, cls_name: str, ckpt: str):
+    """Restore a modelopt_convert.py checkpoint without materialising bf16 weights (mmap, assign=True)."""
+    import diffusers
+    import modelopt.torch.opt as mto
+    import torch
+    import transformers
+    from accelerate import init_empty_weights
+
+    if hasattr(diffusers, cls_name):
+        cls = getattr(diffusers, cls_name)
+        with init_empty_weights():
+            model = cls.from_config(cls.load_config(model_dir, subfolder=subfolder))
+    else:
+        cls = getattr(transformers, cls_name)
+        config = transformers.AutoConfig.from_pretrained(model_dir, subfolder=subfolder)
+        with init_empty_weights():
+            model = cls._from_config(config, torch_dtype=torch.bfloat16)
+    state = torch.load(ckpt, map_location="cpu", weights_only=False, mmap=True)
+    model = mto.restore_from_modelopt_state(model, state["modelopt_state"])
+    model.load_state_dict(state["model_state_dict"], assign=True, strict=False)
+    return model
+
+
+def _release_module(module) -> None:
+    import torch
+
+    if module is None:
+        return
+    for t in list(module.parameters()) + list(module.buffers()):
+        t.data = torch.empty(0, dtype=t.dtype, device="cpu")
+
+
+class H3Runtime:
+    def __init__(self, ckpts: H3Checkpoints):
+        if ckpts.partition not in WORKFLOW_FOR_PARTITION:
+            raise ValueError(f"unknown partition {ckpts.partition}")
+        self.ckpts = ckpts
+        self.pipe = None
+        self.lora_names: list[str] = []
+        self.loaded_text_encoder = False
+
+    # --- load -------------------------------------------------------------------------------------------------
+    def load(self, workflow: str | None = None) -> float:
+        import torch
+        from diffusers import ModularPipeline
+        from diffusers.hooks import apply_group_offloading
+
+        t0 = time.time()
+        c = self.ckpts
+        tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
+        self.workflow = workflow or WORKFLOW_FOR_PARTITION[c.partition]
+        pipe = ModularPipeline.from_pretrained(c.model_dir, workflow=self.workflow)
+        names = [n for n in pipe.pretrained_component_names if n not in ("text_encoder", tr_name)]
+        pipe.load_components(names=names, dtype=torch.bfloat16)
+        pipe.update_components(text_encoder=load_modelopt_component(
+            c.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration", c.text_encoder_ckpt))
+        pipe.update_components(**{tr_name: load_modelopt_component(
+            c.model_dir, tr_name, "MiniMaxH3Transformer3DModel", c.transformer_ckpt)})
+        offload = dict(onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                       offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+        for name in pipe.component_names:
+            module = getattr(pipe, name, None)
+            if not isinstance(module, torch.nn.Module):
+                continue
+            if name in ("text_encoder", "vae"):
+                apply_group_offloading(module, **offload)
+            else:  # transformer partition, audio_vae
+                module.to("cuda")
+        self.pipe = pipe
+        self.loaded_text_encoder = True
+        return time.time() - t0
+
+    @property
+    def transformer(self):
+        return getattr(self.pipe, TRANSFORMER_FOR_PARTITION[self.ckpts.partition])
+
+    def use_workflow(self, workflow: str) -> None:
+        """Switch block graph (t2va <-> fl2va on the FL2VA partition) and keep every loaded component."""
+        from diffusers import ModularPipeline
+
+        if workflow == self.workflow:
+            return
+        new = ModularPipeline.from_pretrained(self.ckpts.model_dir, workflow=workflow)
+        new.update_components(**{n: getattr(self.pipe, n) for n in new.component_names
+                                 if getattr(self.pipe, n, None) is not None})
+        self.pipe, self.workflow = new, workflow
+
+    def _ensure_text_encoder(self) -> None:
+        """Each render releases the text encoder (B5-05); a warm worker reloads it (mmap) for the next shot."""
+        if self.loaded_text_encoder:
+            return
+        import torch
+        from diffusers.hooks import apply_group_offloading
+
+        te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
+                                     self.ckpts.text_encoder_ckpt)
+        apply_group_offloading(te, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                               offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+        self.pipe.update_components(text_encoder=te)
+        self.loaded_text_encoder = True
+
+    # --- LoRAs ------------------------------------------------------------------------------------------------
+    def set_loras(self, loras: list[tuple[str, float]]) -> dict:
+        """Replace the run-time LoRA stack. Returns {adapter: layers attached}. Raises if one attaches to nothing."""
+        import torch
+
+        from backend.engines.lora_inplace import install_inplace_lora
+
+        if self.lora_names:
+            self.pipe.delete_adapters(self.lora_names)
+            self.lora_names = []
+        if not loras:
+            return {}
+        ref = self.ckpts.partition == "ref2va"
+        layers = {}
+        for i, (path, scale) in enumerate(loras):
+            name = f"lora{i}_" + re.sub(r"[^a-z0-9]+", "_", Path(path).stem.lower())[:24]
+            self.pipe.load_lora_weights(path, adapter_name=name, **({"load_into_transformer_ref": True} if ref else {}))
+            count = sum(1 for m in self.transformer.modules()
+                        if isinstance(getattr(m, "lora_A", None), torch.nn.ModuleDict) and name in m.lora_A)
+            if count == 0:
+                raise RuntimeError(f"LoRA {Path(path).name} attached to no layer of the H3 transformer")
+            layers[name] = count
+            self.lora_names.append(name)
+        self.pipe.set_adapters(self.lora_names, adapter_weights=[s for _, s in loras])
+        install_inplace_lora()
+        return layers
+
+    # --- render -----------------------------------------------------------------------------------------------
+    def _sub_pipeline(self, keep):
+        blocks = self.pipe.blocks
+        for name in list(blocks.sub_blocks):
+            if not keep(name):
+                blocks.sub_blocks.pop(name)
+        sub = blocks.init_pipeline(self.ckpts.model_dir)
+        sub.update_components(**{n: getattr(self.pipe, n) for n in sub.component_names
+                                 if getattr(self.pipe, n, None) is not None})
+        return sub, blocks
+
+    def render(self, prompt: str, *, frames: int, width: int, height: int, steps: int, seed: int = 42,
+               first_frame=None, last_frame=None, references: list | None = None) -> RenderOutput:
+        """One shot. `references` are diffusers MiniMaxH3*Reference objects (Ref2VA only)."""
+        import torch
+
+        if self.pipe is None:
+            raise RuntimeError("load() first")
+        if self.ckpts.partition == "fl2va":
+            self.use_workflow("fl2va" if (first_frame is not None or last_frame is not None) else "t2va")
+        self._ensure_text_encoder()
+        notes = []
+        t0 = time.time()
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        peak_res = peak_alloc = 0
+
+        enc_kwargs: dict = {"prompt": prompt}
+        size = {"height": height, "width": width, "num_frames": frames}
+        if self.workflow == "ref2va":
+            enc_kwargs.update(references=references or [], **size)
+        elif self.workflow == "fl2va":
+            enc_kwargs.update(image=first_frame, last_image=last_frame, height=height, width=width)
+
+        stage1, blocks1 = self._sub_pipeline(lambda n: n in ENCODE_BLOCKS)
+        carry = sorted({o.name for b in blocks1.sub_blocks.values() for o in getattr(b, "intermediate_outputs", [])
+                        if getattr(o, "name", None)})
+        # Park the transformer in RAM while encoding (B5-05).
+        self.transformer.to("cpu")
+        gc.collect()
+        torch.cuda.empty_cache()
+        enc = stage1(**{k: v for k, v in enc_kwargs.items() if v is not None}, output=carry)
+        del stage1
+        peak_res, peak_alloc = torch.cuda.max_memory_reserved(), torch.cuda.max_memory_allocated()
+        _release_module(getattr(self.pipe, "text_encoder", None))
+        self.loaded_text_encoder = False
+        gc.collect()
+        torch.cuda.empty_cache()
+        self.transformer.to("cuda")
+        torch.cuda.synchronize()
+        notes.append(f"encode peak reserved {peak_res / 1e9:.2f} GB")
+
+        rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
+        rest_kwargs = {k: enc[k] for k in carry if k in enc}
+        for k, v in size.items():
+            rest_kwargs.setdefault(k, v)
+        res = rest(**rest_kwargs, num_inference_steps=steps, generator=torch.Generator("cpu").manual_seed(seed),
+                   output=["videos", "audio", "sampling_rate"])
+        torch.cuda.synchronize()
+        peak_res = max(peak_res, torch.cuda.max_memory_reserved())
+        peak_alloc = max(peak_alloc, torch.cuda.max_memory_allocated())
+        videos = res["videos"]
+        video = videos[0] if isinstance(videos, (list, tuple)) and videos and isinstance(
+            videos[0], (list, tuple)) else videos
+        audio = res.get("audio")
+        return RenderOutput(frames=video, audio=audio[0].float().cpu() if audio is not None else None,
+                            sample_rate=int(res["sampling_rate"]) if res.get("sampling_rate") else None,
+                            seconds=time.time() - t0, peak_reserved_gb=round(peak_res / 1e9, 2),
+                            peak_allocated_gb=round(peak_alloc / 1e9, 2), stage_notes=notes)
+
+    @staticmethod
+    def save_mp4(out: RenderOutput, path: str, fps: int = 24) -> str:
+        from diffusers.utils import encode_video
+
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        encode_video(out.frames, fps, str(path), audio=out.audio,
+                     audio_sample_rate=out.sample_rate if out.audio is not None else None)
+        return str(path)
+
+    def unload(self) -> None:
+        import torch
+
+        self.pipe = None
+        gc.collect()
+        torch.cuda.empty_cache()

@@ -1,0 +1,286 @@
+"""Import Model: pipeline stages with a stub runtime, and the API rules (v1.4 A6.7 acceptance criteria)."""
+import json
+import os
+import time
+
+import numpy as np
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from backend.config import get_settings
+from backend.importer import pipeline
+from backend.models.lora_registry import LoRARegistry
+from backend.models.model_import import ModelImport
+from backend.models.model_registry import ModelRegistry
+from backend.models.project import Project
+from backend.models.project_member import ProjectMember
+from backend.tests.conftest import act_as, make_user, seed_h3_pack
+from backend.tests.unit.test_services.test_library_scan import T, write_safetensors
+
+
+def _err(resp) -> str:
+    return resp.json()["detail"]["error_code"]
+
+
+class FakeAudio:
+    def float(self):
+        return self
+
+    def isfinite(self):
+        return self
+
+    def all(self):
+        return True
+
+
+class FakeOut:
+    def __init__(self, frames=124, peak=24.8, flat=False):
+        rng = np.random.default_rng(0)
+        self.frames = [np.zeros((4, 4, 3)) if flat else rng.random((4, 4, 3)) for _ in range(frames)]
+        self.audio, self.sample_rate, self.seconds = FakeAudio(), 32000, 12.0
+        self.peak_reserved_gb, self.peak_allocated_gb, self.stage_notes = peak, peak - 1, []
+
+
+def fake_runtime(out_kwargs=None, log=None):
+    class Runtime:
+        def __init__(self, ckpts):
+            self.ckpts = ckpts
+            if log is not None:
+                log.append(ckpts)
+
+        def load(self):
+            return 5.0
+
+        def set_loras(self, loras):
+            return {"lora0": 312}
+
+        def render(self, prompt, **kw):
+            return FakeOut(**(out_kwargs or {}))
+
+        @staticmethod
+        def save_mp4(out, path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").write(b"mp4")
+
+        def unload(self):
+            pass
+
+    return Runtime
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    root = tmp_path / "library_root"
+    root.mkdir()
+    s = get_settings()
+    monkeypatch.setattr(s, "LIBRARY_ALLOWED_ROOTS", str(root))
+    monkeypatch.setattr(s, "IMPORT_STAGING_DIR", str(tmp_path / "staging"))
+    monkeypatch.setattr(s, "LIBRARY_STORAGE_DIR", str(tmp_path / "library_storage"))
+    monkeypatch.setattr(s, "STORAGE_BASE_PATH", str(tmp_path / "storage"))
+    return root
+
+
+def _old(path):
+    t = time.time() - 3600
+    os.utime(path, (t, t))
+
+
+def h3_lora(path):
+    # Metadata carries the file name so each test file has its own bytes (the importer dedups by hash).
+    write_safetensors(path, {"lora_unet_blocks_0_attn_qkv_proj.lora_down.weight": T([16, 5376]),
+                             "lora_unet_blocks_0_attn_qkv_proj.lora_up.weight": T([21504, 16]),
+                             "lora_unet_token_refiner_blocks_0_mlp_fc1.lora_down.weight": T([16, 5376])},
+                      {"name": f"{path.name}-{time.time_ns()}"})
+
+
+async def _engineer(db_session):
+    admin = await make_user(db_session)
+    eng = await make_user(db_session, role="user")
+    p = Project(title="P", created_by=admin.id, fps=24, resolution_w=1024, resolution_h=576)
+    db_session.add(p)
+    await db_session.flush()
+    db_session.add(ProjectMember(project_id=p.id, user_id=eng.id, role="engineer", assigned_by=admin.id))
+    await db_session.commit()
+    return admin, eng
+
+
+def _sync(test_engine):
+    return Session(create_engine(str(test_engine.url).replace("+aiosqlite", "")))
+
+
+@pytest.mark.asyncio
+async def test_lora_import_end_to_end(client, db_session, test_engine, lib, tmp_path, monkeypatch, dispatched):
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    src = lib / "insta.safetensors"
+    h3_lora(src)
+
+    act_as(eng)
+    resp = await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})
+    assert resp.status_code == 202, resp.text
+    iid = resp.json()["import_id"]
+    assert dispatched[-1]["task"] == "import.run_import" and dispatched[-1]["queue"] == "import_cpu"
+
+    gate_calls = []
+    with _sync(test_engine) as s:
+        assert pipeline.run_import(s, iid, dispatch=gate_calls.append) == "safety_gate"
+    assert gate_calls == [iid]
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    assert view["detected_layout"] == "lora" and view["header"]["lora"]["key_layout"] == "kohya"
+    resp = await client.post(f"/api/models/imports/{iid}/disposition", json={"action": "delete"})
+    assert resp.status_code == 409 and _err(resp) == "safety_gate_not_passed"  # gate not run yet
+
+    used = []
+    with _sync(test_engine) as s:
+        assert pipeline.run_safety_gate(s, iid, runtime_factory=fake_runtime(log=used)) is True
+    assert used[0].partition == "fl2va" and used[0].transformer_ckpt.endswith("turbo4/modelopt_nvfp4.pth")
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    assert view["status"] == "awaiting_disposition" and view["gate_passed"] and view["disposition_available"]
+    lora = (await db_session.execute(select(LoRARegistry).where(LoRARegistry.id == view["lora_id"]))).scalar_one()
+    assert (lora.visibility, lora.owner_id, lora.core_video_model, lora.key_layout) == ("user", eng.id,
+                                                                                      "minimax_h3", "kohya")
+    assert str(src) != lora.storage_path and src.exists()  # library copy; original untouched
+
+    other = await make_user(db_session, role="user")
+    await db_session.commit()
+    act_as(other)
+    assert (await client.get(f"/api/models/imports/{iid}")).status_code == 404
+    act_as(eng)
+    resp = await client.post(f"/api/models/imports/{iid}/disposition", json={"action": "delete"})
+    assert resp.status_code == 200 and resp.json()["status"] == "registered"
+    assert not src.exists()
+    await db_session.refresh(lora)
+    assert lora.original_disposition == "deleted"
+    resp = await client.post(f"/api/models/imports/{iid}/disposition", json={"action": "delete"})
+    assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_gate_failure_keeps_original(client, db_session, test_engine, lib, tmp_path, monkeypatch):
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    src = lib / "flat.safetensors"
+    h3_lora(src)
+    act_as(eng)
+    iid = (await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})).json()[
+        "import_id"]
+    with _sync(test_engine) as s:
+        pipeline.run_import(s, iid)
+        artifact = s.get(ModelImport, iid).artifact_path
+        assert pipeline.run_safety_gate(s, iid, runtime_factory=fake_runtime({"flat": True})) is False
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    assert (view["status"], view["error_code"], view["gate_passed"]) == ("failed", "safety_gate_failed", False)
+    assert src.exists() and not os.path.exists(artifact)  # IMPORT-11
+    resp = await client.post(f"/api/models/imports/{iid}/disposition", json={"action": "delete"})
+    assert resp.status_code == 409 and _err(resp) == "safety_gate_not_passed"
+
+    # Over the VRAM line also fails the gate
+    iid2 = (await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})).json()[
+        "import_id"]
+    with _sync(test_engine) as s:
+        assert pipeline.run_import(s, iid2) == "safety_gate"
+        assert pipeline.run_safety_gate(s, iid2, runtime_factory=fake_runtime({"peak": 29.5})) is False
+        assert "peak VRAM 29.5" in s.get(ModelImport, iid2).gate_log
+
+
+@pytest.mark.asyncio
+async def test_duplicate_artifact_is_refused(client, db_session, test_engine, lib, tmp_path, monkeypatch):
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    src = lib / "dup.safetensors"
+    h3_lora(src)
+    act_as(eng)
+    ids = [(await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})).json()[
+        "import_id"] for _ in range(2)]
+    with _sync(test_engine) as s:
+        pipeline.run_import(s, ids[0])
+        assert pipeline.run_safety_gate(s, ids[0], runtime_factory=fake_runtime()) is True
+        assert pipeline.run_import(s, ids[1]) == "failed"
+        assert s.get(ModelImport, ids[1]).error_code == "duplicate_model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,code", [("packed", "conversion_failed"), ("quant", "unsupported_comfy_quant"),
+                                       ("other_lora", "lora_architecture_mismatch")])
+async def test_unsupported_sources_fail_closed(client, db_session, test_engine, lib, kind, code):
+    admin, eng = await _engineer(db_session)
+    src = lib / f"{kind}.safetensors"
+    if kind == "packed":
+        write_safetensors(src, {"blocks.0.attn.qkv_proj.weight": T([21504, 5376]), "adaln_basis": T([8, 2688])},
+                          {"converted_from": "diffusers MiniMax-H3 transformer"})
+    elif kind == "quant":
+        write_safetensors(src, {"blocks.0.attn.qkv_proj.weight": T([1, 1], "I8")},
+                          {"h3_native_hq.topology": "bf16_edges_int8_interiors"})
+    else:
+        write_safetensors(src, {"lora_unet_down_blocks_0_attentions_0_proj_in.lora_down.weight": T([8, 320])})
+    act_as(eng)
+    iid = (await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})).json()[
+        "import_id"]
+    with _sync(test_engine) as s:
+        assert pipeline.run_import(s, iid) == "failed"
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    assert view["error_code"] == code and src.exists()
+
+
+@pytest.mark.asyncio
+async def test_generator_import_quantizes_and_registers(client, db_session, test_engine, lib, tmp_path,
+                                                        monkeypatch):
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    comp = lib / "eros" / "transformer"
+    comp.mkdir(parents=True)
+    (comp / "config.json").write_text("{}")
+    write_safetensors(comp / "diffusion_pytorch_model.safetensors",
+                      {"transformer_blocks.0.attn.to_q.weight": T([5376, 5376])})
+
+    def fake_quant(model_dir, sub, out):
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "modelopt_nvfp4.pth").write_bytes(b"nvfp4")
+        (out / "manifest.json").write_text(json.dumps({"recipe": "ModelOpt W4A16_NVFP4", "nvfp4_gb": 18.8}))
+        assert (model_dir, sub) == (comp.parent, "transformer")
+        return {"recipe": "ModelOpt W4A16_NVFP4", "nvfp4_gb": 18.8}
+
+    monkeypatch.setattr(pipeline, "quantize_nvfp4", fake_quant)
+    act_as(admin)
+    resp = await client.post("/api/models/imports", json={"source": "local", "local_path": str(comp),
+                                                          "name": "eros-max", "target_quant": "nvfp4"})
+    iid = resp.json()["import_id"]
+    with _sync(test_engine) as s:
+        assert pipeline.run_import(s, iid) == "safety_gate"
+        assert pipeline.run_safety_gate(s, iid, runtime_factory=fake_runtime()) is True
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    row = (await db_session.execute(select(ModelRegistry).where(ModelRegistry.id == view["model_id"]))).scalar_one()
+    assert (row.visibility, row.quant_format, row.h3_partition, row.fits_target_vram, row.layout) == (
+        "global", "nvfp4", "fl2va", True, "standard_diffusers")
+    assert row.original_disposition == "pending" and row.storage_path.startswith(str(tmp_path / "library_storage"))
+
+    dest = lib / "archive"
+    resp = await client.post(f"/api/models/imports/{iid}/disposition",
+                             json={"action": "keep_move", "destination_path": str(dest)})
+    assert resp.status_code == 200 and (dest / "transformer").is_dir() and not comp.exists()
+    await db_session.refresh(row)
+    assert row.original_disposition == "kept_moved"
+
+
+@pytest.mark.asyncio
+async def test_import_api_rules(client, db_session, lib, tmp_path):
+    admin, eng = await _engineer(db_session)
+    creative = await make_user(db_session, role="user")
+    await db_session.commit()
+    src = lib / "x.safetensors"
+    h3_lora(src)
+    act_as(creative)
+    resp = await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})
+    assert resp.status_code == 403 and _err(resp) == "insufficient_role"  # IMPORT-01
+    act_as(eng)
+    resp = await client.post("/api/models/imports", json={"source": "local", "local_path": str(tmp_path / "x")})
+    assert resp.status_code == 422 and _err(resp) == "path_traversal"
+    resp = await client.post("/api/models/imports", json={"source": "local", "local_path": str(src),
+                                                          "target_quant": "fp8"})
+    assert resp.status_code == 422
+    resp = await client.post("/api/models/imports", json={"source": "civitai"})
+    assert resp.status_code == 422 and _err(resp) == "civitai_not_found"
+    resp = await client.post("/api/models/imports", json={"source": "civitai",
+                                                          "civitai_url": "https://civitai.com/models/1"})
+    assert resp.status_code == 202
