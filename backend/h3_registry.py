@@ -51,6 +51,12 @@ COMPANION_SPECS = [
 ]
 
 
+def minimax_license_status() -> str:
+    """v1.4 IMG-GATE-01: MiniMax H3 and H3-Image need written authorization in the excluded territories (including
+    the United States). The deployment records it with MINIMAX_AUTHORIZATION_RECORDED=true."""
+    return "recorded" if get_settings().MINIMAX_AUTHORIZATION_RECORDED else "required_missing"
+
+
 def phase0_measurement(fname: str) -> dict | None:
     """The result file, only if its status carries a VRAM measurement (pass or fail_vram)."""
     try:
@@ -91,6 +97,8 @@ async def seed_h3_registry(session: AsyncSession, admin_id: str) -> dict:
             "companion_requirements": spec.get("companion_requirements", []),
             "h3_partition": spec.get("h3_partition"), "h3_base_variant": spec.get("h3_base_variant"),
             "original_disposition": "not_applicable",
+            "license_spdx_or_name": "MiniMax-H3 Community License",
+            "license_authorization_status": minimax_license_status(),
         }
         if measured:
             fields.update(fits_target_vram=bool(measured.get("vram_fit")),

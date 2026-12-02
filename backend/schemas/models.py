@@ -59,6 +59,7 @@ class ModelRegistryUpdate(BaseModel):
     visibility: str | None = None
     base_model: str | None = None
     lora_compatibility_notes: str | None = None
+    license_authorization_status: str | None = None  # Admin only (IMG-GATE-01, IMG-10)
 
 
 class ModelRegistryResponse(BaseModel):

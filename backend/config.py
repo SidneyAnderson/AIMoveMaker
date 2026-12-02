@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     H3_MODEL_DIR: str = ""
     H3_CONVERTED_DIR: str = ""
 
+    # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
+    IMAGE_MODEL_ROOT: str = ""
+
+    # v1.4 IMG-GATE-01: true once MiniMax's written authorization for H3 and H3-Image is on file for this deployment.
+    # The seed then registers the MiniMax rows as license "recorded"; otherwise "required_missing" (jobs refused 403).
+    MINIMAX_AUTHORIZATION_RECORDED: bool = False
+
     # Library roots that API paths (scan roots, import paths) must sit under (INSTALL-06). Comma separated.
     LIBRARY_ALLOWED_ROOTS: str = ""
 

@@ -39,6 +39,8 @@ async def preflight_clip(db: AsyncSession, project: Project, clip: VideoClip) ->
             missing.append({"role": "generator", "machine_key": key, "reason": reason})
         else:
             vram_gb = generator.peak_vram_gb
+            if generator.license_authorization_status == "required_missing":  # IMG-GATE-01 / A18.5
+                missing.append({"role": "generator", "reason": "license_authorization_required"})
             for role in generator.companion_requirements or []:
                 found = (await db.execute(select(ModelRegistry).where(
                     ModelRegistry.core_video_model == project.core_video_model, ModelRegistry.role == role,

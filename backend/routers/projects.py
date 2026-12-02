@@ -136,6 +136,18 @@ async def preflight_endpoint(
     return result
 
 
+@router.get("/{project_id}/image-defaults")
+async def image_defaults_endpoint(
+    project_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """v1.4 IMG-03/05: the live keyframe defaults for this project, and whether the T2I default is the fallback."""
+    from backend.image_registry import live_image_defaults
+
+    return await live_image_defaults(db, await get_project(db, project_id))
+
+
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project_endpoint(
     project_id: str,

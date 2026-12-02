@@ -77,6 +77,9 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     from backend.services.preflight_service import preflight_clip
 
     pre = await preflight_clip(db, project, clip)  # LIB-06: no GPU job when a piece is missing
+    if any(p.get("reason") == "license_authorization_required" for p in pre["missing_pieces"]):
+        raise_api_error(status.HTTP_403_FORBIDDEN, "license_authorization_required",
+                        "MiniMax H3 needs a recorded license authorization for this deployment before generating.")
     if not pre["ok"]:
         raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece",
                         "Required model pieces are missing for this operation.",

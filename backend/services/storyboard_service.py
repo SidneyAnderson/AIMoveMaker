@@ -67,6 +67,17 @@ async def create_keyframe(
 ) -> Keyframe:
     storyboard = await get_storyboard(db, project_id)
 
+    # v1.4 IMG-06: default the image model from the workflow profile (with the IMG-03 fallback) when omitted;
+    # honor an explicit model only if it is registered, active and passes its license and VRAM gates.
+    from backend.image_registry import check_explicit_image_model, resolve_image_default
+    from backend.models.project import Project
+
+    if data.get("model_id"):
+        await check_explicit_image_model(db, data["model_id"])
+    else:
+        project = await db.get(Project, project_id)
+        data["model_id"] = (await resolve_image_default(db, project, is_edit=False)).id
+
     # Determine index — append to end or insert after
     insert_after = data.pop("insert_after", None)
     data.pop("order_index", None)   # schema alias, not a model column

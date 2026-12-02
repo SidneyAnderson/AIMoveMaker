@@ -113,10 +113,13 @@ async def make_user(db_session, role: str = "admin", email: str | None = None):
     return user
 
 
-async def seed_h3_pack(db_session, admin, tmp_path, monkeypatch, skip: tuple[str, ...] = ()):
+async def seed_h3_pack(db_session, admin, tmp_path, monkeypatch, skip: tuple[str, ...] = (),
+                       minimax_authorized: bool = True):
     """Seed the H3 registry pack against fake files in tmp_path and the committed Phase 0 results."""
     from backend.config import get_settings
     from backend.h3_registry import COMPANION_SPECS, _generator_specs, seed_h3_registry
+
+    monkeypatch.setattr(get_settings(), "MINIMAX_AUTHORIZATION_RECORDED", minimax_authorized)
 
     conv, repo = tmp_path / "converted", tmp_path / "MiniMax-H3"
     for spec in [*_generator_specs(), *COMPANION_SPECS]:

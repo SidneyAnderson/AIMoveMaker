@@ -166,6 +166,12 @@ async def update_model(db: AsyncSession, model_id: str, data: dict, user: User |
     model = await get_model(db, model_id, user)
     if user is not None:
         _check_can_manage(user, model, "change")
+        # License acknowledgement and measured VRAM fit are Admin decisions (IMG-GATE-01/02, IMG-10).
+        if not _is_admin(user) and any(k in data for k in ("license_authorization_status", "fits_target_vram")):
+            raise_api_error(status.HTTP_403_FORBIDDEN, "insufficient_role",
+                            "Only an Admin can record a license authorization or a VRAM fit.")
+    if data.get("license_authorization_status") not in (None, "not_required", "required_missing", "recorded"):
+        raise_api_error(422, "profile_limit_violation", "Unknown license_authorization_status.")
     _check_visibility_value(data.get("visibility"))
     for key, value in data.items():
         if value is not None and hasattr(model, key):

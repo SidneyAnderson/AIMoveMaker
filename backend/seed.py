@@ -119,6 +119,12 @@ async def run_seed():
         h3 = await seed_h3_registry(session, admin_id)
         print(f"H3 registry pack: {h3['created']} created, {h3['updated']} refreshed, {h3['active']} active.")
 
+        # Keyframe image-model pack (v1.4 A18).
+        from backend.image_registry import seed_image_registry
+
+        img = await seed_image_registry(session, admin_id)
+        print(f"Image model pack: {img['created']} created, {img['updated']} refreshed, {img['active']} active.")
+
         await session.commit()
     print("Seed complete.")
 
