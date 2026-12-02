@@ -4,6 +4,8 @@
 # PRD addendum v1.4 INSTALL-01 to INSTALL-05 (amended by v1.5 B7: venvs h3, audio, import; upscale added by B11).
 #
 #   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-upscaler] [--skip-frontend] [--dry-run]
+#   scripts/install.sh --redis-only      install or upgrade native Redis and stop there (needs root)
+#   REDIS_SERIES=7.4 (default) picks the Redis release line that apt is pinned to.
 #
 # Installs and starts native redis-server (no Docker, no Memurai), ffmpeg and rsync; creates the app venv and the
 # engine venvs .venvs/h3, .venvs/audio, .venvs/import, .venvs/upscale (with the LightX2V source at a pinned commit in
@@ -14,7 +16,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_FRONTEND=false; DRY_RUN=false
+SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_FRONTEND=false; DRY_RUN=false; REDIS_ONLY=false
+REDIS_SERIES="${REDIS_SERIES:-7.4}"   # the spec names Redis 7 (v1 3.4); 7.4 is its last release line
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --root) ROOT="$2"; shift 2 ;;
@@ -23,7 +26,8 @@ while [[ $# -gt 0 ]]; do
         --skip-upscaler) SKIP_UPSCALER=true; shift ;;
         --skip-frontend) SKIP_FRONTEND=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
-        -h|--help) sed -n 2,14p "$0"; exit 0 ;;
+        --redis-only) REDIS_ONLY=true; shift ;;
+        -h|--help) sed -n 2,16p "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -72,25 +76,40 @@ warn_mnt "The install root" "$ROOT"
 # 1. System packages: native Redis (INSTALL-02), ffmpeg, rsync, Python, Node
 # ---------------------------------------------------------------------------
 # The spec asks for Redis 7 (v1 3.4). Ubuntu 22.04 ships 6.0, so add the official Redis APT source when the
-# distro candidate is older than 7. Still a native package: no Docker.
-ensure_redis7_source() {
-    local major
-    major="$(apt-cache policy redis-server 2>/dev/null | awk '/Candidate:/{print $2}' | sed -E 's/^[0-9]+://' | cut -d. -f1)"
-    if [[ -n "$major" && "$major" =~ ^[0-9]+$ && "$major" -ge 7 ]]; then return; fi
-    info "Adding the official Redis APT source (the distro package is older than Redis 7)..."
-    run $SUDO apt-get install -y -qq curl gpg lsb-release
-    run bash -c "curl -fsSL https://packages.redis.io/gpg | $SUDO gpg --dearmor --yes -o /usr/share/keyrings/redis-archive-keyring.gpg"
-    run bash -c "echo 'deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs 2>/dev/null || echo jammy) main' | $SUDO tee /etc/apt/sources.list.d/redis.list >/dev/null"
+# candidate package is not on the wanted release line, and pin apt to that line: the official source also carries
+# Redis 8, which the app's pinned client libraries were not tested against. Still a native package: no Docker.
+ensure_redis_source() {
+    local cand
+    cand="$(apt-cache policy redis-server 2>/dev/null | awk '/Candidate:/{print $2}' | sed -E 's/^[0-9]+://')"
+    if [[ "$cand" != "$REDIS_SERIES".* ]]; then
+        info "Adding the official Redis APT source (candidate package: ${cand:-none}; wanted: $REDIS_SERIES.x)..."
+        run $SUDO apt-get install -y -qq curl gpg lsb-release
+        run bash -c "curl -fsSL https://packages.redis.io/gpg | $SUDO gpg --dearmor --yes -o /usr/share/keyrings/redis-archive-keyring.gpg"
+        run bash -c "echo 'deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs 2>/dev/null || echo jammy) main' | $SUDO tee /etc/apt/sources.list.d/redis.list >/dev/null"
+    fi
+    # Priority 1001 keeps apt on this release line even when a newer one is offered.
+    local pin="Package: redis redis-server redis-tools redis-sentinel
+Pin: version 6:${REDIS_SERIES}.*
+Pin-Priority: 1001"
+    info "Pinning apt to Redis $REDIS_SERIES.x (/etc/apt/preferences.d/aimm-redis)"
+    if $DRY_RUN; then echo "  + write /etc/apt/preferences.d/aimm-redis: Pin: version 6:${REDIS_SERIES}.*"
+    else echo "$pin" | $SUDO tee /etc/apt/preferences.d/aimm-redis >/dev/null; fi
 }
 
 if ! $SKIP_APT; then
-    ensure_redis7_source
-    info "Installing system packages (redis-server, ffmpeg, rsync, python3.11, nodejs)..."
+    ensure_redis_source
     run $SUDO apt-get update -qq
-    run $SUDO apt-get install -y -qq redis-server ffmpeg rsync python3.11 python3.11-venv python3.11-dev \
-        build-essential git curl
-    if ! command -v node &>/dev/null; then
-        run $SUDO apt-get install -y -qq nodejs npm
+    # dpkg keeps a redis.conf that was edited; an untouched one is replaced by the new release's defaults.
+    info "Installing Redis $REDIS_SERIES.x (a redis.conf you edited is kept)..."
+    run $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq redis-server redis-tools \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+    if ! $REDIS_ONLY; then
+        info "Installing system packages (ffmpeg, rsync, python3.11, nodejs)..."
+        run $SUDO apt-get install -y -qq ffmpeg rsync python3.11 python3.11-venv python3.11-dev \
+            build-essential git curl
+        if ! command -v node &>/dev/null; then
+            run $SUDO apt-get install -y -qq nodejs npm
+        fi
     fi
 fi
 
@@ -103,8 +122,23 @@ redis_version_note() {
         warn "Redis $v is running; the spec asks for Redis 7. Re-run this installer without --skip-apt to upgrade."
     fi
 }
+restart_redis() {
+    if [[ "$(ps -p 1 -o comm= 2>/dev/null)" == "systemd" ]]; then run $SUDO systemctl restart redis-server
+    else run $SUDO service redis-server restart; fi
+}
 start_redis() {
-    if redis-cli ping &>/dev/null; then info "Redis: running"; redis_version_note; return; fi
+    if redis-cli ping &>/dev/null; then
+        # After an upgrade the old server may still be the one answering: restart it so the new binary runs.
+        local live inst
+        live="$(redis-cli info server 2>/dev/null | tr -d '\r' | sed -nE 's/^redis_version:([0-9.]+).*/\1/p')"
+        inst="$(redis-server --version 2>/dev/null | sed -nE 's/.*v=([0-9.]+).*/\1/p')"
+        if [[ -n "$live" && -n "$inst" && "$live" != "$inst" ]]; then
+            info "Redis $live is running but $inst is installed: restarting it"
+            restart_redis
+            $DRY_RUN || for _ in 1 2 3 4 5; do redis-cli ping &>/dev/null && break; sleep 1; done
+        fi
+        info "Redis: running"; redis_version_note; return
+    fi
     if [[ "$(ps -p 1 -o comm= 2>/dev/null)" == "systemd" ]]; then
         run $SUDO systemctl enable --now redis-server
     else
@@ -115,6 +149,10 @@ start_redis() {
     fail "Redis did not start. Check: sudo service redis-server status"
 }
 if command -v redis-server &>/dev/null || $DRY_RUN; then start_redis; else fail "redis-server is not installed."; fi
+if $REDIS_ONLY; then
+    info "Redis only, done. Installed: $(redis-server --version 2>/dev/null | sed -nE 's/.*v=([0-9.]+).*/\1/p'). Running: $(redis-cli info server 2>/dev/null | tr -d '\r' | sed -nE 's/^redis_version:([0-9.]+).*/\1/p')."
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Python environments (INSTALL-01; v1.5 B7-03: h3, audio, import)
