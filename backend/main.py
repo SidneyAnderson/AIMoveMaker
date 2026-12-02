@@ -65,6 +65,7 @@ def create_app() -> FastAPI:
         invites,
         jobs,
         keyframes,
+        library,
         lora_registry,
         model_registry,
         notifications,
@@ -98,6 +99,7 @@ def create_app() -> FastAPI:
     api.include_router(assets.router)
     api.include_router(jobs.router)
     api.include_router(batches.router)
+    api.include_router(library.router)  # before model_registry: /models/scan-roots is not a model id
     api.include_router(model_registry.router)
     api.include_router(lora_registry.router)
     api.include_router(integrations.router)

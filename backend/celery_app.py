@@ -43,4 +43,4 @@ celery_app.conf.update(
 
 # Auto-discover task modules
 celery_app.autodiscover_tasks(["backend.tasks"])
-celery_app.conf.imports = ("backend.tasks.generation_tasks", "backend.tasks.h3_tasks")
+celery_app.conf.imports = ("backend.tasks.generation_tasks", "backend.tasks.h3_tasks", "backend.tasks.import_tasks")

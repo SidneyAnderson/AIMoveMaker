@@ -16,7 +16,7 @@ class JobCreate(BaseModel):
 
 class JobResponse(BaseModel):
     id: str
-    project_id: str
+    project_id: str | None = None  # null for system-scoped library jobs
     user_id: str
     batch_id: str | None = None
     type: str
