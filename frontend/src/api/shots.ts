@@ -10,46 +10,57 @@ export const CORE_OPERATION_LABELS: Record<string, string> = {
   restore_refine: 'Restore / refine',
 }
 
-export interface PreviewSeed {
-  seed: number
-  asset_id: string
-  peak_reserved_gb?: number | null
-}
+/** CONT-01: continuation overlap lengths (17n+5); default 5. */
+export const OVERLAP_CHOICES = [5, 22, 39, 56]
 
-export interface DriftWarning {
-  code: string
-  message: string
-  drift_counter: number
-  warn_after: number
-}
+/** H3 renders 124 to 345 frames on the 17n+5 series (5 to 15 s at 24 fps, v1.5 B3-03). */
+export const H3_FRAME_CHOICES = Array.from({ length: 13 }, (_, i) => 124 + 17 * i)
 
-export function renderClip(projectId: string, clipId: string, previews = false) {
+/** CONT-04 default drift limit (workflow convention, server setting H3_DRIFT_LIMIT). */
+export const DRIFT_LIMIT = 3
+
+const clipUrl = (projectId: string, clipId: string) => `/projects/${projectId}/videoclips/${clipId}`
+
+export function renderClip(projectId: string, clipId: string) {
   return createJob({
     project_id: projectId,
-    type: previews ? 'video_preview' : 'video_generation',
+    type: 'video_generation',
     source_entity_type: 'videoclip',
     source_entity_id: clipId,
   })
 }
 
-export async function promotePreview(projectId: string, clipId: string, index: number) {
-  const res = await api.post(`/projects/${projectId}/videoclips/${clipId}/promote-preview`, { index })
+export async function startPreviews(projectId: string, clipId: string, body: { seed?: number; frames?: number } = {}) {
+  const res = await api.post(`${clipUrl(projectId, clipId)}/previews`, body)
   return res.data
 }
 
-export async function rerollUpscale(projectId: string, clipId: string, upscaleFactor = 2) {
-  const res = await api.post(`/projects/${projectId}/videoclips/${clipId}/reroll-upscale`, {
-    upscale_factor: upscaleFactor,
-  })
+export async function promotePreview(projectId: string, clipId: string, index: number) {
+  const res = await api.post(`${clipUrl(projectId, clipId)}/previews/promote`, { index })
+  return res.data
+}
+
+export async function upscaleLatent(projectId: string, clipId: string, spatialFallback: boolean) {
+  const res = await api.post(`${clipUrl(projectId, clipId)}/upscale-latent`, { spatial_fallback: spatialFallback })
   return res.data
 }
 
 export async function continueClip(
   projectId: string,
   clipId: string,
-  body: { prompt?: string; frames?: number; previews?: boolean },
-): Promise<{ clip: any; job: any; drift_warning: DriftWarning | null }> {
-  const res = await api.post(`/projects/${projectId}/videoclips/${clipId}/continue`, body)
+  body: { prompt?: string; frames?: number; overlap_frames?: number; acknowledge_drift?: boolean },
+): Promise<{ clip: any; job: any }> {
+  const res = await api.post(`${clipUrl(projectId, clipId)}/continue`, body)
+  return res.data
+}
+
+export async function qualityReset(
+  projectId: string,
+  clipId: string,
+  method: 'camera_away' | 'pinned_last_frame',
+  assetId: string,
+) {
+  const res = await api.post(`${clipUrl(projectId, clipId)}/quality-reset`, { method, asset_id: assetId })
   return res.data
 }
 
@@ -59,6 +70,3 @@ export async function dialogueClone(projectId: string, audioClipId: string, vide
   })
   return res.data
 }
-
-/** H3 renders 124 to 345 frames on the 17n+5 series (5 to 15 s at 24 fps, v1.5 B3-03). */
-export const H3_FRAME_CHOICES = Array.from({ length: 13 }, (_, i) => 124 + 17 * i)

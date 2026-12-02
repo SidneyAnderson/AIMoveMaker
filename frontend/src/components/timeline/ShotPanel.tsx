@@ -1,17 +1,20 @@
 /**
- * Shot panel for a selected video clip (BUILD_GUIDE Phase 3: Seed Hunter preview cards, Continue with 17n+5 lengths,
- * drift indicator, Stage 2 upscale reroll). Shows only the five core operations, never internal routes (CORE-03).
+ * Shot panel for a selected video clip: Seed Hunter review and continuity (PRD addendum v1.4 A9.7).
+ * - Preview tray: three Stage-1 takes (seeds a, a+1000, a+2000), playable with audio, and Promote.
+ * - Stage-2: the labeled spatial fallback while the H3 latent upscaler is not ported.
+ * - Continue: overlap 5 / 22 / 39 / 56 frames; at the drift limit, acknowledge or run a quality reset.
+ * - Stale descendants show a badge.
+ * Shows only the five core operation names, never internal routes (CORE-03).
  */
 import { useEffect, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Dices, FastForward, Maximize2, Play, X } from 'lucide-react'
-import { fetchAssetAsBlob } from '@/api/assets'
+import { AlertTriangle, Check, Dices, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
+import { fetchAssetAsBlob, listAssets } from '@/api/assets'
 import {
-  CORE_OPERATION_LABELS, H3_FRAME_CHOICES, PreviewSeed, continueClip, promotePreview, renderClip, rerollUpscale,
+  CORE_OPERATION_LABELS, DRIFT_LIMIT, H3_FRAME_CHOICES, OVERLAP_CHOICES, continueClip, promotePreview,
+  qualityReset, renderClip, startPreviews, upscaleLatent,
 } from '@/api/shots'
-
-const DRIFT_WARN_AFTER = 3 // UI hint mirrored from the server's H3_DRIFT_WARN_AFTER
 
 function errorText(err: any, fallback: string): string {
   const detail = err?.response?.data?.detail
@@ -21,107 +24,121 @@ function errorText(err: any, fallback: string): string {
 function PreviewVideo({ projectId, assetId }: { projectId: string; assetId: string }) {
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
-    let revoked = false
+    let cancelled = false
     let objectUrl: string | null = null
     fetchAssetAsBlob(projectId, assetId)
       .then((blob) => {
-        if (revoked) return
+        if (cancelled) return
         objectUrl = URL.createObjectURL(blob)
         setUrl(objectUrl)
       })
       .catch(() => setUrl(null))
     return () => {
-      revoked = true
+      cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [projectId, assetId])
   if (!url) return <div className="aspect-video bg-bg-subtle rounded animate-pulse" />
-  return <video src={url} className="aspect-video w-full rounded bg-black" controls muted loop playsInline />
+  return <video src={url} className="aspect-video w-full rounded bg-black" controls loop playsInline />
 }
 
-export function DriftBadge({ count }: { count?: number | null }) {
-  if (!count) return null
-  const warn = count >= DRIFT_WARN_AFTER
+/** Continuation index badge (C1, C2, ...), orange at the drift limit; "stale" when an ancestor was re-rendered. */
+export function LineageBadges({ clip }: { clip: any }) {
+  const n = clip?.extension_index || 0
   return (
-    <span
-      className={`text-[9px] px-1 rounded font-mono flex-shrink-0 ${warn ? 'bg-orange-500 text-white' : 'bg-white/25 text-white'}`}
-      title={warn ? `Continuation ${count} in a row: long chains can drift` : `Continuation ${count}`}
-    >
-      C{count}
-    </span>
+    <>
+      {n > 0 && (
+        <span
+          className={`text-[9px] px-1 rounded font-mono flex-shrink-0 ${n >= DRIFT_LIMIT ? 'bg-orange-500 text-white' : 'bg-white/25 text-white'}`}
+          title={n >= DRIFT_LIMIT ? `Continuation ${n}: at the drift limit` : `Continuation ${n}`}
+        >
+          C{n}
+        </span>
+      )}
+      {clip?.stale && (
+        <span className="text-[9px] px-1 rounded bg-red-600 text-white flex-shrink-0" title="Made from a segment that was re-rendered">
+          stale
+        </span>
+      )}
+    </>
   )
 }
 
 export default function ShotPanel({ projectId, clip, onClose }: { projectId: string; clip: any; onClose: () => void }) {
   const queryClient = useQueryClient()
   const [frames, setFrames] = useState<number>(124)
+  const [overlap, setOverlap] = useState<number>(5)
   const [prompt, setPrompt] = useState<string>('')
+  const [resetMethod, setResetMethod] = useState<'pinned_last_frame' | 'camera_away'>('pinned_last_frame')
+  const [resetAsset, setResetAsset] = useState<string>('')
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
-  const previews: PreviewSeed[] = clip.preview_seeds_json || []
+  const takes: string[] = clip.preview_asset_ids || []
   const operation = clip.core_operation || 'generate_shot'
+  const atLimit = (clip.extension_index || 0) >= DRIFT_LIMIT
+  const resetPending = !!clip.params?.quality_reset
 
+  const imagesQuery = useQuery({
+    queryKey: ['assets', projectId, 'images'],
+    queryFn: () => listAssets(projectId),
+    enabled: atLimit,
+  })
+  const images = (imagesQuery.data?.items || []).filter((a: any) => a.type === 'image')
+
+  const onError = (fallback: string) => (err: unknown) => toast.error(errorText(err, fallback))
   const render = useMutation({
-    mutationFn: (withPreviews: boolean) => renderClip(projectId, clip.id, withPreviews),
-    onSuccess: (_d, withPreviews) => {
-      toast.success(withPreviews ? 'Seed Hunter queued: 3 previews' : 'Render queued')
-      refresh()
-    },
-    onError: (err) => toast.error(errorText(err, 'Could not queue the render')),
+    mutationFn: () => renderClip(projectId, clip.id),
+    onSuccess: () => { toast.success('Render queued'); refresh() },
+    onError: onError('Could not queue the render'),
+  })
+  const previews = useMutation({
+    mutationFn: () => startPreviews(projectId, clip.id, clip.seed >= 0 ? { seed: clip.seed } : {}),
+    onSuccess: () => { toast.success('Three preview takes queued'); refresh() },
+    onError: onError('Could not queue the previews'),
   })
   const promote = useMutation({
     mutationFn: (index: number) => promotePreview(projectId, clip.id, index),
-    onSuccess: () => {
-      toast.success('Preview promoted to the shot')
-      refresh()
-    },
-    onError: (err) => toast.error(errorText(err, 'Could not promote the preview')),
+    onSuccess: () => { toast.success('Take promoted'); refresh() },
+    onError: onError('Could not promote the take'),
   })
-  const upscale = useMutation({
-    mutationFn: () => rerollUpscale(projectId, clip.id, 2),
-    onSuccess: () => toast.success('Upscale x2 queued'),
-    onError: (err) => toast.error(errorText(err, 'Could not queue the upscale')),
+  const stage2 = useMutation({
+    mutationFn: () => upscaleLatent(projectId, clip.id, true),
+    onSuccess: () => toast.success('Stage-2 queued (spatial fallback)'),
+    onError: onError('Could not queue Stage-2'),
   })
   const cont = useMutation({
-    mutationFn: () => continueClip(projectId, clip.id, { prompt: prompt || undefined, frames }),
-    onSuccess: (res) => {
-      if (res.drift_warning) toast.warning(res.drift_warning.message)
-      else toast.success('Continuation queued after this shot')
-      setPrompt('')
-      refresh()
-    },
-    onError: (err) => toast.error(errorText(err, 'Could not continue this shot')),
+    mutationFn: (ack: boolean) =>
+      continueClip(projectId, clip.id, { prompt: prompt || undefined, frames, overlap_frames: overlap, acknowledge_drift: ack }),
+    onSuccess: () => { toast.success('Continuation queued after this shot'); setPrompt(''); refresh() },
+    onError: onError('Could not continue this shot'),
+  })
+  const reset = useMutation({
+    mutationFn: () => qualityReset(projectId, clip.id, resetMethod, resetAsset),
+    onSuccess: () => { toast.success('Quality reset set for the next continuation'); refresh() },
+    onError: onError('Could not set the quality reset'),
   })
 
   const busy = clip.render_state === 'rendering'
+  const btn = 'flex items-center gap-1 px-2 py-1 border border-border rounded-btn hover:bg-bg-subtle disabled:opacity-50'
   return (
     <div className="px-4 py-2 bg-bg-base border-b border-border text-xs space-y-2">
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2">
         <span className="font-medium text-text-primary">{CORE_OPERATION_LABELS[operation] || operation}</span>
         <span className="text-text-muted">{clip.frames ?? 124} frames · {clip.render_state}</span>
-        <DriftBadge count={clip.drift_counter} />
+        <LineageBadges clip={clip} />
         <div className="ml-auto flex items-center gap-2">
-          <button
-            onClick={() => render.mutate(false)}
-            disabled={busy || render.isPending}
-            className="flex items-center gap-1 px-2 py-1 border border-border rounded-btn hover:bg-bg-subtle disabled:opacity-50"
-          >
+          <button onClick={() => render.mutate()} disabled={busy || render.isPending} className={btn} title="Single pass at the project size">
             <Play className="w-3 h-3" /> Render
           </button>
-          <button
-            onClick={() => render.mutate(true)}
-            disabled={busy || render.isPending}
-            className="flex items-center gap-1 px-2 py-1 border border-border rounded-btn hover:bg-bg-subtle disabled:opacity-50"
-            title="Render three seeds and pick the best"
-          >
-            <Dices className="w-3 h-3" /> Seed Hunter
+          <button onClick={() => previews.mutate()} disabled={busy || previews.isPending} className={btn} title="Three small takes: seeds a, a+1000, a+2000">
+            <Dices className="w-3 h-3" /> Previews
           </button>
           <button
-            onClick={() => upscale.mutate()}
-            disabled={busy || !clip.output_asset_id || upscale.isPending}
-            className="flex items-center gap-1 px-2 py-1 border border-border rounded-btn hover:bg-bg-subtle disabled:opacity-50"
-            title="Stage 2: upscale the shot's output x2 (Restore / refine)"
+            onClick={() => stage2.mutate()}
+            disabled={busy || !clip.output_asset_id || stage2.isPending}
+            className={btn}
+            title="Stage-2 upscale of the promoted take. The H3 latent upscaler is not available yet; this is the spatial fallback."
           >
-            <Maximize2 className="w-3 h-3" /> Upscale
+            <Maximize2 className="w-3 h-3" /> Stage-2 (spatial fallback)
           </button>
           <button onClick={onClose} className="text-text-muted hover:text-text-primary" title="Close">
             <X className="w-3.5 h-3.5" />
@@ -129,26 +146,65 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
         </div>
       </div>
 
-      {previews.length > 0 && (
+      {takes.length > 0 && (
         <div className="grid grid-cols-3 gap-2 max-w-3xl">
-          {previews.map((p, i) => (
-            <div
-              key={p.asset_id}
-              className={`rounded border p-1 space-y-1 ${clip.selected_preview === i ? 'border-accent' : 'border-border'}`}
-            >
-              <PreviewVideo projectId={projectId} assetId={p.asset_id} />
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-text-muted">seed {p.seed}</span>
-                <button
-                  onClick={() => promote.mutate(i)}
-                  disabled={promote.isPending || clip.selected_preview === i}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded-btn border border-border hover:bg-bg-subtle disabled:opacity-50"
-                >
-                  <Check className="w-3 h-3" /> {clip.selected_preview === i ? 'In use' : 'Use this'}
-                </button>
+          {takes.map((assetId, i) => {
+            const promoted = clip.promoted_preview_index === i
+            return (
+              <div key={assetId} className={`rounded border p-1 space-y-1 ${promoted ? 'border-accent' : 'border-border'}`}>
+                <PreviewVideo projectId={projectId} assetId={assetId} />
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-text-muted">
+                    seed {clip.preview_seed_base != null ? clip.preview_seed_base + 1000 * i : '?'}
+                  </span>
+                  <button
+                    onClick={() => promote.mutate(i)}
+                    disabled={promote.isPending || promoted}
+                    className="flex items-center gap-1 px-1.5 py-0.5 rounded-btn border border-border hover:bg-bg-subtle disabled:opacity-50"
+                  >
+                    <Check className="w-3 h-3" /> {promoted ? 'Promoted' : 'Promote'}
+                  </button>
+                </div>
               </div>
+            )
+          })}
+        </div>
+      )}
+
+      {atLimit && !resetPending && (
+        <div className="flex items-start gap-2 p-2 rounded border border-orange-500/60 bg-orange-500/10 max-w-3xl">
+          <AlertTriangle className="w-4 h-4 text-orange-500 flex-shrink-0 mt-0.5" />
+          <div className="space-y-1.5 flex-1">
+            <p className="text-text-primary">
+              This lineage has {clip.extension_index} continuations. Each one can shift lighting, contrast and warmth.
+              Run a quality reset, or continue anyway.
+            </p>
+            <div className="flex items-center gap-2">
+              <select
+                value={resetMethod}
+                onChange={(e) => setResetMethod(e.target.value as any)}
+                className="px-1 py-0.5 bg-bg-surface border border-border rounded text-text-primary"
+              >
+                <option value="pinned_last_frame">Pin an upscaled still</option>
+                <option value="camera_away">Camera-away redraw from a reference sheet</option>
+              </select>
+              <select
+                value={resetAsset}
+                onChange={(e) => setResetAsset(e.target.value)}
+                className="px-1 py-0.5 bg-bg-surface border border-border rounded text-text-primary max-w-[220px]"
+              >
+                <option value="">Choose an image…</option>
+                {images.map((a: any) => (
+                  <option key={a.id} value={a.id}>
+                    {a.subtype} · {a.width}x{a.height} · {a.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+              <button onClick={() => reset.mutate()} disabled={!resetAsset || reset.isPending} className={btn}>
+                <RotateCcw className="w-3 h-3" /> Quality reset
+              </button>
             </div>
-          ))}
+          </div>
         </div>
       )}
 
@@ -160,25 +216,30 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
           placeholder="What happens next (blank keeps this shot's prompt)"
           className="flex-1 max-w-md px-2 py-0.5 bg-bg-surface border border-border rounded text-text-primary"
         />
+        <label className="text-text-muted">overlap</label>
+        <select
+          value={overlap}
+          onChange={(e) => setOverlap(parseInt(e.target.value))}
+          className="px-1 py-0.5 bg-bg-surface border border-border rounded text-text-primary font-mono"
+          title="Frames from the end of this shot that condition the next one"
+        >
+          {OVERLAP_CHOICES.map((f) => <option key={f} value={f}>{f}</option>)}
+        </select>
         <select
           value={frames}
           onChange={(e) => setFrames(parseInt(e.target.value))}
           className="px-1 py-0.5 bg-bg-surface border border-border rounded text-text-primary font-mono"
           title="H3 renders 5 to 15 s at 24 fps"
         >
-          {H3_FRAME_CHOICES.map((f) => (
-            <option key={f} value={f}>
-              {f} ({(f / 24).toFixed(1)} s)
-            </option>
-          ))}
+          {H3_FRAME_CHOICES.map((f) => <option key={f} value={f}>{f} ({(f / 24).toFixed(1)} s)</option>)}
         </select>
         <button
-          onClick={() => cont.mutate()}
+          onClick={() => cont.mutate(atLimit && !resetPending)}
           disabled={!clip.output_asset_id || cont.isPending}
-          className="flex items-center gap-1 px-2 py-1 border border-border rounded-btn hover:bg-bg-subtle disabled:opacity-50"
+          className={btn}
           title={clip.output_asset_id ? 'Add a continuation right after this shot' : 'Render the shot first'}
         >
-          <FastForward className="w-3 h-3" /> Continue shot
+          <FastForward className="w-3 h-3" /> {atLimit && !resetPending ? 'Continue anyway' : 'Continue shot'}
         </button>
       </div>
     </div>

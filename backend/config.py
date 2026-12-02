@@ -45,19 +45,29 @@ class Settings(BaseSettings):
     IMPORT_GATE_FRAMES: int = 124
     IMPORT_GATE_STEPS: int = 4
 
-    # H3 core operations (Phase 3, v1.5 B4/B5). Defaults are starting points for the owner to tune, not measurements.
-    # Continue shot conditions Ref2VA on the last H3_CONTINUE_OVERLAP_FRAMES frames of the source (48 = 2 s).
-    H3_CONTINUE_OVERLAP_FRAMES: int = 48
+    # H3 core operations (Phase 3; v1.4 A9, v1.5 B4/B5). Defaults are starting points for the owner, not measurements.
+    # Continuation overlap (CONT-01): one of 5, 22, 39, 56 frames of the source's end, video and audio; default 5.
+    H3_CONTINUE_OVERLAP_FRAMES: int = 5
+    # CONT-03 / v1.5 B5-04 (owner decision pending): true runs continuation on the `quality` base with
+    # H3_CONTINUE_QUALITY_STEPS (Turbo off); false keeps the project's base variant (preflight warns).
+    H3_CONTINUE_QUALITY_BASE: bool = False
+    H3_CONTINUE_QUALITY_STEPS: int = 12
     # Reference labels follow the diffusers presentation (<Picture i>, <Video k>, <Audio j>). {prompt} is the shot's.
     H3_PROMPT_CONTINUE: str = "<Video 1> Continue this shot without a cut. {prompt}"
     H3_PROMPT_EDIT: str = "<Video 1> Keep the camera, timing and subjects of this shot and change it: {prompt}"
-    H3_SEED_HUNTER_PREVIEWS: int = 3
-    # UI hint only: a continuation chain this long shows a drift indicator (not a measured threshold).
-    H3_DRIFT_WARN_AFTER: int = 3
+    # Stage-1 previews (PREVIEW-01): three seeds a, a+1000, a+2000 at 0.2 to 0.4 MP (H3 needs multiples of 32).
+    H3_PREVIEW_SIZE: str = "768x448"
+    # CONT-04: continuations allowed before a quality reset or an acknowledgement (workflow convention, not measured).
+    H3_DRIFT_LIMIT: int = 3
     # B5-06: keep the loaded partition between shots of the same project and variant.
     H3_WARM_WORKER: bool = True
-    # restore_refine fallback (v1.5 B4): ffmpeg lanczos upscale factor when no spatial upscaler is registered.
+    # Stage-2 (PREVIEW-05): the H3 3D latent upscaler is not ported (PREVIEW-08, TBD). The labeled spatial fallback
+    # scales to this size with ffmpeg lanczos. restore_refine uses H3_RESTORE_UPSCALE_FACTOR.
+    H3_STAGE2_SIZE: str = "1600x900"
+    H3_LATENT_UPSCALER_AVAILABLE: bool = False
     H3_RESTORE_UPSCALE_FACTOR: float = 2.0
+    # GEN-H3-06: locking forced audio into the H3 latent is TBD; mux_only is the labeled fallback.
+    H3_FORCE_AUDIO_LATENT_LOCK: bool = False
 
     # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
     IMAGE_MODEL_ROOT: str = ""

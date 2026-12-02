@@ -8,6 +8,7 @@ spatial upscaler (CORE-04, CORE-05) and never call ComfyUI or another family.
 plan() chooses the route (Phase 1); run() executes it through engines.h3_worker on the Diffusers ModularPipeline +
 ModelOpt NVFP4 runtime (Phase 3, v1.5 B5).
 """
+from backend.config import get_settings
 from backend.core_video import H3_DEFAULT_BASE_VARIANT, H3_VARIANT_DEFAULT_STEPS
 from backend.pipelines.adapters.base import (
     CoreOperation, EngineNotReady, RouteResult, RouteTrace, ShotRequest, require_inputs,
@@ -38,6 +39,10 @@ class MiniMaxH3Adapter:
         if operation is CoreOperation.restore_refine:
             return trace("h3.finishing.ffmpeg_rife_upscaler", False, None, None,
                          reason="No native H3 restore: Context-IR and Regenerate-2K are not in the open release.")
+
+        if operation is CoreOperation.continue_shot and get_settings().H3_CONTINUE_QUALITY_BASE:
+            # CONT-03 / v1.5 B5-04: Turbo off for continuation (owner decision pending; off by default).
+            variant, steps = "quality", get_settings().H3_CONTINUE_QUALITY_STEPS
 
         ref2va_ok = gate_passed(REF2VA_GATE)
         if ref2va_ok:

@@ -95,15 +95,17 @@ def shot_request_for_clip(project: Project, clip: VideoClip) -> ShotRequest:
     )
 
 
-OPTION_KEYS = ("previews", "overlap_frames", "upscale_factor", "rife_multiplier", "voice_reference_asset_id")
+OPTION_KEYS = ("upscale_factor", "rife_multiplier", "voice_reference_asset_id")
 
 
 def clip_options(clip: VideoClip) -> dict:
-    """Phase 3 operation options stored in clip.params (and overlap_frames on the clip itself)."""
+    """Phase 3 operation options: clip.params keys plus the clip's own overlap and forced-audio fields."""
     params = clip.params or {}
     opts = {k: params[k] for k in OPTION_KEYS if params.get(k) is not None}
-    if clip.overlap_frames and "overlap_frames" not in opts:
+    if clip.overlap_frames:
         opts["overlap_frames"] = clip.overlap_frames
+    if clip.force_audio_asset_id and clip.force_audio_mode != "off":
+        opts.update(force_audio_asset_id=clip.force_audio_asset_id, force_audio_mode=clip.force_audio_mode)
     if clip.rife_enabled and "rife_multiplier" not in opts and clip.core_operation == "restore_refine":
         opts["rife_multiplier"] = clip.rife_multiplier
     return opts

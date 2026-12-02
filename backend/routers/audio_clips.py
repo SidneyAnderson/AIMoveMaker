@@ -85,7 +85,7 @@ async def dialogue_clone_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Use this clip's rendered audio as the voice reference of a Continue / Edit / Keep consistent shot."""
-    audio, video = await shot_service.dialogue_clone(db, project_id, clip_id, body.video_clip_id)
+    audio, video = await shot_service.dialogue_clone(db, current_user, project_id, clip_id, body.video_clip_id)
     return JSONResponse(jsonable_encoder({"audio_clip": AudioClipResponse.model_validate(audio).model_dump(),
                                           "video_clip_id": video.id,
                                           "voice_reference_asset_id": video.params.get("voice_reference_asset_id")}))

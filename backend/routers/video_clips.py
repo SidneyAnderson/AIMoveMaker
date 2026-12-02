@@ -90,22 +90,37 @@ async def update_video_clip_endpoint(
     return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 
 
-class PromotePreviewBody(BaseModel):
-    index: int = Field(ge=0)
+Priority = Literal["high", "medium", "normal", "low"]
 
 
-class RerollUpscaleBody(BaseModel):
-    upscale_factor: float | None = Field(default=None, gt=1, le=4)
-    rife_multiplier: Literal["2x", "4x"] | None = None
-    priority: Literal["high", "medium", "normal", "low"] = "normal"
+class PreviewsBody(BaseModel):
+    seed: int | None = Field(default=None, ge=0)
+    frames: int | None = None
+    megapixels: float | None = None
+    priority: Priority = "normal"
+
+
+class PromoteBody(BaseModel):
+    index: int = Field(ge=0, le=2)
+
+
+class UpscaleLatentBody(BaseModel):
+    spatial_fallback: bool = False   # PREVIEW-05: the labeled fallback while the latent upscaler is not ported
+    seed: int | None = Field(default=None, ge=0)
+    priority: Priority = "normal"
 
 
 class ContinueBody(BaseModel):
+    overlap_frames: int | None = None   # 5, 22, 39 or 56 (CONT-01); default 5
+    acknowledge_drift: bool = False
     prompt: str | None = None
     frames: int | None = None
-    overlap_frames: int | None = Field(default=None, ge=1, le=120)
-    previews: bool = False
-    priority: Literal["high", "medium", "normal", "low"] = "normal"
+    priority: Priority = "normal"
+
+
+class QualityResetBody(BaseModel):
+    method: Literal["camera_away", "pinned_last_frame"]
+    asset_id: str | None = None
 
 
 async def _job_json(db, user, job) -> dict:
@@ -114,34 +129,48 @@ async def _job_json(db, user, job) -> dict:
     return await _job_payload(db, user, job)
 
 
-@router.post("/{clip_id}/promote-preview", response_model=VideoClipResponse)
-async def promote_preview_endpoint(
+@router.post("/{clip_id}/previews", status_code=status.HTTP_202_ACCEPTED)
+async def previews_endpoint(
     project_id: str,
     clip_id: str,
-    body: PromotePreviewBody,
+    body: PreviewsBody,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Seed Hunter: make preview `index` the clip's output and pin its seed."""
-    clip = await shot_service.promote_preview(db, project_id, clip_id, body.index)
+    """Stage-1: three takes for seeds a, a+1000, a+2000 (v1.4 A9.1)."""
+    job = await shot_service.start_previews(db, current_user, project_id, clip_id, body.seed, body.frames,
+                                            body.megapixels, body.priority)
+    return JSONResponse({"job": await _job_json(db, current_user, job)}, status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post("/{clip_id}/previews/promote", response_model=VideoClipResponse)
+async def promote_endpoint(
+    project_id: str,
+    clip_id: str,
+    body: PromoteBody,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """PREVIEW-04: one take becomes the clip's output; the other takes stay."""
+    clip = await shot_service.promote_preview(db, current_user, project_id, clip_id, body.index)
     return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 
 
-@router.post("/{clip_id}/reroll-upscale", status_code=status.HTTP_201_CREATED)
-async def reroll_upscale_endpoint(
+@router.post("/{clip_id}/upscale-latent", status_code=status.HTTP_202_ACCEPTED)
+async def upscale_latent_endpoint(
     project_id: str,
     clip_id: str,
-    body: RerollUpscaleBody,
+    body: UpscaleLatentBody,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Stage 2: finishing on the clip's output (Restore / refine route; the previous output is kept in params)."""
-    job = await shot_service.reroll_upscale(db, current_user.id, project_id, clip_id, body.upscale_factor,
-                                            body.rife_multiplier, body.priority)
-    return JSONResponse({"job": await _job_json(db, current_user, job)}, status_code=status.HTTP_201_CREATED)
+    """Stage-2 on the promoted take (v1.4 A9.2)."""
+    job = await shot_service.upscale_latent(db, current_user, project_id, clip_id, body.spatial_fallback, body.seed,
+                                            body.priority)
+    return JSONResponse({"job": await _job_json(db, current_user, job)}, status_code=status.HTTP_202_ACCEPTED)
 
 
-@router.post("/{clip_id}/continue", status_code=status.HTTP_201_CREATED)
+@router.post("/{clip_id}/continue", status_code=status.HTTP_202_ACCEPTED)
 async def continue_endpoint(
     project_id: str,
     clip_id: str,
@@ -149,12 +178,26 @@ async def continue_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Continue shot: a new clip right after this one, conditioned on its last frames."""
-    clip, job = await shot_service.continue_clip(db, current_user.id, project_id, clip_id, body.prompt, body.frames,
-                                                 body.overlap_frames, body.priority, body.previews)
+    """Continue shot: a new clip right after this one, conditioned on its last overlap (v1.4 A9.3)."""
+    clip, job = await shot_service.continue_clip(
+        db, current_user, project_id, clip_id, overlap_frames=body.overlap_frames,
+        acknowledge_drift=body.acknowledge_drift, prompt=body.prompt, frames=body.frames, priority=body.priority)
     internal = await can_see_internal_routes(db, current_user, project_id)
-    return JSONResponse({"clip": _clip_payload(clip, internal), "job": await _job_json(db, current_user, job),
-                         "drift_warning": shot_service.drift_warning(clip)}, status_code=status.HTTP_201_CREATED)
+    return JSONResponse({"clip": _clip_payload(clip, internal), "job": await _job_json(db, current_user, job)},
+                        status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post("/{clip_id}/quality-reset", response_model=VideoClipResponse)
+async def quality_reset_endpoint(
+    project_id: str,
+    clip_id: str,
+    body: QualityResetBody,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """CONT-05: the next continuation redraws from a reference sheet or starts from a pinned still."""
+    clip = await shot_service.quality_reset(db, current_user, project_id, clip_id, body.method, body.asset_id)
+    return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 
 
 @router.delete("/{clip_id}", status_code=status.HTTP_204_NO_CONTENT)

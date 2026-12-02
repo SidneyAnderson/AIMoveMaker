@@ -77,13 +77,18 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     override = data.pop("operation_override", None)
     extra = data.pop("options", None) or {}
     operation, request, trace = plan_for_clip(project, clip, operation_override=override)
+    overrides = {k: extra.pop(k) for k in ("seed", "frames", "width", "height", "steps") if extra.get(k) is not None}
     request.options.update(extra)
     if data.get("type") == "video_preview":
         from backend.config import get_settings
 
-        request.options["previews"] = int(request.options.get("previews") or get_settings().H3_SEED_HUNTER_PREVIEWS)
+        # PREVIEW-01: three Stage-1 takes at the preview size (0.2 to 0.4 MP) unless the body sets a size.
+        request.options["previews"] = 3
+        request.width, request.height = (int(v) for v in get_settings().H3_PREVIEW_SIZE.split("x"))
     else:
         request.options.pop("previews", None)
+    for key, value in overrides.items():  # A9.6 bodies: seed, frames, size
+        setattr(request, key, value)
 
     from backend.services.preflight_service import preflight_clip
 

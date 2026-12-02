@@ -1,9 +1,10 @@
-"""Phase 3: the five H3 core operations end to end with a fake GPU runtime (BUILD_GUIDE Phase 3; v1.5 B4 to B6).
+"""Phase 3: H3 core operations and Seed Hunter review (PRD addendum v1.4 A9.9; v1.5 B4 to B6).
 
 The API plans and dispatches; the test then runs the gpu_h3 task body (h3_tasks.execute_job) the way the worker
 would, with a runtime that writes small real MP4s through ffmpeg instead of rendering on a GPU.
 """
 import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from backend.engines import h3_worker, media
 from backend.models.asset import Asset
 from backend.models.audio_clip import AudioClip
 from backend.models.job import Job
+from backend.models.project import Project
 from backend.models.project_member import ProjectMember
 from backend.models.timeline import Timeline
 from backend.models.track import Track
@@ -42,13 +44,14 @@ def fake_runtime(log: list):
         def render(self, prompt, *, frames, width, height, steps, seed, first_frame=None, last_frame=None,
                    references=None):
             log.append({"partition": self.ckpts.partition, "prompt": prompt, "frames": frames, "steps": steps,
-                        "seed": seed, "first": first_frame is not None, "last": last_frame is not None,
-                        "refs": references, "loras": list(self.loras), "ckpt": self.ckpts.transformer_ckpt})
-            return SimpleNamespace(frames=frames, audio=object(), sample_rate=48000, seconds=0.2,
+                        "seed": seed, "width": width, "height": height, "first": first_frame is not None,
+                        "refs": references, "ckpt": self.ckpts.transformer_ckpt})
+            return SimpleNamespace(frames=frames, audio=object(), sample_rate=48000, seconds=0.2, size=(width, height),
                                    peak_reserved_gb=27.53 if self.ckpts.partition == "ref2va" else 24.62)
 
         def save_mp4(self, out, path, fps=24):
-            return make_clip(path, seconds=out.frames / fps)
+            w, h = out.size
+            return make_clip(path, seconds=out.frames / fps, size=f"{w // 4}x{h // 4}")
 
         def unload(self):
             pass
@@ -69,17 +72,25 @@ def _sync(test_engine):
     return Session(create_engine(str(test_engine.url).replace("+aiosqlite", "")))
 
 
+def _err(resp) -> str:
+    return resp.json()["detail"]["error_code"]
+
+
 async def _setup(client, db_session, h3_profile, tmp_path, monkeypatch):
     from backend.config import get_settings
 
     monkeypatch.setattr(get_settings(), "STORAGE_BASE_PATH", str(tmp_path / "storage"))
     admin = await make_user(db_session)
     engineer = await make_user(db_session, role="user")
+    creative = await make_user(db_session, role="user")
     await db_session.commit()
     act_as(admin)
     pid = (await client.post("/api/projects/", json={
         "title": "P3", "core_video_model": "minimax_h3", "workflow_profile_id": h3_profile.id})).json()["id"]
-    db_session.add(ProjectMember(project_id=pid, user_id=engineer.id, role="engineer", assigned_by=admin.id))
+    db_session.add_all([ProjectMember(project_id=pid, user_id=engineer.id, role="engineer", assigned_by=admin.id),
+                        ProjectMember(project_id=pid, user_id=creative.id, role="creative", assigned_by=admin.id)])
+    project = await db_session.get(Project, pid)
+    project.state = "eng_active"
     tl = (await db_session.execute(select(Timeline).where(Timeline.project_id == pid))).scalar_one()
     track = Track(timeline_id=tl.id, type="video", name="V1", order=0)
     db_session.add(track)
@@ -87,7 +98,8 @@ async def _setup(client, db_session, h3_profile, tmp_path, monkeypatch):
     await seed_h3_pack(db_session, admin, tmp_path, monkeypatch)
     refresh_gates()
     act_as(engineer)
-    return pid, track.id
+    return SimpleNamespace(pid=pid, track_id=track.id, tl_id=tl.id, admin=admin, engineer=engineer,
+                           creative=creative)
 
 
 async def _asset(db_session, pid, path, kind="image", subtype="still", mime="image/png"):
@@ -105,135 +117,240 @@ def _png(path):
     return path
 
 
-async def _run_last(test_engine, dispatched, log, **kw):
+async def _clip(client, env, **fields):
+    body = {"track_id": env.track_id, "start_ms": 0, "end_ms": 5167, "frames": 124, **fields}
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/", json=body)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def _run_last(test_engine, dispatched, log):
     sent = dispatched[-1]
     with _sync(test_engine) as s:
-        return execute_job(s, *sent["args"], runtime_factory=fake_runtime(log), **kw)
+        return execute_job(s, *sent["args"], runtime_factory=fake_runtime(log))
+
+
+async def _get(client, env, clip_id):
+    return (await client.get(f"/api/projects/{env.pid}/videoclips/{clip_id}")).json()
+
+
+async def _job(db_session, job_id):
+    row = (await db_session.execute(select(Job).where(Job.id == job_id))).scalar_one()
+    await db_session.refresh(row)
+    return row
 
 
 @pytest.mark.asyncio
-async def test_seed_hunter_continue_edit_consistent_restore(client, db_session, test_engine, h3_profile, tmp_path,
-                                                            monkeypatch, dispatched, refs_passthrough):
-    pid, track_id = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+async def test_previews_promote_and_stage2(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                           dispatched, refs_passthrough):
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
     log: list = []
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="a lighthouse at dusk")
+    base = f"/api/projects/{env.pid}/videoclips/{clip['id']}"
 
-    # generate_shot with Seed Hunter: three previews, no output until one is promoted
-    clip = (await client.post(f"/api/projects/{pid}/videoclips/", json={
-        "track_id": track_id, "start_ms": 0, "end_ms": 5167, "frames": 124, "core_operation": "generate_shot",
-        "positive_prompt": "a lighthouse at dusk", "seed": 7})).json()
-    job = await client.post("/api/jobs/", json={"project_id": pid, "type": "video_preview",
-                                                "source_entity_type": "videoclip", "source_entity_id": clip["id"]})
-    assert job.status_code == 201, job.text
-    assert dispatched[-1]["args"][3]["options"]["previews"] == 3
+    resp = await client.post(f"{base}/previews/promote", json={"index": 0})
+    assert resp.status_code == 422 and _err(resp) == "preview_not_found"
+    resp = await client.post(f"{base}/upscale-latent", json={"spatial_fallback": True})
+    assert resp.status_code == 422 and _err(resp) == "preview_not_promoted"
+
+    # A9.9: seed 10 gives takes for 10, 1010, 2010 at 0.2 to 0.4 MP, each with audio, in the preview tray
+    resp = await client.post(f"{base}/previews", json={"seed": 10})
+    assert resp.status_code == 202, resp.text
     assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
-    assert [c["seed"] for c in log] == [7, 8, 9] and {c["partition"] for c in log} == {"fl2va"}
+    assert [c["seed"] for c in log] == [10, 1010, 2010]
+    assert all(0.2 <= c["width"] * c["height"] / 1e6 <= 0.4 and c["width"] % 32 == 0 and c["height"] % 32 == 0
+               for c in log)
     assert all(c["steps"] == 4 and c["ckpt"].endswith("transformer-modelopt-nvfp4-turbo4/modelopt_nvfp4.pth")
                for c in log)
-    got = (await client.get(f"/api/projects/{pid}/videoclips/{clip['id']}")).json()
-    assert len(got["preview_seeds_json"]) == 3 and got["output_asset_id"] is None and got["render_state"] == "done"
+    got = await _get(client, env, clip["id"])
+    assert len(got["preview_asset_ids"]) == 3 and got["preview_seed_base"] == 10 and got["output_asset_id"] is None
+    assert "stage1_cache_key" not in got and got["stage1_cached"] is False
+    for aid in got["preview_asset_ids"]:
+        a = await db_session.get(Asset, aid)
+        assert a.subtype == "preview" and media.probe(a.storage_path).has_audio
 
-    resp = await client.post(f"/api/projects/{pid}/videoclips/{clip['id']}/promote-preview", json={"index": 5})
-    assert resp.status_code == 422 and resp.json()["detail"]["error_code"] == "preview_not_found"
-    got = (await client.post(f"/api/projects/{pid}/videoclips/{clip['id']}/promote-preview",
-                             json={"index": 1})).json()
-    assert got["output_asset_id"] == got["preview_seeds_json"][1]["asset_id"] and got["seed"] == 8
-    job_row = (await db_session.execute(select(Job).where(Job.id == job.json()["id"]))).scalar_one()
-    await db_session.refresh(job_row)
-    assert job_row.route_trace["metrics"]["peak_reserved_gb"] == 24.62 and job_row.vram_actual_mb == 24620
+    resp = await client.post(f"{base}/upscale-latent", json={"spatial_fallback": True})
+    assert resp.status_code == 422 and _err(resp) == "preview_not_promoted"
+    got = (await client.post(f"{base}/previews/promote", json={"index": 1})).json()
+    assert got["output_asset_id"] == got["preview_asset_ids"][1] and got["seed"] == 1010
+    assert got["promoted_preview_index"] == 1
 
-    # continue_shot: new clip right after the source, Ref2VA on the source's last 48 frames
+    # Stage-2: no latent upscaler, so the Engineer must pick the labeled spatial fallback
+    resp = await client.post(f"{base}/upscale-latent", json={})
+    assert resp.status_code == 409 and _err(resp) == "missing_model_piece"
+    resp = await client.post(f"{base}/upscale-latent", json={"spatial_fallback": True, "seed": 77})
+    assert resp.status_code == 202, resp.text
     log.clear()
-    resp = await client.post(f"/api/projects/{pid}/videoclips/{clip['id']}/continue",
-                             json={"prompt": "the light turns on"})
-    assert resp.status_code == 201, resp.text
-    cont = resp.json()
-    assert cont["clip"]["order"] == got["order"] + 1 and cont["clip"]["drift_counter"] == 1
-    assert cont["clip"]["source_asset_id"] == got["output_asset_id"] and cont["drift_warning"] is None
+    assert (await _run_last(test_engine, dispatched, log))["status"] == "done" and log == []  # no GPU render
+    job = await _job(db_session, resp.json()["job"]["id"])
+    assert job.route_trace["metrics"]["stage2"]["route"] == "spatial_fallback"
+    after = await _get(client, env, clip["id"])
+    assert after["stage2_seed"] == 77 and after["preview_asset_ids"] == got["preview_asset_ids"]  # takes remain
+    up = await db_session.get(Asset, after["output_asset_id"])
+    await db_session.refresh(up)
+    assert (up.subtype, up.width, up.height) == ("upscaled", 1600, 900)
+    stills = (await db_session.execute(select(Asset).where(Asset.job_id == job.id, Asset.type == "image"))
+              ).scalars().all()
+    assert sorted(a.subtype for a in stills) == ["first_frame", "last_frame"]
+
+
+@pytest.mark.asyncio
+async def test_continuation_drift_reset_and_stale(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                                  dispatched, refs_passthrough):
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    log: list = []
+    src = await _asset(db_session, env.pid, make_clip(tmp_path / "src.mp4", seconds=124 / 24), kind="video",
+                       subtype="clip", mime="video/mp4")
+    root = await _clip(client, env, core_operation="generate_shot", positive_prompt="a keeper climbs")
+    row = await db_session.get(VideoClip, root["id"])
+    row.output_asset_id = src
+    await db_session.commit()
+
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{root['id']}/continue", json={"overlap_frames": 6})
+    assert resp.status_code == 422 and _err(resp) == "profile_limit_violation"
+
+    # A9.9: overlap 5 conditions on the last 5 frames and their audio; the timeline does not repeat the overlap
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{root['id']}/continue",
+                             json={"overlap_frames": 5, "prompt": "he opens the door"})
+    assert resp.status_code == 202, resp.text
+    c1 = resp.json()["clip"]
+    assert (c1["continuation_of_clip_id"], c1["extension_index"], c1["overlap_frames"]) == (root["id"], 1, 5)
+    assert c1["start_ms"] == root["end_ms"] and c1["order"] == root["order"] + 1
     assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
     call = log[-1]
     assert call["partition"] == "ref2va" and call["prompt"].startswith("<Video 1> Continue this shot")
-    assert [k for k, _ in call["refs"]] == ["video"] and abs(media.probe(call["refs"][0][1]).frames - 48) <= 2
-    cont_job = (await db_session.execute(select(Job).where(Job.id == cont["job"]["id"]))).scalar_one()
-    await db_session.refresh(cont_job)
-    assert cont_job.route_trace["tool_id"] == "h3.ref2va.continue" and cont_job.route_trace["native"] is True
+    ref = media.probe(call["refs"][0][1])
+    assert call["refs"][0][0] == "video" and abs(ref.frames - 5) <= 1 and ref.has_audio
+    job = await _job(db_session, resp.json()["job"]["id"])
+    assert job.route_trace["tool_id"] == "h3.ref2va.continue" and job.route_trace["native"] is True
+    out = await db_session.get(Asset, (await _get(client, env, c1["id"]))["output_asset_id"])
+    assert out.subtype == "continuation" and abs(media.probe(out.storage_path).frames - 124) <= 1
 
-    # dialogue clone: refused on Generate shot, accepted on the continuation, then used as <Audio 1>
-    wav = tmp_path / "voice.m4a"
-    import subprocess
+    # extensions 2 and 3, then the drift limit (CONT-04)
+    parent = c1
+    for _ in range(2):
+        nxt = (await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/continue", json={})).json()
+        await _run_last(test_engine, dispatched, log)
+        parent = nxt["clip"]
+    assert parent["extension_index"] == 3
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/continue", json={})
+    assert resp.status_code == 409 and _err(resp) == "drift_limit_reached"
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/continue",
+                             json={"acknowledge_drift": True})
+    assert resp.status_code == 202 and resp.json()["clip"]["drift_ack"] is True
+    assert resp.json()["clip"]["extension_index"] == 4
 
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2", str(wav)],
-                   check=True)
-    audio_asset = await _asset(db_session, pid, wav, kind="audio", subtype="tts", mime="audio/mp4")
-    a_track = Track(timeline_id=(await db_session.get(Track, track_id)).timeline_id, type="audio", name="A1", order=1)
-    db_session.add(a_track)
-    await db_session.commit()
-    voice = AudioClip(track_id=a_track.id, start_ms=0, end_ms=2000, order=0, subtype="tts",
-                      output_asset_id=audio_asset, params={})
-    db_session.add(voice)
-    await db_session.commit()
-    resp = await client.post(f"/api/projects/{pid}/audioclips/{voice.id}/dialogue-clone",
-                             json={"video_clip_id": clip["id"]})
-    assert resp.status_code == 422 and resp.json()["detail"]["error_code"] == "voice_reference_unsupported"
-    resp = await client.post(f"/api/projects/{pid}/audioclips/{voice.id}/dialogue-clone",
-                             json={"video_clip_id": cont["clip"]["id"]})
-    assert resp.status_code == 200 and resp.json()["audio_clip"]["dialogue_cloned"] is True
-    await client.post("/api/jobs/", json={"project_id": pid, "type": "video_continuation",
-                                          "source_entity_type": "videoclip", "source_entity_id": cont["clip"]["id"]})
+    # A9.9: a pinned-last-frame quality reset makes the still the next continuation's last_frame_asset_id
+    still = await _asset(db_session, env.pid, _png(tmp_path / "still.png"))
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/quality-reset",
+                             json={"method": "pinned_last_frame", "asset_id": still})
+    assert resp.status_code == 200, resp.text
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/continue", json={})
+    assert resp.status_code == 202, resp.text
+    reset_clip = resp.json()["clip"]
+    assert reset_clip["last_frame_asset_id"] == still and reset_clip["extension_index"] == 1
     log.clear()
     await _run_last(test_engine, dispatched, log)
-    assert [k for k, _ in log[-1]["refs"]] == ["video", "audio"] and "<Audio 1>" in log[-1]["prompt"]
+    assert [k for k, _ in log[-1]["refs"]] == ["video", "image"] and log[-1]["refs"][1][1].endswith("still.png")
 
-    # edit_shot: the 1 s span is re-rendered at the shortest legal length, trimmed and spliced back
-    edit = (await client.post(f"/api/projects/{pid}/videoclips/", json={
-        "track_id": track_id, "start_ms": 20000, "end_ms": 25167, "frames": 124, "core_operation": "edit_shot",
-        "source_asset_id": got["output_asset_id"], "edit_in_ms": 1000, "edit_out_ms": 2000,
-        "positive_prompt": "make it snow"})).json()
-    await client.post("/api/jobs/", json={"project_id": pid, "type": "video_generation",
+    # camera_away: the next segment redraws from the reference sheet (Keep consistent)
+    sheet = await _asset(db_session, env.pid, _png(tmp_path / "sheet.png"))
+    await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/quality-reset",
+                      json={"method": "camera_away", "asset_id": sheet})
+    away = (await client.post(f"/api/projects/{env.pid}/videoclips/{parent['id']}/continue", json={})).json()["clip"]
+    assert away["core_operation"] == "keep_consistent" and away["reference_asset_ids"] == [sheet]
+
+    # CONT-06: re-rendering a segment flags its descendants stale
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                          "source_entity_type": "videoclip", "source_entity_id": c1["id"]})
+    await _run_last(test_engine, dispatched, log)
+    lineage = {c["id"]: c for c in (await client.get(f"/api/projects/{env.pid}/videoclips/")).json()["items"]}
+    assert lineage[c1["id"]]["stale"] is False
+    descendants = [c for c in lineage.values() if c["extension_index"] >= 2 and c["continuation_of_clip_id"]]
+    assert descendants and all(c["stale"] for c in descendants)
+
+
+@pytest.mark.asyncio
+async def test_edit_consistent_voice_and_restore(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                                 dispatched, refs_passthrough):
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    log: list = []
+    src = await _asset(db_session, env.pid, make_clip(tmp_path / "src.mp4", seconds=124 / 24), kind="video",
+                       subtype="clip", mime="video/mp4")
+
+    # edit_shot: the 1 s span renders at the shortest legal length, is trimmed and spliced back
+    edit = await _clip(client, env, core_operation="edit_shot", source_asset_id=src, edit_in_ms=1000,
+                       edit_out_ms=2000, positive_prompt="make it snow")
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
                                           "source_entity_type": "videoclip", "source_entity_id": edit["id"]})
-    log.clear()
     assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
     assert log[-1]["frames"] == 124 and log[-1]["prompt"].startswith("<Video 1> Keep the camera")
-    out = (await client.get(f"/api/projects/{pid}/videoclips/{edit['id']}")).json()["output_asset_id"]
-    src_len = media.probe((await db_session.get(Asset, got["output_asset_id"])).storage_path).duration_s
-    out_len = media.probe((await db_session.get(Asset, out)).storage_path).duration_s
-    assert abs(out_len - src_len) < 0.2
+    out = await db_session.get(Asset, (await _get(client, env, edit["id"]))["output_asset_id"])
+    src_len = media.probe((await db_session.get(Asset, src)).storage_path).duration_s
+    assert abs(media.probe(out.storage_path).duration_s - src_len) < 0.2
 
     # keep_consistent: ordered reference images, labels added to the prompt
-    r1 = await _asset(db_session, pid, _png(tmp_path / "r1.png"))
-    r2 = await _asset(db_session, pid, _png(tmp_path / "r2.png"))
-    kc = (await client.post(f"/api/projects/{pid}/videoclips/", json={
-        "track_id": track_id, "start_ms": 30000, "end_ms": 35167, "frames": 124, "core_operation": "keep_consistent",
-        "reference_asset_ids": [r1, r2], "positive_prompt": "the same keeper walks the stairs"})).json()
-    await client.post("/api/jobs/", json={"project_id": pid, "type": "video_generation",
+    r1 = await _asset(db_session, env.pid, _png(tmp_path / "r1.png"))
+    r2 = await _asset(db_session, env.pid, _png(tmp_path / "r2.png"))
+    kc = await _clip(client, env, core_operation="keep_consistent", reference_asset_ids=[r1, r2],
+                     positive_prompt="the same keeper walks the stairs")
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
                                           "source_entity_type": "videoclip", "source_entity_id": kc["id"]})
     log.clear()
     await _run_last(test_engine, dispatched, log)
     assert [k for k, _ in log[-1]["refs"]] == ["image", "image"]
     assert log[-1]["prompt"].startswith("<Picture 1> <Picture 2> the same keeper")
 
-    # Stage 2 reroll-upscale: restore_refine on the promoted output, previous output kept
-    resp = await client.post(f"/api/projects/{pid}/videoclips/{clip['id']}/reroll-upscale", json={})
-    assert resp.status_code == 201, resp.text
-    assert dispatched[-1]["args"][2] == "restore_refine"
+    # dialogue clone: refused on Generate shot, used as <Audio 1> on Keep consistent
+    wav = tmp_path / "voice.m4a"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2", str(wav)],
+                   check=True)
+    audio_asset = await _asset(db_session, env.pid, wav, kind="audio", subtype="tts", mime="audio/mp4")
+    a_track = Track(timeline_id=env.tl_id, type="audio", name="A1", order=1)
+    db_session.add(a_track)
+    await db_session.commit()
+    voice = AudioClip(track_id=a_track.id, start_ms=0, end_ms=2000, order=0, subtype="tts",
+                      output_asset_id=audio_asset, params={})
+    db_session.add(voice)
+    await db_session.commit()
+    gen = await _clip(client, env, core_operation="generate_shot")
+    resp = await client.post(f"/api/projects/{env.pid}/audioclips/{voice.id}/dialogue-clone",
+                             json={"video_clip_id": gen["id"]})
+    assert resp.status_code == 422 and _err(resp) == "voice_reference_unsupported"
+    resp = await client.post(f"/api/projects/{env.pid}/audioclips/{voice.id}/dialogue-clone",
+                             json={"video_clip_id": kc["id"]})
+    assert resp.status_code == 200 and resp.json()["audio_clip"]["dialogue_cloned"] is True
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                          "source_entity_type": "videoclip", "source_entity_id": kc["id"]})
     log.clear()
-    assert (await _run_last(test_engine, dispatched, log))["status"] == "done" and log == []  # no GPU render
-    up = (await client.get(f"/api/projects/{pid}/videoclips/{clip['id']}")).json()
-    assert up["params"]["pre_restore_asset_id"] == got["output_asset_id"]
-    up_asset = await db_session.get(Asset, up["output_asset_id"])
-    await db_session.refresh(up_asset)
-    assert (up_asset.width, up_asset.height) == (640, 360)
+    await _run_last(test_engine, dispatched, log)
+    assert [k for k, _ in log[-1]["refs"]] == ["image", "image", "audio"] and "<Audio 1>" in log[-1]["prompt"]
+
+    # force audio: mux_only is the labeled fallback, latent_lock is not available yet
+    row = await db_session.get(VideoClip, gen["id"])
+    row.force_audio_asset_id, row.force_audio_mode = audio_asset, "latent_lock"
+    await db_session.commit()
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                          "source_entity_type": "videoclip", "source_entity_id": gen["id"]})
+    assert (await _run_last(test_engine, dispatched, log)) == {"status": "failed",
+                                                              "error_code": "capability_unavailable"}
+    row.force_audio_mode = "mux_only"
+    await db_session.commit()
+    resp = await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                                 "source_entity_type": "videoclip", "source_entity_id": gen["id"]})
+    assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
+    job = await _job(db_session, resp.json()["id"])
+    assert job.route_trace["metrics"]["force_audio"] == {"mode": "mux_only", "fallback": "mux_only"}
 
 
 @pytest.mark.asyncio
-async def test_fallback_routes_and_failures(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
-                                            dispatched, refs_passthrough):
-    pid, track_id = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
-    src = await _asset(db_session, pid, make_clip(tmp_path / "src.mp4", seconds=124 / 24), kind="video",
+async def test_fallback_routes_rbac_and_failures(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                                 dispatched, refs_passthrough):
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    src = await _asset(db_session, env.pid, make_clip(tmp_path / "src.mp4", seconds=124 / 24), kind="video",
                        subtype="clip", mime="video/mp4")
-    cont = (await client.post(f"/api/projects/{pid}/videoclips/", json={
-        "track_id": track_id, "start_ms": 0, "end_ms": 5167, "frames": 124, "core_operation": "continue_shot",
-        "source_asset_id": src, "positive_prompt": "go on"})).json()
-    await client.post("/api/jobs/", json={"project_id": pid, "type": "video_generation",
+    cont = await _clip(client, env, core_operation="continue_shot", source_asset_id=src, positive_prompt="go on")
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
                                           "source_entity_type": "videoclip", "source_entity_id": cont["id"]})
 
     # The worker re-plans: a gate that stopped passing selects the FL2VA last-frame fallback.
@@ -244,32 +361,29 @@ async def test_fallback_routes_and_failures(client, db_session, test_engine, h3_
     job = (await db_session.execute(select(Job).where(Job.source_entity_id == cont["id"]))).scalar_one()
     await db_session.refresh(job)
     assert job.route_trace["native"] is False and job.route_trace["tool_id"] == "h3.fl2va.last_frame+ffmpeg_concat"
-    out = (await client.get(f"/api/projects/{pid}/videoclips/{cont['id']}")).json()["output_asset_id"]
+    out = (await _get(client, env, cont["id"]))["output_asset_id"]
     assert abs(media.probe((await db_session.get(Asset, out)).storage_path).frames - 123) <= 1  # dup frame dropped
+
+    # A9.6 access: Engineer + EngActive, or Admin
+    act_as(env.creative)
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{cont['id']}/previews", json={})
+    assert resp.status_code == 403 and _err(resp) == "insufficient_role"
+    project = await db_session.get(Project, env.pid)
+    project.state = "creative_active"
+    await db_session.commit()
+    act_as(env.engineer)
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{cont['id']}/continue", json={})
+    assert resp.status_code == 403 and _err(resp) == "insufficient_role"
+    act_as(env.admin)
+    resp = await client.post(f"/api/projects/{env.pid}/videoclips/{cont['id']}/previews", json={"megapixels": 5})
+    assert resp.status_code == 422 and _err(resp) == "profile_limit_violation"
 
     # A source file that disappeared fails the job with source_asset_required and marks the clip as error.
     os.remove((await db_session.get(Asset, src)).storage_path)
-    await client.post("/api/jobs/", json={"project_id": pid, "type": "video_generation",
+    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
                                           "source_entity_type": "videoclip", "source_entity_id": cont["id"]})
     result = await _run_last(test_engine, dispatched, [])
     assert result == {"status": "failed", "error_code": "source_asset_required"}
     clip_row = await db_session.get(VideoClip, cont["id"])
     await db_session.refresh(clip_row)
     assert clip_row.render_state == "error"
-
-
-@pytest.mark.asyncio
-async def test_drift_warning_after_long_chain(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
-                                              dispatched, refs_passthrough):
-    pid, track_id = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
-    src = await _asset(db_session, pid, make_clip(tmp_path / "s.mp4", seconds=124 / 24), kind="video",
-                       subtype="clip", mime="video/mp4")
-    clip = (await client.post(f"/api/projects/{pid}/videoclips/", json={
-        "track_id": track_id, "start_ms": 0, "end_ms": 5167, "frames": 124, "core_operation": "generate_shot"})).json()
-    row = await db_session.get(VideoClip, clip["id"])
-    row.output_asset_id, row.drift_counter = src, 2
-    await db_session.commit()
-    resp = (await client.post(f"/api/projects/{pid}/videoclips/{clip['id']}/continue", json={})).json()
-    assert resp["clip"]["drift_counter"] == 3 and resp["drift_warning"]["code"] == "continuation_drift"
-    resp = await client.post(f"/api/projects/{pid}/videoclips/{clip['id']}/continue", json={"frames": 121})
-    assert resp.status_code == 422 and resp.json()["detail"]["error_code"] == "profile_limit_violation"

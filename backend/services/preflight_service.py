@@ -61,8 +61,9 @@ async def preflight_clip(db: AsyncSession, project: Project, clip: VideoClip) ->
                                          f"{VRAM_PASS_LINE_GB} GB line."})
     if operation is CoreOperation.continue_shot and trace.base_variant in ("turbo4", "turbo8"):
         lora_warnings.append({"code": "lora_continuation_warning", "severity": "warning",
-                              "message": "Continuation on a turbo base: Seed Hunter v3 continues with turbo off. "
-                                         "Whether to switch to the quality base is decided in Phase 3."})
+                              "message": "Continuation on a turbo base: Seed Hunter v3 continues with turbo off "
+                                         "(CONT-03). Switching continuation to the quality base is an owner "
+                                         "decision (v1.5 B5-04, setting H3_CONTINUE_QUALITY_BASE)."})
 
     return {
         "ok": not missing,

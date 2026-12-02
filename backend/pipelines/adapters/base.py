@@ -91,7 +91,8 @@ class RenderedFile:
     """One file a run produced, before it becomes an Asset row."""
     path: str
     kind: str = "video"              # video | image | audio
-    role: str = "output"             # output | preview
+    role: str = "output"             # output | preview | still
+    subtype: str = "clip"            # Asset.subtype: clip, preview, continuation, upscaled, first_frame, last_frame
     seed: int | None = None
     width: int | None = None
     height: int | None = None

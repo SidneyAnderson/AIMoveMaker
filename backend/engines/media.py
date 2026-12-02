@@ -146,5 +146,24 @@ def upscale(src: str, factor: float, out: str) -> str:
     return out
 
 
+def scale_to(src: str, width: int, height: int, out: str) -> str:
+    """Lanczos resize to an exact size (Stage-2 spatial fallback, PREVIEW-05)."""
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-y", "-v", "error", "-i", src, "-vf", f"scale={width}:{height}:flags=lanczos,setsar=1",
+          *_ENC, out])
+    return out
+
+
+def mux_audio(video: str, audio: str, out: str) -> str:
+    """Replace a clip's soundtrack with `audio`, padded with silence or cut to the video's length (GEN-H3-06
+    mux_only fallback; A9.4 silence padding)."""
+    p = probe(video)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-y", "-v", "error", "-i", video, "-i", audio, "-filter_complex",
+          f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{p.duration_s:.4f}[a]",
+          "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", out])
+    return out
+
+
 def available() -> bool:
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))

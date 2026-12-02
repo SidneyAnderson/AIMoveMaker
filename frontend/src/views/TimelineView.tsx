@@ -27,7 +27,7 @@ import api from '@/api/client'
 import { createJob } from '@/api/jobs'
 import { getProject, listMembers } from '@/api/projects'
 import { getAssetDownloadUrl } from '@/api/assets'
-import ShotPanel, { DriftBadge } from '@/components/timeline/ShotPanel'
+import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
 
 type TrackType = 'video' | 'audio' | 'effect' | 'caption'
 
@@ -1030,7 +1030,7 @@ export default function TimelineView() {
                                 <span className="text-[10px] text-white truncate flex-1">
                                   {clip.name || (track.type === 'audio' ? 'audio' : 'clip')}
                                 </span>
-                                {track.type === 'video' && <DriftBadge count={clip.drift_counter} />}
+                                {track.type === 'video' && <LineageBadges clip={clip} />}
 
                                 {/* Real waveform visualization for audio clips */}
                                 {track.type === 'audio' && (

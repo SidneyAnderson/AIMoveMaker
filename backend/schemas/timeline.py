@@ -185,10 +185,17 @@ class VideoClipResponse(BaseModel):
     output_audio_asset_id: str | None = None
     edit_in_ms: int | None = None
     edit_out_ms: int | None = None
-    preview_seeds_json: list | None = None
-    selected_preview: int | None = None
+    # v1.4 A9.5. stage1_cache_key stays server side; stage1_cached is returned instead.
+    preview_seed_base: int | None = None
+    preview_asset_ids: list | None = None
+    promoted_preview_index: int | None = None
+    stage2_seed: int | None = None
+    stage1_cached: bool = False
+    continuation_of_clip_id: str | None = None
     overlap_frames: int | None = None
-    drift_counter: int = 0
+    extension_index: int = 0
+    drift_ack: bool = False
+    stale: bool = False
     created_at: datetime
     updated_at: datetime
 

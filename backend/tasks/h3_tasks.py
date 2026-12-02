@@ -44,6 +44,22 @@ def _fail(session: Session, job, clip, code: str, msg: str) -> dict:
     return {"status": "failed", "error_code": code}
 
 
+def mark_descendants_stale(session: Session, clip_id: str) -> int:
+    """CONT-06: continuations made from a segment that was re-rendered are stale."""
+    from backend.models.video_clip import VideoClip
+
+    count, frontier = 0, [clip_id]
+    while frontier:
+        children = session.query(VideoClip).filter(VideoClip.continuation_of_clip_id.in_(frontier)).all()
+        frontier = []
+        for child in children:
+            if not child.stale:
+                child.stale = True
+                count += 1
+            frontier.append(child.id)
+    return count
+
+
 def execute_job(session: Session, job_id: str, family: str, operation: str, request: dict,
                 publish: Callable | None = None, runtime_factory: Callable | None = None) -> dict:
     """Run one core operation for a Job. The caller holds the GPU mutex."""
@@ -81,9 +97,9 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
 
     assets = []
     for f in result.files:
-        asset = Asset(project_id=req.project_id, job_id=job_id, type=f.kind, subtype="clip", storage_path=f.path,
-                      mime_type="video/mp4", width=f.width, height=f.height, duration_ms=f.duration_ms,
-                      file_size_bytes=os.path.getsize(f.path))
+        asset = Asset(project_id=req.project_id, job_id=job_id, type=f.kind, subtype=f.subtype, storage_path=f.path,
+                      mime_type="image/png" if f.kind == "image" else "video/mp4", width=f.width, height=f.height,
+                      duration_ms=f.duration_ms, file_size_bytes=os.path.getsize(f.path))
         session.add(asset)
         session.flush()
         assets.append((f, asset))
@@ -94,12 +110,11 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
     if clip is not None:
         clip.mode = result.trace.mode or clip.mode
         previews = [(f, a) for f, a in assets if f.role == "preview"]
-        if previews:
-            renders = {r["seed"]: r for r in result.metrics.get("renders", [])}
-            clip.preview_seeds_json = [
-                {"seed": f.seed, "asset_id": a.id, "peak_reserved_gb": renders.get(f.seed, {}).get("peak_reserved_gb")}
-                for f, a in previews]
-            clip.selected_preview = None
+        if previews:  # PREVIEW-02: takes are stored on the clip, not yet its output
+            clip.preview_asset_ids = [a.id for _, a in previews]
+            clip.preview_seed_base = previews[0][0].seed
+            clip.promoted_preview_index = None
+            clip.stage1_cache_key = None  # latents are not cached until the latent upscaler lands (PREVIEW-07, TBD)
         else:
             out = next((a for f, a in assets if f.role == "output"), None)
             if out and operation == "restore_refine" and clip.output_asset_id:
@@ -110,7 +125,11 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
                 clip.params = {**(clip.params or {}), "rendered_seed": seed}
         if result.metrics.get("overlap_frames"):
             clip.overlap_frames = result.metrics["overlap_frames"]
+        if req.options.get("stage2"):
+            clip.stage2_seed = req.options.get("stage2_seed")
         clip.render_state = "done"
+        clip.stale = False
+        mark_descendants_stale(session, clip.id)
     job.status, job.progress_pct, job.completed_at = "done", 100, _now()
     job.route_trace = trace
     job.vram_actual_mb = int(peak * 1000) if peak else None

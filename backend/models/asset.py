@@ -28,6 +28,8 @@ class Asset(Base):
             "clip", "interpolated", "v2v",
             "music", "sfx", "tts", "lipsync",
             "export",
+            # v1.4 A8.4 (Phase 3)
+            "preview", "dialogue", "continuation", "upscaled", "first_frame", "last_frame",
             name="asset_subtype_enum",
         ),
         nullable=False,

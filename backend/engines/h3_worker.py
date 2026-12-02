@@ -11,7 +11,10 @@ gpu_h3 worker with the measured H3 runtime (h3_runtime.H3Runtime) and the ffmpeg
 | keep_consistent | Ref2VA with the ordered reference images (and the source shot) | FL2VA, first reference as first frame |
 | restore_refine | fallback only: RIFE (if asked) then ffmpeg lanczos upscale | same |
 
-Seed Hunter (Phase 3 extras): `options.previews` > 1 renders that many seeds as preview files; the API promotes one.
+Seed Hunter (v1.4 A9): `options.previews` renders Stage-1 takes for seeds a, a+1000, a+2000 (PREVIEW-01) at the
+preview size the API sets; the API promotes one. Stage-2 (`options.stage2`) is the labeled spatial fallback while the
+H3 3D latent upscaler is not ported (PREVIEW-05, PREVIEW-08) and exports first and last frame stills (PREVIEW-06).
+Forced audio (GEN-H3-06): `mux_only` muxes the asset onto the render (labeled fallback); `latent_lock` is TBD.
 A warm worker keeps the last loaded partition between shots (B5-06) and swaps partitions under the GPU mutex (B4-02).
 Caller holds the GPU mutex. torch / diffusers are imported lazily so the API venv can import this module.
 """
@@ -232,26 +235,47 @@ class H3Worker:
             self.metrics["notes"] = list(self.ctx.notes)
         for f in files:
             try:
+                if f.kind == "image":
+                    from PIL import Image
+
+                    f.width, f.height = Image.open(f.path).size
+                    continue
                 p = media.probe(f.path)
                 f.width, f.height, f.duration_ms = p.width, p.height, int(p.duration_s * 1000)
-            except media.MediaError:
+            except (media.MediaError, OSError):
                 pass
         return RouteResult(trace=trace, files=files, metrics=self.metrics)
 
     def _seeds(self, request: ShotRequest) -> list[int]:
-        count = max(1, min(int(request.options.get("previews") or 1), 8))
+        """PREVIEW-01: Stage-1 takes use a, a+1000, a+2000; a single render uses a."""
+        count = max(1, min(int(request.options.get("previews") or 1), 3))
         first = self._seed(request)
-        return [first + i for i in range(count)]
+        return [first + 1000 * i for i in range(count)]
 
-    def _many(self, request: ShotRequest, render_one: Callable[[int], str]) -> list[RenderedFile]:
+    def _many(self, request: ShotRequest, render_one: Callable[[int], str], subtype: str = "clip"
+              ) -> list[RenderedFile]:
         """Seed Hunter: N seeds become previews; a single seed is the output."""
         seeds = self._seeds(request)
-        role = "preview" if len(seeds) > 1 else "output"
+        previews = bool(request.options.get("previews"))
         files = []
         for i, seed in enumerate(seeds):
             self._progress(10 + int(80 * i / len(seeds)), f"render {i + 1} of {len(seeds)} (seed {seed})")
-            files.append(RenderedFile(path=render_one(seed), role=role, seed=seed))
+            path = self._force_audio(request, render_one(seed))
+            files.append(RenderedFile(path=path, role="preview" if previews else "output", seed=seed,
+                                      subtype="preview" if previews else subtype))
         return files
+
+    def _force_audio(self, request: ShotRequest, path: str) -> str:
+        """GEN-H3-06: mux_only replaces the render's soundtrack (labeled fallback); latent_lock is TBD."""
+        mode = request.options.get("force_audio_mode") or "off"
+        if mode == "off" or not request.options.get("force_audio_asset_id"):
+            return path
+        if mode == "latent_lock" and not self.s.H3_FORCE_AUDIO_LATENT_LOCK:
+            raise RoutingError("capability_unavailable",
+                               "Locking forced audio into the H3 latent is not available yet; use mux_only.")
+        audio = self.asset_path(request.options["force_audio_asset_id"])
+        self.metrics["force_audio"] = {"mode": mode, "fallback": "mux_only" if mode == "mux_only" else None}
+        return media.mux_audio(path, audio, self._out("forced_audio"))
 
     def _generate(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
         first = self.asset_path(request.first_frame_asset_id)
@@ -268,26 +292,28 @@ class H3Worker:
         frames = legal_frames(request.frames)
         overlap = int(request.options.get("overlap_frames") or self.s.H3_CONTINUE_OVERLAP_FRAMES)
         self.metrics["overlap_frames"] = overlap
+        pinned = self.asset_path(request.last_frame_asset_id)  # CONT-05 pinned still from a quality reset
         if trace.native:
-            tail = media.tail(src, overlap, self._out("continue_ref"))
+            tail = media.tail(src, overlap, self._out("continue_ref"))  # video and its audio (CONT-01)
             items = [("video", tail)] + [("image", self.asset_path(a)) for a in request.reference_asset_ids] \
-                + self._voice(request)
+                + ([("image", pinned)] if pinned else []) + self._voice(request)
             prompt = label_prompt(self.s.H3_PROMPT_CONTINUE.format(prompt=request.prompt or "").strip(),
                                   [k for k, _ in items])
 
             def one(seed: int) -> str:
                 refs, _ = self._refs(items)
                 return self._render(trace, request, prompt, frames=frames, seed=seed, refs=refs, stem="continue")[0]
-            return self._many(request, one)
-        # Fallback (A19.2): FL2VA from the last frame; drop that duplicated first frame.
-        last_png = media.frame_at(src, 0, str(Path(self.ctx.out_dir) / f"last_{uuid.uuid4().hex[:6]}.png"), last=True)
+            return self._many(request, one, subtype="continuation")
+        # Fallback (A19.2): FL2VA from the last frame (or the pinned still); drop that duplicated first frame.
+        last_png = pinned or media.frame_at(src, 0, str(Path(self.ctx.out_dir) / f"last_{uuid.uuid4().hex[:6]}.png"),
+                                            last=True)
         img = self._image(last_png)
 
         def one_fb(seed: int) -> str:
             raw = self._render(trace, request, request.prompt or "", frames=frames, seed=seed, first=img,
                                stem="continue_raw")[0]
             return media.trim(raw, 1 / FPS, None, self._out("continue"))
-        return self._many(request, one_fb)
+        return self._many(request, one_fb, subtype="continuation")
 
     def _edit(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
         src = self.asset_path(request.source_asset_id)
@@ -344,6 +370,8 @@ class H3Worker:
 
     def _restore(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
         src = self.asset_path(request.source_asset_id)
+        if request.options.get("stage2"):
+            return self._stage2(request, src)
         current = src
         mult = request.options.get("rife_multiplier")
         if mult:
@@ -361,4 +389,21 @@ class H3Worker:
             self.metrics["upscale"] = {"factor": factor, "tool": "ffmpeg_lanczos"}
         if current == src:
             raise RoutingError("source_asset_required", "Restore needs an upscale factor or a RIFE multiplier.")
-        return [RenderedFile(path=current, role="output")]
+        return [RenderedFile(path=current, role="output", subtype="upscaled")]
+
+    def _stage2(self, request: ShotRequest, src: str) -> list[RenderedFile]:
+        """Stage-2 on the promoted take: labeled spatial fallback (PREVIEW-05) plus first/last stills (PREVIEW-06)."""
+        if not self.s.H3_LATENT_UPSCALER_AVAILABLE and not request.options.get("spatial_fallback"):
+            raise RoutingError("capability_unavailable",
+                               "The H3 3D latent upscaler is not available; choose the spatial fallback.")
+        w, h = (int(v) for v in str(request.options.get("stage2_size") or self.s.H3_STAGE2_SIZE).split("x"))
+        self._progress(30, f"Stage 2 spatial fallback to {w}x{h}")
+        out = media.scale_to(src, w, h, self._out("stage2"))
+        self.metrics["stage2"] = {"route": "spatial_fallback", "tool": "ffmpeg_lanczos", "size": f"{w}x{h}",
+                                  "latent_upscaler": False}
+        work = Path(self.ctx.out_dir)
+        first = media.frame_at(out, 0, str(work / f"first_{uuid.uuid4().hex[:6]}.png"))
+        last = media.frame_at(out, 0, str(work / f"last_{uuid.uuid4().hex[:6]}.png"), last=True)
+        return [RenderedFile(path=out, role="output", subtype="upscaled"),
+                RenderedFile(path=first, kind="image", role="still", subtype="first_frame"),
+                RenderedFile(path=last, kind="image", role="still", subtype="last_frame")]
