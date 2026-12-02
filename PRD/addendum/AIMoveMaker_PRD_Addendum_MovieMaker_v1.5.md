@@ -7,7 +7,7 @@ Movie Maker Layers: H3-Only Amendment
 | Version | 1.5. Amends Addendum v1.4, which amends PRD v1.0 |
 | Status | Specification for the v1.5 build. Phase 0 complete; Phase 1 in progress |
 | Date | December 2, 2026 |
-| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. |
+| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. Section B12 (added December 2, 2026): the owner's rule for paid cloud connections and what the first live Vast.ai runs showed. |
 | Classification | Independent Project. Confidential |
 | Intended Reader | AI Build Agent + Engineering Team |
 | Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md` |
@@ -201,6 +201,16 @@ B11-06. Look (owner judges quality): edges come out crisp and surfaces smooth, w
 
 B11-07. Installer: `scripts/install.sh` creates `.venvs/upscale` and clones LightX2V at the pinned commit into `.vendor/LightX2V` (`--skip-upscaler` leaves both out). INSTALL-01 engine venvs are now `h3`, `audio`, `import`, `upscale`.
 
+B11-08. Through the app's own job path (`gpu_h3` task body, real model, December 2, 2026, one 124-frame 1024x576 H3 shot with audio; wall time includes every model load; single runs):
+
+| Request | Passes | Output | Wall time | Card peak |
+|---|---|---|---|---|
+| Stage-2 | 1 | 1600x900, H.264, audio kept | 64 s | 18.3 GB |
+| Spatial upscale to 2160 | 2 | 3840x2160, H.264, audio kept | 141 s | 26.9 GB |
+| Spatial upscale to 4320 | 3, the third in 9 tiles | 7680x4320, HEVC, audio kept | 906 s (about 15 min) | 27.0 GB |
+
+The card peak is the whole card as `nvidia-smi` reports it, including about 1.1 GB used by the desktop. The 8K figure is with the tiles blended, resized, and encoded once; an earlier run that encoded the stitched frame a second time took 950 s. A full-resolution crop where four tiles meet showed no seam.
+
 Acceptance criteria:
 
 - GIVEN a rendered 1024x576 shot and RelayVSR installed WHEN an Engineer requests a spatial upscale to 2160 THEN the plan is two passes with one tile each AND the output is 3840x2160 AND `route_trace.metrics.upscale.tool` is `relayvsr_x2`.
@@ -208,6 +218,45 @@ Acceptance criteria:
 - GIVEN a 640x360 shot WHEN the target is 4320 THEN the API returns HTTP 422 `profile_limit_violation` AND no job is queued.
 - GIVEN RelayVSR is not installed WHEN an Engineer requests Stage-2 without the lanczos acknowledgement THEN the API returns HTTP 409 `missing_model_piece` naming the upscaler.
 - GIVEN any spatial upscale request with `model_id='lanczos'` WHEN the job runs THEN `route_trace.metrics.upscale.tool` is `ffmpeg_lanczos` AND `fallback_reason` says lanczos was requested.
+
+# Section B12: Paid Cloud Connections (Vast.ai)
+
+Added December 2, 2026. It amends the v1 Vast.ai burst (v1 Sections 6.4 and 9.5) with an owner rule and with what the first live runs showed.
+
+B12-01. Owner rule (December 2, 2026): "remember to destroy any VM environments or it will charge me storage fees", "The user needs to know when connected to paid online services (vast. Ai is the only one for now) and the system needs to know how to terminate a paid connection so the usage minutes do not charge anymore." Every paid connection MUST be visible in the app while it exists, MUST be terminable from the app, and MUST NOT outlive the job that opened it.
+
+B12-02. How Vast.ai bills (docs.vast.ai, read December 2, 2026): GPU time per second while the instance is running; storage per second for as long as the instance exists in any state, including stopped; bandwidth per byte in both directions; from prepaid credit. Only destroying an instance ends its charges, so the app never stops an instance: it destroys it. The rate an instance bills is the offer's hourly rate plus storage for the rented disk (seen live: an offer listed at $0.621 per hour billed $0.724 per hour with a 120 GB disk), so offers and estimates MUST show the rate with disk.
+
+B12-03. Lifecycle. Every instance the app creates carries the label `aimm-<job id prefix>`. The job destroys its instance when it ends, however it ends, and then lists the account to confirm the instance is gone (`destroyed: true` in the job's route trace only when that check passes). Cancelling a cloud job destroys its instance. At startup the app destroys any instance with its label that no queued or running job owns. Each job has a spend cap (`VASTAI_MAX_USD_PER_JOB`, default 10): every remote step is cut off when the cap would be reached, and the instance is destroyed.
+
+B12-04. Visibility and control. `GET /integrations/paid-connections` lists every instance on the account with its rate, minutes, and estimated cost so far. The app shell shows a banner on every screen while one exists ("Paid service connected: Vast.ai"), with a Terminate now button per instance (`POST /integrations/vastai/instances/{id}/terminate`, Admin or the job's owner). `POST /integrations/vastai/reap` (Admin) destroys instances no job owns.
+
+B12-05. What travels for an H3 shot. The instance fetches the VAEs, tokenizer, and configs from Hugging Face with an allow-list of the top-level Diffusers pieces (35 files, about 11 GB; the repository is about 500 GB and also holds `FL2VA/` and `Ref2VA/` folders that MUST NOT be fetched). The app uploads only the route's NVFP4 generator checkpoint and the NVFP4 text encoder (about 40 GB). The bf16 transformer and text-encoder weights never travel.
+
+B12-06. Hosts. Offers are limited to the measured GPU (RTX 5090), verified hosts, reliability of at least 0.98, enough disk, and a download speed of at least 500 Mbps. A running instance may take minutes to open SSH: the app waits up to `VASTAI_SSH_WAIT_S` (default 300 s), tries the direct address and then Vast's proxy, and repairs the owner and mode of root's SSH key file from the instance's start script. A host that never opens SSH fails the job with `vastai_instance_failed` and a message to pick another offer; the app does not move to a different offer by itself, because the user approved one offer and one estimate.
+
+B12-07. Live attempts on December 2, 2026 (owner-approved test: one verified US or Canada RTX 5090 at up to $0.70 per hour with disk, spend cap $10). Each attempt ended with the instance destroyed and the account listing none.
+
+| Attempt | What happened | Cost | Change that followed |
+|---|---|---|---|
+| 1 | The host never finished pulling the image in 15 minutes | $0.00 | Start window raised to 40 minutes (GPU time is not billed while loading) |
+| 2 | `pip` refused to install into the image's system Python (PEP 668) | $0.01 | The install is allowed explicitly on the disposable instance |
+| 3 | The download on the instance ignored its excludes and fetched the bf16 weights | $0.20 | One flag per pattern |
+| 4 | SSH refused 40 seconds after the instance reported running | $0.01 | SSH readiness wait |
+| 5 | The host could not resolve DNS, so its own SSH setup never finished | $0.06 | Proxy fallback, minimum download speed for offers |
+| 6 | SSH refused the key: bad owner or mode on root's key file | $0.07 | Per-instance key attach made a fallback (it was not the cause) |
+| 7 | Same refusal; ended from the app with Terminate now | about $0.04 | The start script repairs the key file |
+| 8 | SSH accepted at once; the download then fetched the `FL2VA/` folder | $0.08 | Allow-list, checked against the repository's full file list and with a CLI dry run |
+
+A completed render on a rented instance is recorded here when one finishes.
+
+Acceptance criteria:
+
+- GIVEN a cloud job that fails at any step WHEN it ends THEN its instance is destroyed AND the account lists no instance with the job's label.
+- GIVEN an instance exists on the account WHEN any user opens the app THEN the banner names the service, the instance, its hourly rate with disk, its minutes, and the estimated cost so far.
+- GIVEN the banner WHEN an Admin or the job's owner presses Terminate now and confirms THEN the instance is destroyed AND the job is cancelled with `vastai_terminated`.
+- GIVEN the spend cap is reached WHEN the next remote step would start THEN the job fails with `vastai_budget_exceeded` AND the instance is destroyed.
+- GIVEN the MiniMax-H3 repository WHEN the instance's download patterns are applied to its full file list THEN no file under `FL2VA/` or `Ref2VA/` and no bf16 weight is selected.
 
 ---
 

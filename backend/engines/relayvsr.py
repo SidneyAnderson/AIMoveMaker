@@ -160,6 +160,9 @@ def upscale(src: str, out: str, *, target_h: int | None = None, factor: float | 
     work.mkdir(parents=True, exist_ok=True)
     t0, current, runs = time.time(), src, 0
     total = sum(ps.tiles for ps in p.passes)
+    hevc = p.final[0] > 4096   # H.264 levels stop below 8K
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    finished = False
     for i, ps in enumerate(p.passes, start=1):
         nxt = str(work / f"pass{i}.mp4")
         if ps.tiles == 1:
@@ -178,19 +181,28 @@ def upscale(src: str, out: str, *, target_h: int | None = None, factor: float | 
                 tout = str(work / f"p{i}_out_{t.row}_{t.col}.mp4")
                 run_pass(tin, tout, work, runner)
                 outs.append(tout)
-            stitch(tiles, outs, 2, ps.out, nxt, probe.fps or 24, audio_from=None, crf=12)
+            if i == len(p.passes):
+                # Last pass: blend, resize to the exact target, add the source audio and encode once. A separate
+                # final encode of an 8K stitch costs minutes and a second generation of compression.
+                if progress:
+                    progress(90, "blend tiles and final encode")
+                stitch(tiles, outs, 2, ps.out, out, probe.fps or 24, audio_from=src, final_size=p.final, crf=16,
+                       codec="libx265" if hevc else "libx264")
+                finished = True
+            else:
+                stitch(tiles, outs, 2, ps.out, nxt, probe.fps or 24, audio_from=None, crf=12)
         current = nxt
-    if progress:
-        progress(90, "final encode")
-    codec = ["-c:v", "libx264", "-crf", "16"] if p.final[0] <= 4096 else [
-        "-c:v", "libx265", "-crf", "16", "-tag:v", "hvc1", "-x265-params", "log-level=error"]
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", current, "-i", src, "-map", "0:v", "-map", "1:a?",
-                           "-vf", f"scale={p.final[0]}:{p.final[1]}:flags=lanczos,setsar=1", *codec, "-preset", "fast",
-                           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest", out],
-                          capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RoutingError("upscaler_failed", f"The final encode failed: {(proc.stderr or '').strip()[-300:]}")
+    if not finished:
+        if progress:
+            progress(90, "final encode")
+        codec = ["-c:v", "libx265", "-crf", "16", "-tag:v", "hvc1", "-x265-params", "log-level=error"] if hevc else [
+            "-c:v", "libx264", "-crf", "16"]
+        proc = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", current, "-i", src, "-map", "0:v", "-map", "1:a?",
+                               "-vf", f"scale={p.final[0]}:{p.final[1]}:flags=lanczos,setsar=1", *codec,
+                               "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                               "-shortest", out], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RoutingError("upscaler_failed", f"The final encode failed: {(proc.stderr or '').strip()[-300:]}")
     for f in work.glob("*"):
         try:
             f.unlink()
@@ -201,7 +213,7 @@ def upscale(src: str, out: str, *, target_h: int | None = None, factor: float | 
     except OSError:
         pass
     return {"tool": "relayvsr_x2", **p.as_dict(), "model_runs": runs, "seconds": round(time.time() - t0, 1),
-            "codec": "h264" if p.final[0] <= 4096 else "hevc"}
+            "codec": "hevc" if hevc else "h264"}
 
 
 def _run_in_lightx2v(args: list[str], env: dict):
