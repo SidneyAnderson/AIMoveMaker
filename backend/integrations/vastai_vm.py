@@ -119,6 +119,20 @@ class VastClient:
     def show_instance(self, instance_id: str) -> dict:
         return self._call("GET", f"/instances/{instance_id}/").get("instances") or {}
 
+    def register_account_key(self, public_key: str) -> bool:
+        """Add the public key to the account if it is not there yet (Vast's docs: keys must be registered before an
+        instance is created). Returns True when it was added now. Listing is best effort: its shape is undocumented
+        on the pages read, so a failed or unreadable list falls through to the add call."""
+        body = public_key.split()[1] if len(public_key.split()) > 1 else public_key
+        try:
+            listed = self._call("GET", "/ssh/")
+            if body in json.dumps(listed):
+                return False
+        except VastError:
+            pass
+        self._call("POST", "/ssh/", json={"ssh_key": public_key})
+        return True
+
     def attach_ssh_key(self, instance_id: str, public_key: str) -> None:
         self._call("POST", f"/instances/{instance_id}/ssh", json={"ssh_key": public_key})
 

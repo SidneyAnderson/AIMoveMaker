@@ -92,7 +92,7 @@ class FakeInstance:
         self.commands.append(command)
         if "pip install" in command:
             return subprocess.CompletedProcess(args, 0, "", "")
-        if command.startswith("hf download"):
+        if "hf download" in command:
             Path(command.split("--local-dir ")[1].split(" ")[0]).mkdir(parents=True, exist_ok=True)
             return subprocess.CompletedProcess(args, 0, "", "")
         if command.startswith("mkdir -p"):
@@ -119,6 +119,8 @@ def _mock_vast(mock, dph=0.62):
         "actual_status": "running", "ssh_host": "ssh9.vast.ai", "ssh_port": 4022, "dph_total": dph,
         "gpu_name": "RTX 5090", "num_gpus": 1}}))
     mock.post(f"{API}/instances/901/ssh").mock(return_value=httpx.Response(200, json={"success": True}))
+    mock.get(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"ssh_keys": []}))
+    mock.post(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"success": True}))
     return mock.delete(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"success": True}))
 
 
@@ -165,7 +167,8 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     ckpts = [p for p in pushed if p.endswith("modelopt_nvfp4.pth")]
     assert len(ckpts) == 2 and any("transformer-modelopt-nvfp4-turbo4" in p for p in ckpts)
     assert not any("MiniMax-H3" in p and not p.endswith(".pth") for p in pushed)
-    hf = next(c for c in inst.commands if c.startswith("hf download"))
+    hf = next(c for c in inst.commands if "hf download" in c)
+    assert hf.startswith("export PATH=/opt/conda/bin:$PATH && ")  # non-interactive SSH needs the conda PATH
     assert "MiniMaxAI/MiniMax-H3" in hf and "'transformer/*.safetensors'" in hf and "'text_encoder/*.safetensors'" in hf
     assert any("pip install" in c and "requirements/h3.txt" in c for c in inst.commands)
     assert log and log[-1]["partition"] == "fl2va" and log[-1]["prompt"] == "a lighthouse"
@@ -176,6 +179,7 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     assert (row.status, row.vastai_instance_id) == ("done", "901") and row.cost_actual_usd is not None
     trace = row.route_trace
     assert trace["tool_id"] == "h3.fl2va.t2va" and trace["vastai"]["destroyed"] is True
+    assert trace["vastai"]["account_key_added"] is True  # the key is registered before the instance is created
     assert trace["vastai"]["transfer_up_mb"] >= 0 and "transfer_down_s" in trace["vastai"]
     c = await db_session.get(VideoClip, clip["id"])
     await db_session.refresh(c)

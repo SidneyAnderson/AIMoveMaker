@@ -154,6 +154,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
     try:
         if not key_path or not Path(key_path).exists() or not Path(key_path + ".pub").exists():
             raise vm.VastError("vastai_not_configured", "The Vast.ai SSH key (VASTAI_SSH_KEY_PATH) is not set up.")
+        public_key = Path(key_path + ".pub").read_text().strip()
+        try:
+            log["account_key_added"] = client.register_account_key(public_key)
+        except vm.VastError as exc:   # the per-instance attach below may still be enough
+            log["account_key_added"] = f"failed: {exc.error_code}"
         instance_id = client.create_instance(offer_id, s.VASTAI_IMAGE, s.VASTAI_DISK_GB, s.VASTAI_ONSTART,
                                              label=f"aimm-{job_id[:8]}")
         started = time.time()  # billing starts when the instance is created, not when it is ready
@@ -164,10 +169,17 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         log.update(instance_id=instance_id, gpu_name=inst.get("gpu_name"), num_gpus=inst.get("num_gpus"),
                    dph_total=dph, budget_usd=budget)
         run = vm.budget_runner(run, started, dph, budget)  # every remote step stops at the spend cap
-        client.attach_ssh_key(instance_id, Path(key_path + ".pub").read_text().strip())
+        try:
+            client.attach_ssh_key(instance_id, public_key)
+        except vm.VastError as exc:
+            if log.get("account_key_added") is not False and log.get("account_key_added") is not True:
+                raise
+            log["instance_key_attach"] = f"failed: {exc.error_code}"   # the account key already covers it
         target = vm.ssh_target(inst, key_path)
         log["ssh"] = "direct" if target.host != inst.get("ssh_host") else "proxy"
         root = s.VASTAI_REMOTE_ROOT
+        # Non-interactive SSH does not load the image's conda PATH, so every command sets it.
+        path = f"export PATH={s.VASTAI_REMOTE_PATH}:$PATH && " if s.VASTAI_REMOTE_PATH else ""
         # Wait for the onstart script (ffmpeg, rsync) to finish.
         vm.remote_command(target, "for i in $(seq 1 180); do test -f /root/.aimm_ready && exit 0; sleep 5; done; "
                                   "exit 1", run)
@@ -178,14 +190,14 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             code = vm.push(target, [str(REPO_ROOT / "backend"), str(REPO_ROOT / "requirements")], root, run,
                            excludes=("__pycache__", "tests", "*.pyc"))
             t_env = time.time()
-            vm.remote_command(target, f"cd {root} && {s.VASTAI_REMOTE_PYTHON} -m pip install -q "
+            vm.remote_command(target, f"{path}cd {root} && {s.VASTAI_REMOTE_PYTHON} -m pip install -q "
                                       f"--extra-index-url https://download.pytorch.org/whl/cu128 "
                                       f"-r requirements/h3.txt", run)
             log["env_setup_s"] = round(time.time() - t_env, 1)
             if s.VASTAI_H3_MODEL_SOURCE == "hf":
                 t_hf = time.time()
                 excl = " ".join(f"'{e}'" for e in H3_MODEL_EXCLUDES)
-                vm.remote_command(target, f"hf download {s.VASTAI_H3_HF_REPO} --local-dir {root}/h3_model "
+                vm.remote_command(target, f"{path}hf download {s.VASTAI_H3_HF_REPO} --local-dir {root}/h3_model "
                                           f"--exclude {excl} --quiet", run)
                 model = vm.Transfer(paths=[], seconds=round(time.time() - t_hf, 1))
                 log["h3_model_from_hf_s"] = model.seconds
@@ -201,7 +213,8 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             log["transfer_up_mb"] = round((code.bytes + model.bytes + data.bytes) / 1e6, 1)
             log["transfer_up_s"] = round(code.seconds + model.seconds + data.seconds, 1)
             logger.info("Vast.ai upload done", extra=log)
-            events = vm.remote_command(target, f"cd {root} && {s.VASTAI_REMOTE_PYTHON} -m backend.remote_run "
+            events = vm.remote_command(target, f"{path}cd {root} && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "
+                                               f"{s.VASTAI_REMOTE_PYTHON} -m backend.remote_run "
                                                f"{root}/payload.json", run)
             for e in events:
                 if e.get("event") == "progress" and publish:

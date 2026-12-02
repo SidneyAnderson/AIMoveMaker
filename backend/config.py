@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     VASTAI_START_TIMEOUT_S: float = 900.0
     VASTAI_REMOTE_ROOT: str = "/workspace/aimm"
     VASTAI_REMOTE_PYTHON: str = "python"
+    VASTAI_REMOTE_PATH: str = "/opt/conda/bin"   # where the pytorch image keeps python, pip and hf
     # Offer search (Phase 5 live prep): H3 with NVFP4 weights is measured only on the RTX 5090, so offers default to
     # that GPU on verified, reliable hosts. Empty VASTAI_GPU_NAMES searches every GPU with enough VRAM (v1 9.5).
     VASTAI_GPU_NAMES: str = "RTX 5090"
