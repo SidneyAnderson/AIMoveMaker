@@ -1,10 +1,23 @@
-"""Project service — CRUD, members, handoffs, state machine."""
+"""Project service — CRUD, members, handoffs, state machine, core video model lock (v1.4 A5, v1.5 B2)."""
+import os
+import shutil
+import uuid
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
+from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api_errors import raise_api_error
+from backend.core_video import CORE_VIDEO_MODELS, H3_BASE_VARIANTS, H3_DEFAULT_BASE_VARIANT
+from backend.models.asset import Asset
+from backend.models.audio_clip import AudioClip
+from backend.models.keyframe import Keyframe
+from backend.models.track import Track
+from backend.models.video_clip import VideoClip
+from backend.models.workflow_profile import WorkflowProfile
+from backend.services.profile_service import enforce_profile
 from backend.models.handoff_record import HandoffRecord
 from backend.models.notification import Notification
 from backend.models.project import Project
@@ -66,8 +79,66 @@ async def list_projects(
     return list(result.scalars().all()), total
 
 
+# ---------------------------------------------------------------------------
+# Core video model lock (PROFILE-01 to PROFILE-05; v1.5 B2)
+# ---------------------------------------------------------------------------
+
+async def resolve_core_lock(
+    db: AsyncSession, core_video_model: str | None, workflow_profile_id: str | None, h3_base_variant: str | None
+) -> tuple[WorkflowProfile, str | None]:
+    """Validate a (family, profile, base variant) choice. Returns the profile and the variant to store."""
+    if not core_video_model or not workflow_profile_id:
+        raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "core_model_required",
+                        "A core video model and a workflow profile are required.")
+    if core_video_model not in CORE_VIDEO_MODELS:
+        raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "core_model_required",
+                        f"Unsupported core video model '{core_video_model}'. Allowed: {list(CORE_VIDEO_MODELS)}.",
+                        {"allowed": list(CORE_VIDEO_MODELS)})
+    profile = await db.get(WorkflowProfile, workflow_profile_id)
+    if profile is None or profile.core_video_model != core_video_model:
+        raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "profile_model_mismatch",
+                        "The workflow profile does not belong to the selected core video model.")
+    variant = None
+    if core_video_model == "minimax_h3":
+        variant = h3_base_variant or H3_DEFAULT_BASE_VARIANT
+        if variant not in H3_BASE_VARIANTS:
+            raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "profile_limit_violation",
+                            f"Unknown H3 base variant '{variant}'. Allowed: {list(H3_BASE_VARIANTS)}.",
+                            {"limit": "h3_base_variant", "allowed": list(H3_BASE_VARIANTS)})
+    elif h3_base_variant:
+        raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "profile_limit_violation",
+                        "h3_base_variant applies only to minimax_h3 projects.")
+    return profile, variant
+
+
+def _profile_defaults(profile: WorkflowProfile) -> tuple[int, int, int]:
+    """fps, width, height defaults: first legal fps, first verified resolution, else the v1 1280x720."""
+    fps = (profile.legal_fps or [24])[0]
+    verified = [r for r in (profile.legal_resolutions or []) if r.get("is_verified")]
+    first = verified[0] if verified else None
+    return fps, (first or {}).get("width", 1280), (first or {}).get("height", 720)
+
+
+def require_core_model_assigned(project: Project) -> None:
+    """Video generation on an unassigned (pre-Phase 1) project is refused (v1.5 B2-04)."""
+    if not project.core_video_model or not project.workflow_profile_id:
+        raise_api_error(status.HTTP_409_CONFLICT, "core_model_required",
+                        "This project has no core video model yet. An Admin must assign one before video generation.")
+
+
 async def create_project(db: AsyncSession, admin_id: str, data: dict) -> Project:
-    project = Project(created_by=admin_id, **data)
+    data = dict(data)
+    profile, variant = await resolve_core_lock(
+        db, data.pop("core_video_model", None), data.pop("workflow_profile_id", None),
+        data.pop("h3_base_variant", None))
+    d_fps, d_w, d_h = _profile_defaults(profile)
+    data["fps"] = data.get("fps") or d_fps
+    data["resolution_w"] = data.get("resolution_w") or d_w
+    data["resolution_h"] = data.get("resolution_h") or d_h
+    enforce_profile(profile, width=data["resolution_w"], height=data["resolution_h"], fps=data["fps"])
+
+    project = Project(created_by=admin_id, core_video_model=profile.core_video_model,
+                      workflow_profile_id=profile.id, h3_base_variant=variant, **data)
     db.add(project)
     await db.flush()
 
@@ -82,6 +153,7 @@ async def create_project(db: AsyncSession, admin_id: str, data: dict) -> Project
     db.add(storyboard)
     db.add(timeline)
     await db.flush()
+    await db.refresh(project, attribute_names=["workflow_profile"])
     return project
 
 
@@ -94,13 +166,130 @@ async def get_project(db: AsyncSession, project_id: str) -> Project:
 
 
 async def update_project(db: AsyncSession, project: Project, data: dict, is_admin: bool) -> Project:
+    # v1.4 A5.4: the family and profile are immutable in place; change them by cloning.
+    if "core_video_model" in data or "workflow_profile_id" in data:
+        raise_api_error(status.HTTP_409_CONFLICT, "core_model_immutable",
+                        "The core video model and workflow profile cannot be changed. Clone the project instead.")
+    if data.get("h3_base_variant") is not None:
+        if project.core_video_model != "minimax_h3":
+            raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "profile_limit_violation",
+                            "h3_base_variant applies only to minimax_h3 projects.")
+        if data["h3_base_variant"] not in H3_BASE_VARIANTS:
+            raise_api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "profile_limit_violation",
+                            f"Unknown H3 base variant. Allowed: {list(H3_BASE_VARIANTS)}.")
+    if project.workflow_profile_id and any(data.get(k) is not None for k in ("fps", "resolution_w", "resolution_h")):
+        profile = await db.get(WorkflowProfile, project.workflow_profile_id)
+        enforce_profile(profile, fps=data.get("fps") or project.fps,
+                        width=data.get("resolution_w") or project.resolution_w,
+                        height=data.get("resolution_h") or project.resolution_h)
     if "state" in data and data["state"] is not None:
         validate_state_transition(project.state, data["state"], is_admin)
     for key, value in data.items():
         if value is not None and hasattr(project, key):
             setattr(project, key, value)
     await db.flush()
+    await db.refresh(project, attribute_names=["workflow_profile"])
     return project
+
+
+async def assign_core_model(db: AsyncSession, project: Project, data: dict) -> Project:
+    """One-time assignment of a family to a project created before Phase 1 (v1.5 B2-04)."""
+    if project.core_video_model is not None:
+        raise_api_error(status.HTTP_409_CONFLICT, "core_model_immutable",
+                        "This project already has a core video model. Clone the project to change it.")
+    profile, variant = await resolve_core_lock(
+        db, data.get("core_video_model"), data.get("workflow_profile_id"), data.get("h3_base_variant"))
+    enforce_profile(profile, fps=project.fps, width=project.resolution_w, height=project.resolution_h)
+    project.core_video_model = profile.core_video_model
+    project.workflow_profile_id = profile.id
+    project.h3_base_variant = variant
+    await db.flush()
+    await db.refresh(project, attribute_names=["workflow_profile"])
+    return project
+
+
+def _copy_columns(obj, skip: set[str]) -> dict:
+    return {c.key: getattr(obj, c.key) for c in obj.__table__.columns if c.key not in skip}
+
+
+async def _copy_asset(db: AsyncSession, asset_id: str | None, project_id: str, cache: dict) -> str | None:
+    """Copy an input asset (and its file) into the clone. Each project owns its files: deleting an asset removes
+    the file (asset_service.delete_asset), so the clone never shares a file with the source."""
+    if not asset_id:
+        return None
+    if asset_id in cache:
+        return cache[asset_id]
+    src = await db.get(Asset, asset_id)
+    if src is None or not src.storage_path or not os.path.exists(src.storage_path):
+        cache[asset_id] = None
+        return None
+    new_id = str(uuid.uuid4())
+    root, ext = os.path.splitext(src.storage_path)
+    new_path = os.path.join(os.path.dirname(src.storage_path), f"{new_id}{ext}")
+    shutil.copy2(src.storage_path, new_path)
+    db.add(Asset(id=new_id, project_id=project_id, storage_path=new_path,
+                 **_copy_columns(src, {"id", "project_id", "storage_path", "created_at", "job_id"})))
+    cache[asset_id] = new_id
+    return new_id
+
+
+async def clone_project(db: AsyncSession, admin_id: str, source: Project, data: dict) -> Project:
+    """v1.4 PROFILE-05: copy storyboard and timeline metadata into a new project with the requested lock.
+
+    Video outputs are not carried over: cloned clips are 'unrendered' with output, job and source-video references
+    cleared. Image and audio inputs (keyframe stills, reference images, first/last frames, forced audio) are copied
+    with their files. Members are not copied; the Admin assigns them on the new project.
+    """
+    new = await create_project(db, admin_id, {
+        "title": data["title"], "description": source.description,
+        "global_negative_prompt": source.global_negative_prompt,
+        "core_video_model": data.get("core_video_model"), "workflow_profile_id": data.get("workflow_profile_id"),
+        "h3_base_variant": data.get("h3_base_variant"),
+        "fps": data.get("fps") or source.fps,
+        "resolution_w": data.get("resolution_w") or source.resolution_w,
+        "resolution_h": data.get("resolution_h") or source.resolution_h,
+    })
+    assets: dict = {}
+
+    src_sb = (await db.execute(select(Storyboard).where(Storyboard.project_id == source.id))).scalar_one_or_none()
+    new_sb = (await db.execute(select(Storyboard).where(Storyboard.project_id == new.id))).scalar_one()
+    if src_sb:
+        kfs = (await db.execute(select(Keyframe).where(Keyframe.storyboard_id == src_sb.id))).scalars().all()
+        for kf in kfs:
+            row = _copy_columns(kf, {"id", "storyboard_id", "created_at", "updated_at"})
+            row["selected_asset_id"] = await _copy_asset(db, kf.selected_asset_id, new.id, assets)
+            row["cn_control_asset_id"] = await _copy_asset(db, kf.cn_control_asset_id, new.id, assets)
+            row["candidate_asset_ids"] = [a for a in [await _copy_asset(db, c, new.id, assets)
+                                                      for c in (kf.candidate_asset_ids or [])] if a]
+            db.add(Keyframe(storyboard_id=new_sb.id, **row))
+
+    src_tl = (await db.execute(select(Timeline).where(Timeline.project_id == source.id))).scalar_one_or_none()
+    new_tl = (await db.execute(select(Timeline).where(Timeline.project_id == new.id))).scalar_one()
+    if src_tl:
+        new_tl.duration_ms = src_tl.duration_ms
+        tracks = (await db.execute(select(Track).where(Track.timeline_id == src_tl.id))).scalars().all()
+        for tr in tracks:
+            new_track = Track(timeline_id=new_tl.id, **_copy_columns(tr, {"id", "timeline_id"}))
+            db.add(new_track)
+            await db.flush()
+            for vc in (await db.execute(select(VideoClip).where(VideoClip.track_id == tr.id))).scalars().all():
+                row = _copy_columns(vc, {"id", "track_id", "created_at", "updated_at"})
+                row.update(render_state="unrendered", output_asset_id=None, output_audio_asset_id=None,
+                           job_id=None, source_asset_id=None, model_id=None)
+                for col in ("first_frame_asset_id", "last_frame_asset_id", "force_audio_asset_id",
+                            "cn_control_asset_id"):
+                    row[col] = await _copy_asset(db, getattr(vc, col), new.id, assets)
+                row["reference_asset_ids"] = [a for a in [await _copy_asset(db, r, new.id, assets)
+                                                          for r in (vc.reference_asset_ids or [])] if a]
+                db.add(VideoClip(track_id=new_track.id, **row))
+            for ac in (await db.execute(select(AudioClip).where(AudioClip.track_id == tr.id))).scalars().all():
+                row = _copy_columns(ac, {"id", "track_id", "created_at", "updated_at"})
+                row.update(render_state="unrendered", output_asset_id=None, job_id=None, sync_to_asset_id=None)
+                db.add(AudioClip(track_id=new_track.id, **row))
+    await db.flush()
+    logger.info("Project cloned", extra={"source_project": source.id, "new_project": new.id,
+                                         "copied_assets": sum(1 for v in assets.values() if v)})
+    return new
 
 
 async def delete_project(db: AsyncSession, project_id: str) -> None:

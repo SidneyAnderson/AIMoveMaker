@@ -63,6 +63,50 @@ async def db_session(test_engine):
 
 
 @pytest.fixture
+async def h3_profile(db_session):
+    """The shipped h3_default workflow profile (seeded by migration c4e1a9b2d7f3)."""
+    from sqlalchemy import select
+
+    from backend.models.workflow_profile import WorkflowProfile
+
+    result = await db_session.execute(select(WorkflowProfile).where(WorkflowProfile.profile_key == "h3_default"))
+    return result.scalar_one()
+
+
+def h3_lock(profile) -> dict:
+    """create_project kwargs for an H3 project (v1.5)."""
+    return {"core_video_model": "minimax_h3", "workflow_profile_id": profile.id}
+
+
+async def make_user(db_session, role: str = "admin", email: str | None = None):
+    from backend.models.user import User
+
+    user = User(
+        id=str(uuid.uuid4()),
+        email=email or f"{uuid.uuid4().hex[:8]}@example.test",
+        full_name=role.title(),
+        password_hash=None,
+        global_role="admin" if role == "admin" else "user",
+        is_active=True,
+        approval_state="approved",
+        force_password_change=False,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    return user
+
+
+def act_as(user) -> None:
+    """Make the API treat requests as coming from `user` (cleared by the client fixture)."""
+    from backend.dependencies import get_current_active_user
+
+    async def _override():
+        return user
+
+    app.dependency_overrides[get_current_active_user] = _override
+
+
+@pytest.fixture
 async def client(test_engine):
     session_factory = async_sessionmaker(
         test_engine, class_=AsyncSession, expire_on_commit=False

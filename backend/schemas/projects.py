@@ -7,9 +7,14 @@ from pydantic import BaseModel
 class ProjectCreate(BaseModel):
     title: str
     description: str | None = None
-    fps: int = 24
-    resolution_w: int = 1280
-    resolution_h: int = 720
+    # v1.4 A12.2: required. Optional here so the service can answer with error_code core_model_required.
+    core_video_model: str | None = None
+    workflow_profile_id: str | None = None
+    h3_base_variant: str | None = None  # v1.5 B2-02, default turbo4
+    # Default to the profile's first verified resolution and fps when omitted.
+    fps: int | None = None
+    resolution_w: int | None = None
+    resolution_h: int | None = None
     global_negative_prompt: str | None = None
 
 
@@ -22,6 +27,28 @@ class ProjectUpdate(BaseModel):
     resolution_h: int | None = None
     global_negative_prompt: str | None = None
     auto_save_interval_s: int | None = None
+    # Accepted only so the API can reject them with core_model_immutable (v1.4 A5.4).
+    core_video_model: str | None = None
+    workflow_profile_id: str | None = None
+    h3_base_variant: str | None = None  # Admin MAY change (v1.5 B2-03)
+
+
+class ProjectAssignCoreModel(BaseModel):
+    """One-time assignment for a project created before Phase 1 (v1.5 B2-04)."""
+    core_video_model: str
+    workflow_profile_id: str
+    h3_base_variant: str | None = None
+
+
+class ProjectClone(BaseModel):
+    """v1.4 A5.4 POST /projects/{id}/clone."""
+    title: str
+    core_video_model: str
+    workflow_profile_id: str
+    h3_base_variant: str | None = None
+    fps: int | None = None
+    resolution_w: int | None = None
+    resolution_h: int | None = None
 
 
 class ProjectResponse(BaseModel):
@@ -35,6 +62,11 @@ class ProjectResponse(BaseModel):
     fps: int
     resolution_w: int
     resolution_h: int
+    core_video_model: str | None = None
+    workflow_profile_id: str | None = None
+    workflow_profile_key: str | None = None
+    workflow_profile_display_name: str | None = None
+    h3_base_variant: str | None = None
     created_at: datetime
     updated_at: datetime
 

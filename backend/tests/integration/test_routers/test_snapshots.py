@@ -9,7 +9,7 @@ from backend.services.project_service import create_project
 
 @pytest.mark.asyncio
 async def test_snapshot_api_supports_tiers_without_exposing_storage_path(
-    client, db_session, tmp_path, monkeypatch
+    client, db_session, tmp_path, monkeypatch, h3_profile
 ):
     user = User(
         id="11111111-1111-4111-8111-111111111111",
@@ -33,6 +33,8 @@ async def test_snapshot_api_supports_tiers_without_exposing_storage_path(
             "fps": 24,
             "resolution_w": 1280,
             "resolution_h": 720,
+            "core_video_model": "minimax_h3",
+            "workflow_profile_id": h3_profile.id,
         },
     )
     await db_session.commit()

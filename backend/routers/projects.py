@@ -12,6 +12,8 @@ from backend.schemas.projects import (
     HandoffCreate,
     HandoffListResponse,
     HandoffResponse,
+    ProjectAssignCoreModel,
+    ProjectClone,
     ProjectCreate,
     ProjectListResponse,
     ProjectMemberCreate,
@@ -23,6 +25,8 @@ from backend.schemas.projects import (
 from backend.services.project_service import (
     accept_handoff,
     add_member,
+    assign_core_model,
+    clone_project,
     create_handoff,
     create_project,
     decline_handoff,
@@ -77,6 +81,30 @@ async def update_project_endpoint(
 ):
     project = await get_project(db, project_id)
     return await update_project(db, project, body.model_dump(exclude_unset=True), is_admin=True)
+
+
+@router.post("/{project_id}/assign-core-model", response_model=ProjectResponse)
+async def assign_core_model_endpoint(
+    project_id: str,
+    body: ProjectAssignCoreModel,
+    admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """One-time family assignment for a project created before Phase 1 (v1.5 B2-04)."""
+    project = await get_project(db, project_id)
+    return await assign_core_model(db, project, body.model_dump())
+
+
+@router.post("/{project_id}/clone", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+async def clone_project_endpoint(
+    project_id: str,
+    body: ProjectClone,
+    admin: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """v1.4 PROFILE-05: changing family or profile means cloning into a new project."""
+    source = await get_project(db, project_id)
+    return await clone_project(db, admin.id, source, body.model_dump())
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

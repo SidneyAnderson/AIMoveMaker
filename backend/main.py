@@ -81,6 +81,7 @@ def create_app() -> FastAPI:
         users,
         video_clips,
         websockets,
+        workflow_profiles,
     )
 
     api.include_router(auth.router)
@@ -107,6 +108,7 @@ def create_app() -> FastAPI:
     api.include_router(prompt_templates.router)
     api.include_router(prompt_history.router)
     api.include_router(hardware.router)
+    api.include_router(workflow_profiles.router)
 
     app.include_router(api)
 
