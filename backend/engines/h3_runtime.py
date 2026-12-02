@@ -250,9 +250,28 @@ class H3Runtime:
                      audio_sample_rate=out.sample_rate if out.audio is not None else None)
         return str(path)
 
-    def unload(self) -> None:
+    def unload(self) -> float:
+        """Free the card before another partition loads in the same process (B4-02). Dropping the pipeline is not
+        enough: sub-pipelines, offload hooks and quantizer state can keep tensors alive, which made the Ref2VA load
+        after an FL2VA render run out of memory (Phase 3 GPU QA, 2026-12-02). Every component's weights are
+        released explicitly. Returns the GB still allocated by torch afterwards."""
         import torch
 
-        self.pipe = None
+        pipe, self.pipe = self.pipe, None
+        if pipe is not None:
+            if self.lora_names:
+                try:
+                    pipe.delete_adapters(self.lora_names)
+                except Exception:  # noqa: BLE001
+                    pass
+            for name in list(getattr(pipe, "component_names", [])):
+                module = getattr(pipe, name, None)
+                if isinstance(module, torch.nn.Module):
+                    _release_module(module)
+        self.lora_names = []
+        self.loaded_text_encoder = False
+        del pipe
         gc.collect()
+        torch.cuda.synchronize()
         torch.cuda.empty_cache()
+        return round(torch.cuda.memory_allocated() / 1e9, 2)

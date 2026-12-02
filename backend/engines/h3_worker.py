@@ -83,11 +83,11 @@ def check_reference_counts(kinds: list[str]) -> None:
 _WARM: dict[str, Any] = {"key": None, "rt": None}
 
 
-def unload_warm() -> None:
+def unload_warm() -> float | None:
+    """Release the warm runtime. Returns the GB torch still holds afterwards (None when nothing was loaded)."""
     rt = _WARM.get("rt")
     _WARM.update(key=None, rt=None)
-    if rt is not None:
-        rt.unload()
+    return rt.unload() if rt is not None else None
 
 
 @dataclass
@@ -164,13 +164,19 @@ class H3Worker:
         if self.s.H3_WARM_WORKER and _WARM["key"] == key and self.ctx.runtime_factory is None:
             self.metrics["warm"] = True
             return _WARM["rt"]
-        unload_warm()  # B4-02: one partition on the card at a time
+        left = unload_warm()  # B4-02: one partition on the card at a time
+        if left is not None:
+            self.metrics["swap_left_gb"] = left
         factory = self.ctx.runtime_factory
         if factory is None:
             from backend.engines.h3_runtime import H3Runtime as factory  # noqa: N813
         rt = factory(ckpts)
         self._progress(5, f"loading H3 {ckpts.partition}")
-        self.metrics["load_s"] = round(rt.load(), 1)
+        try:
+            self.metrics["load_s"] = round(rt.load(), 1)
+        except Exception:
+            rt.unload()  # a failed load must not leave half a model on the card
+            raise
         self.metrics["warm"] = False
         if self.s.H3_WARM_WORKER and self.ctx.runtime_factory is None:
             _WARM.update(key=key, rt=rt)
@@ -182,8 +188,15 @@ class H3Worker:
         rt.set_loras(self.loras(request))
         width, height = request.width or DEFAULT_SIZE[0], request.height or DEFAULT_SIZE[1]
         steps = request.steps or trace.steps or H3_VARIANT_DEFAULT_STEPS.get(trace.base_variant or "turbo4", 4)
-        out = rt.render(prompt, frames=frames, width=width, height=height, steps=steps, seed=seed,
-                        first_frame=first, last_frame=last, references=refs)
+        try:
+            out = rt.render(prompt, frames=frames, width=width, height=height, steps=steps, seed=seed,
+                            first_frame=first, last_frame=last, references=refs)
+        except Exception:
+            if _WARM["rt"] is rt:
+                unload_warm()  # do not keep a runtime whose render failed (it may hold stale buffers)
+            else:
+                rt.unload()
+            raise
         path = rt.save_mp4(out, self._out(stem), fps=FPS)
         self.metrics["renders"].append({"seed": seed, "frames": frames, "steps": steps, "width": width,
                                         "height": height, "peak_reserved_gb": out.peak_reserved_gb,
