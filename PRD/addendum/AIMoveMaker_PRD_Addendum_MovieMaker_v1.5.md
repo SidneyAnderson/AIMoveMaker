@@ -247,8 +247,28 @@ B12-07. Live attempts on December 2, 2026 (owner-approved test: one verified US 
 | 6 | SSH refused the key: bad owner or mode on root's key file | $0.07 | Per-instance key attach made a fallback (it was not the cause) |
 | 7 | Same refusal; ended from the app with Terminate now | about $0.04 | The start script repairs the key file |
 | 8 | SSH accepted at once; the download then fetched the `FL2VA/` folder | $0.08 | Allow-list, checked against the repository's full file list and with a CLI dry run |
+| 9 | The host spent 40 minutes pulling the image and never started | about $0.01 (storage) | Storage cost is recorded when an instance never starts |
+| 10 | Another host: 20 minutes pulling the image, never started | about $0.01 (storage) | Default image changed to Vast.ai's own base image (B12-08) |
+| 11 | Every setup step passed and the shot rendered; writing the result line failed on a Decimal value (the job's cost estimate) and the render was lost | $0.56 | Rows are plain JSON values; the result writer cannot fail on a value type; the test and the local rehearsal now use the live path's own job and serializer |
+| 12 | Completed | $0.67 | n/a |
 
-A completed render on a rented instance is recorded here when one finishes.
+Total for the twelve attempts: about $1.73 of the $10 cap.
+
+B12-08. Instance image. The default is `vastai/base-image:cuda-12.9-mini-py311-2026-11-20` (2.5 GB, Python 3.11 in `/venv/main`); Vast.ai's documentation says the layers of its base images are cached on many hosts. The `pytorch/pytorch` runtime image (about 8 GB) took more than 20 to 40 minutes to pull on three hosts, which never started. The H3 requirements install torch on the instance (about 3 to 4 minutes with the other packages).
+
+B12-09. The completed live run (attempt 12, December 2, 2026): one verified RTX 5090 in Michigan, US, $0.621 per hour listed and $0.687 per hour billed with an 80 GB disk. One 124-frame 1024x576 H3 shot with audio, turbo4 base, text prompt.
+
+| Step | Time |
+|---|---|
+| Instance created to first SSH command | about 1 min |
+| Packages and import check on the instance | 225 s |
+| VAEs, tokenizer, and configs from Hugging Face on the instance (11 GB) | 98 s |
+| Upload of the NVFP4 text encoder and generator from the owner's PC (40.6 GB) | about 2,590 s (about 43 min, about 16 MB per second) |
+| Load and render on the instance | 495 s (model load 41 s) |
+| Download of the result (1.7 MB) | 4 s |
+| Whole job, create to destroyed | 58 min |
+
+Peak reserved GPU memory on the instance was 24.62 GB, the same as the local run of this route. The job cost $0.67 against an estimate of $1.52, and the instance was destroyed and verified gone. The upload is about three quarters of the wall time and of the cost, so a burst pays off only for work the local GPU cannot do in that time; keeping the uploaded checkpoints for a following job on the same instance is a possible later optimization (TBD, not built).
 
 Acceptance criteria:
 

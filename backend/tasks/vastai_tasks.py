@@ -185,11 +185,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         log.update(instance_id=instance_id, gpu_name=inst.get("gpu_name"), num_gpus=inst.get("num_gpus"),
                    dph_total=dph, budget_usd=budget)
         run = vm.budget_runner(run, started, dph, budget)  # every remote step stops at the spend cap
-        # The key registered on the account is installed by the host when the instance is created. The per-instance
-        # attach is only a fallback: on the sixth live run (an instance that started in seconds) the SSH server
-        # refused the key with "bad ownership or modes for file /root/.ssh/authorized_keys", and the attach call
-        # landing during the host's own SSH setup is the likely cause. So attach only when the account key could
-        # not be registered, or as a second chance after the first wait fails.
+        # The key registered on the account is installed by the host when the instance is created, so the
+        # per-instance attach is only a fallback: when the account key could not be registered, or as a second
+        # chance after the first wait fails. (On the sixth and seventh live runs the SSH server refused the key with
+        # "bad ownership or modes for file /root/.ssh/authorized_keys" with and without the attach; the start
+        # script's repair of that file is what fixed it.)
         account_key_ok = log.get("account_key_added") in (True, False)
         if not account_key_ok:
             client.attach_ssh_key(instance_id, public_key)
@@ -237,8 +237,8 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             if s.VASTAI_H3_MODEL_SOURCE == "hf":
                 t_hf = time.time()
                 vm.remote_command(target, f"{path}{h3_hf_download_command(s.VASTAI_H3_HF_REPO, root)}", run)
-                model = vm.Transfer(paths=[], seconds=round(time.time() - t_hf, 1))
-                log["h3_model_from_hf_s"] = model.seconds
+                model = vm.Transfer(paths=[])   # nothing uploaded for this part; its time is logged on its own
+                log["h3_model_from_hf_s"] = round(time.time() - t_hf, 1)
             else:
                 model = vm.push(target, [s.H3_MODEL_DIR.rstrip("/") + "/"], f"{root}/h3_model", run,
                                 excludes=H3_MODEL_EXCLUDES)
@@ -273,14 +273,24 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         job.status, job.error_code, job.error_msg = "failed", "vastai_remote_failed", f"{type(exc).__name__}"[:1000]
         outcome = {"status": "failed", "error_code": "vastai_remote_failed"}
     finally:
+        storage_dph = 0.0
         if instance_id:
+            if not dph:
+                # The instance never reached "running" (ninth live run: 40 minutes pulling the image). GPU time is
+                # not billed while it loads, but its disk is, so record that instead of zero.
+                try:
+                    storage_dph = float(client.show_instance(instance_id).get("storage_total_cost") or 0)
+                except (vm.VastError, TypeError, ValueError):
+                    storage_dph = 0.0
             # An instance left on the account keeps billing storage even when stopped, so it is destroyed (never
             # stopped) and then checked against the account's instance list.
             from backend.services.paid_services import destroy_and_verify
 
             log["destroyed"] = destroy_and_verify(client, instance_id, sleep=sleep)
         hours = (time.time() - started) / 3600 if started else 0.0
-        job.cost_actual_usd = round(dph * hours, 4)
+        job.cost_actual_usd = round((dph or storage_dph) * hours, 4)
+        if not dph and storage_dph:
+            log["billed"] = "storage only (the instance never started)"
         log["actual_cost_usd"] = float(job.cost_actual_usd)
         job.completed_at = _now()
         job.route_trace = {**(job.route_trace or {}), "vastai": log}

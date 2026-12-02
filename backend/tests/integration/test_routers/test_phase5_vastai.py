@@ -115,7 +115,9 @@ class FakeInstance:
 
             payload = json.loads(Path(command.split()[-1]).read_text())
             lines = []
-            run_payload(payload, emit=lambda e: lines.append(json.dumps(e, default=str)),
+            from backend.remote_run import to_line   # the real serializer, as on the instance
+
+            run_payload(payload, emit=lambda e: lines.append(to_line(e)),
                         runtime_factory=fake_runtime(self.log))
             return subprocess.CompletedProcess(args, 0, "\n".join(lines), "")
         raise AssertionError(f"unexpected command {args}")
@@ -182,7 +184,7 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     assert len(ckpts) == 2 and any("transformer-modelopt-nvfp4-turbo4" in p for p in ckpts)
     assert not any("MiniMax-H3" in p and not p.endswith(".pth") for p in pushed)
     hf = next(c for c in inst.commands if "hf download" in c)
-    assert hf.startswith("export PATH=/opt/conda/bin:$PATH && ")  # non-interactive SSH needs the conda PATH
+    assert hf.startswith("export PATH=/venv/main/bin:$PATH && ")  # non-interactive SSH needs the image's PATH
     assert "MiniMaxAI/MiniMax-H3" in hf
     # One --exclude per pattern: after a single flag the CLI reads further values as files to download and ignores
     # the exclude, which fetched the 125 GB of bf16 weights on the third live run.
@@ -303,6 +305,26 @@ async def test_burst_failure_destroys_instance(client, db_session, test_engine, 
                                    client=vm.VastClient("vast-key"), run=RefusesUntilAttached([]),
                                    sleep=lambda _: None)
     assert out == {"status": "failed", "error_code": "vastai_instance_failed"} and delete.called
+
+    # The instance never starts (ninth live run: 40 minutes pulling the image): it is destroyed, and the cost is
+    # the disk storage that was billed meanwhile, not zero
+    job5 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job5)
+    await db_session.commit()
+    monkeypatch.setattr(get_settings(), "VASTAI_START_TIMEOUT_S", -1)
+    never = FakeInstance([])
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock)
+        mock.get(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"instances": {
+            "actual_status": "loading", "storage_total_cost": 0.0222, "dph_total": 0.62}}))
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job5.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=never, sleep=lambda _: None)
+    assert out == {"status": "failed", "error_code": "vastai_instance_failed"} and delete.called and never.calls == []
+    await db_session.refresh(job5)
+    assert job5.route_trace["vastai"]["billed"] == "storage only (the instance never started)"
+    assert job5.cost_actual_usd is not None and job5.cost_actual_usd < 0.01
 
 
 def test_budget_runner_limits_each_command():
@@ -442,3 +464,24 @@ async def test_cancelling_a_cloud_job_destroys_its_instance(client, db_session, 
             200, json={"success": True}))[1])
         resp = await client.delete(f"/api/jobs/{job.id}")
     assert resp.status_code == 204 and delete.called and live == []
+
+
+def test_remote_result_line_survives_decimal_and_datetime():
+    """The eleventh live run rendered its shot and lost it: the job row's cost estimate is a Decimal and the result
+    line could not be written. Rows are plain JSON values now, and the line writer never raises on a value type."""
+    from datetime import datetime, timezone
+    from decimal import Decimal
+
+    from backend.remote_run import dict_to_row, row_to_dict, to_line
+
+    job = Job(id="j1", user_id="u", project_id="p", type="video_generation", cost_estimate_usd=Decimal("1.5213"),
+              started_at=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    row = row_to_dict(job)
+    assert row["cost_estimate_usd"] == 1.5213 and isinstance(row["cost_estimate_usd"], float)
+    assert row["started_at"] == "2026-12-02T00:00:00+00:00"
+    assert json.loads(to_line({"event": "result", "job": row}))["job"]["cost_estimate_usd"] == 1.5213
+    assert json.loads(to_line({"n": Decimal("0.25"), "t": datetime(2026, 12, 2), "p": Path("/x")})) == {
+        "n": 0.25, "t": "2026-12-02T00:00:00", "p": "/x"}
+    # A payload written with default=str carries the estimate as text; it goes back into the Numeric column
+    back = dict_to_row(Job, {**row, "cost_estimate_usd": "1.5213"})
+    assert back.cost_estimate_usd == Decimal("1.5213")

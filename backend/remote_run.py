@@ -11,10 +11,11 @@ import json
 import sys
 from contextlib import contextmanager
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
-from sqlalchemy import DateTime, create_engine
+from sqlalchemy import DateTime, Numeric, create_engine
 from sqlalchemy.orm import Session
 
 TABLES = ("users", "workflow_profiles", "projects", "timelines", "tracks", "assets", "model_registry",
@@ -22,11 +23,31 @@ TABLES = ("users", "workflow_profiles", "projects", "timelines", "tracks", "asse
 
 
 def row_to_dict(row) -> dict:
+    """A row as plain JSON values. Numeric columns come back from the database as Decimal (a job's cost estimate),
+    which json cannot write: the eleventh live run rendered its shot and then lost it on exactly that."""
     out = {}
     for c in row.__table__.columns:
         v = getattr(row, c.name)
-        out[c.name] = v.isoformat() if isinstance(v, datetime) else v
+        if isinstance(v, datetime):
+            v = v.isoformat()
+        elif isinstance(v, Decimal):
+            v = float(v)
+        out[c.name] = v
     return out
+
+
+def _plain(value):
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def to_line(event: dict) -> str:
+    """One event as one JSON line. Never raises on a value type: losing a finished render to a serialization error
+    costs real money on a rented instance."""
+    return json.dumps(event, default=_plain)
 
 
 def dict_to_row(model, data: dict):
@@ -37,6 +58,8 @@ def dict_to_row(model, data: dict):
         v = data[c.name]
         if isinstance(c.type, DateTime) and isinstance(v, str):
             v = datetime.fromisoformat(v)
+        elif isinstance(c.type, Numeric) and isinstance(v, (str, float, int)) and not isinstance(v, bool):
+            v = Decimal(str(v))
         values[c.name] = v
     return model(**values)
 
@@ -66,7 +89,7 @@ def _settings(**overrides):
             setattr(s, k, v)
 
 
-def run_payload(payload: dict, emit: Callable[[dict], None] = lambda e: print(json.dumps(e), flush=True),
+def run_payload(payload: dict, emit: Callable[[dict], None] = lambda e: print(to_line(e), flush=True),
                 runtime_factory=None) -> dict:
     from backend.database import Base
     from backend.models.asset import Asset
