@@ -56,6 +56,28 @@ def words_to_cues(words: list[dict], max_chars: int = 84, max_s: float = 6.0) ->
     return cues
 
 
+def _norm_word(word: str) -> str:
+    return re.sub(r"[^\w']+", "", word, flags=re.UNICODE).lower()
+
+
+def restore_punctuation(text: str, words: list[dict]) -> list[dict]:
+    """The forced aligner returns bare words (measured 2026-12-02: no commas or periods), which merged every
+    sentence into one cue. Put the transcript's own tokens, with their punctuation and case, back onto the aligned
+    words; timings stay the aligner's. Words that do not match a transcript token are left as they are."""
+    import difflib
+
+    tokens = (text or "").split()
+    out = [dict(w) for w in words]
+    if not tokens or not out:
+        return out
+    matcher = difflib.SequenceMatcher(a=[_norm_word(t) for t in tokens], b=[_norm_word(w["word"]) for w in out],
+                                      autojunk=False)
+    for i, j, n in matcher.get_matching_blocks():
+        for k in range(n):
+            out[j + k]["word"] = tokens[i + k]
+    return out
+
+
 def _ts(ms: int, sep: str) -> str:
     ms = max(0, int(ms))
     h, rem = divmod(ms, 3_600_000)
@@ -94,6 +116,20 @@ def _items_to_words(items, duration_s: float | None) -> list[dict]:
 
 
 # --- engines (GPU worker only) -------------------------------------------------------------------------------------
+def _free() -> None:
+    """Return the engine's GPU memory before the next tool loads (dropping a reference is not enough)."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
 class WhisperASR:
     def __init__(self, model_dir: str):
         import torch
@@ -115,6 +151,7 @@ class WhisperASR:
 
     def unload(self):
         self.pipe = None
+        _free()
 
 
 class Qwen3ASR:
@@ -134,13 +171,14 @@ class Qwen3ASR:
             r = self.model.transcribe(audio=[wav_path], language=[language], return_time_stamps=True)[0]
             stamps = r.time_stamps[0] if r.time_stamps and isinstance(r.time_stamps[0], (list, tuple)) \
                 else r.time_stamps
-            return Transcript(text=r.text, words=_items_to_words(stamps, duration_s), language=r.language,
-                              aligned_by="qwen3_forced_aligner")
+            return Transcript(text=r.text, words=restore_punctuation(r.text, _items_to_words(stamps, duration_s)),
+                              language=r.language, aligned_by="qwen3_forced_aligner")
         r = self.model.transcribe(audio=wav_path, language=language)[0]
         return Transcript(text=r.text, language=r.language)
 
     def unload(self):
         self.model = None
+        _free()
 
 
 class Qwen3Aligner:
@@ -155,6 +193,7 @@ class Qwen3Aligner:
 
     def unload(self):
         self.model = None
+        _free()
 
 
 class VoxCPM2TTS:
@@ -175,6 +214,7 @@ class VoxCPM2TTS:
 
     def unload(self):
         self.model = None
+        _free()
 
 
 class Sam31Masker:
@@ -202,3 +242,4 @@ class Sam31Masker:
 
     def unload(self):
         self.processor = None
+        _free()

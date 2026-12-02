@@ -8,7 +8,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from backend.engines import media
-from backend.engines.audio_tools import Transcript, _items_to_words, strip_emphasis, to_srt, to_vtt, words_to_cues
+from backend.engines.audio_tools import (
+    Transcript, _items_to_words, restore_punctuation, strip_emphasis, to_srt, to_vtt, words_to_cues,
+)
 from backend.models.asset import Asset
 from backend.models.audio_clip import AudioClip
 from backend.models.job import Job
@@ -34,6 +36,13 @@ def test_cue_shaping_and_exports():
     assert srt.startswith("1\n00:00:00,000 --> 00:00:00,900\nWho goes there?\n") and "\n2\n00:00:01,500" in srt
     assert to_vtt(cues).startswith("WEBVTT\n\n00:00:00.000 --> 00:00:00.900\n")
     assert strip_emphasis("Hello, *brave* knight.") == "Hello, brave knight."
+    # The aligner returns bare words; the transcript's punctuation goes back on, timings stay the aligner's
+    bare = [_w("come", 0, 200), _w("on", 200, 400), _w("hold", 500, 800), _w("steady", 800, 1300),
+            _w("if", 1500, 1600), _w("this", 1600, 1800), _w("goes", 1900, 2200)]
+    fixed = restore_punctuation("Come on, hold steady. If this light goes out.", bare)
+    assert [w["word"] for w in fixed] == ["Come", "on,", "hold", "steady.", "If", "this", "goes"]
+    assert [c["text"] for c in words_to_cues(fixed)] == ["Come on, hold steady.", "If this goes"]
+    assert fixed[3]["end_ms"] == 1300 and restore_punctuation("", bare) == bare
     items = [SimpleNamespace(text="hi", start_time=0.5, end_time=1.0)]
     assert _items_to_words(items, 3.0) == [_w("hi", 500, 1000)]                # seconds
     items = [SimpleNamespace(text="hi", start_time=500, end_time=1000)]
@@ -86,17 +95,22 @@ def fake_factory(calls: list):
             pass
 
     class TTS:
-        sample_rate = 48000
-
         def __init__(self, d, **kw):
             calls.append(("tts", d))
+            self.model = object()
+
+        @property
+        def sample_rate(self):
+            if self.model is None:  # like the real engine: nothing to read after unload
+                raise AttributeError("'NoneType' object has no attribute 'tts_model'")
+            return 48000
 
         def generate(self, text, voice=None):
             calls.append(("generate", text, voice))
             return 0.2 * np.sin(np.linspace(0, 2 * np.pi * 440, 48000))
 
         def unload(self):
-            pass
+            self.model = None
 
     class Masker:
         def __init__(self, d, **kw):

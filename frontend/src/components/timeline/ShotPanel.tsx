@@ -73,6 +73,7 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   const queryClient = useQueryClient()
   const [frames, setFrames] = useState<number>(124)
   const [overlap, setOverlap] = useState<number>(22)
+  const [qualityBase, setQualityBase] = useState(false)
   const [prompt, setPrompt] = useState<string>('')
   const [resetMethod, setResetMethod] = useState<'pinned_last_frame' | 'camera_away'>('pinned_last_frame')
   const [resetAsset, setResetAsset] = useState<string>('')
@@ -114,7 +115,7 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   })
   const cont = useMutation({
     mutationFn: (ack: boolean) =>
-      continueClip(projectId, clip.id, { prompt: prompt || undefined, frames, overlap_frames: overlap, acknowledge_drift: ack }),
+      continueClip(projectId, clip.id, { prompt: prompt || undefined, frames, overlap_frames: overlap, acknowledge_drift: ack, quality_base: qualityBase }),
     onSuccess: () => { toast.success('Continuation queued after this shot'); setPrompt(''); refresh() },
     onError: onError('Could not continue this shot'),
   })
@@ -277,6 +278,10 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
         >
           {H3_FRAME_CHOICES.map((f) => <option key={f} value={f}>{f} ({(f / 24).toFixed(1)} s)</option>)}
         </select>
+        <label className="flex items-center gap-1 text-text-muted" title="Continue on the quality model with Turbo off (slower, 12 steps)">
+          <input type="checkbox" checked={qualityBase} onChange={(e) => setQualityBase(e.target.checked)} />
+          quality, Turbo off
+        </label>
         <button
           onClick={() => cont.mutate(atLimit && !resetPending)}
           disabled={!clip.output_asset_id || cont.isPending}

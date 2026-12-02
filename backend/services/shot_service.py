@@ -132,7 +132,8 @@ async def upscale_latent(db: AsyncSession, user: User, project_id: str, clip_id:
 
 
 async def continue_clip(db: AsyncSession, user: User, project_id: str, clip_id: str, *, overlap_frames: int | None,
-                        acknowledge_drift: bool, prompt: str | None, frames: int | None, priority: str = "normal"):
+                        acknowledge_drift: bool, prompt: str | None, frames: int | None, priority: str = "normal",
+                        quality_base: bool | None = None):
     project, src = await _load(db, user, project_id, clip_id)
     s = get_settings()
     overlap = overlap_frames or s.H3_CONTINUE_OVERLAP_FRAMES
@@ -160,7 +161,8 @@ async def continue_clip(db: AsyncSession, user: User, project_id: str, clip_id: 
         core_operation="continue_shot", source_asset_id=src.output_asset_id, continuation_of_clip_id=src.id,
         positive_prompt=prompt if prompt is not None else src.positive_prompt, frames=n, fps=FPS,
         lora_stack=list(src.lora_stack or []), reference_asset_ids=list(src.reference_asset_ids or []), seed=-1,
-        params={}, overlap_frames=overlap, extension_index=src.extension_index + 1, seam_grade_required=True,
+        params={} if quality_base is None else {"continue_quality_base": bool(quality_base)},
+        overlap_frames=overlap, extension_index=src.extension_index + 1, seam_grade_required=True,
         drift_ack=bool(acknowledge_drift and src.extension_index >= s.H3_DRIFT_LIMIT))
     if reset:  # CONT-05: the reset starts the count again
         new.extension_index = 1

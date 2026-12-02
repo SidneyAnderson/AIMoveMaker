@@ -81,7 +81,8 @@ if command -v celery &> /dev/null && redis-cli ping &> /dev/null 2>&1; then
     H3_VENV="${H3_VENV:-$([ -d .venvs/h3 ] && echo .venvs/h3 || echo "$HOME/.venvs/aimm-modelopt")}"
     start_worker main "high,medium,default,low" "$(command -v celery)" 2
     start_worker h3 "gpu_h3" "$(venv_celery "$H3_VENV")" 1
-    start_worker audio "gpu_audio" "$(venv_celery "${AUDIO_VENV:-.venvs/audio}")" 1
+    AUDIO_VENV="${AUDIO_VENV:-$([ -d .venvs/audio ] && echo .venvs/audio || echo "$HOME/.venvs/aimm-audio")}"
+    start_worker audio "gpu_audio" "$(venv_celery "$AUDIO_VENV")" 1
     start_worker import "import_cpu" "$(venv_celery "${IMPORT_VENV:-$H3_VENV}")" 1
 else
     warn "Skipping Celery workers (redis or celery not available)"

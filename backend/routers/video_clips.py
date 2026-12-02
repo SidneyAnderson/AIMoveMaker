@@ -117,6 +117,7 @@ class UpscaleLatentBody(BaseModel):
 class ContinueBody(BaseModel):
     overlap_frames: int | None = None   # 5, 22, 39 or 56 (CONT-01); default 5
     acknowledge_drift: bool = False
+    quality_base: bool | None = None    # CONT-03: True = quality base, Turbo off; None = the server default
     prompt: str | None = None
     frames: int | None = None
     priority: Priority = "normal"
@@ -185,7 +186,8 @@ async def continue_endpoint(
     """Continue shot: a new clip right after this one, conditioned on its last overlap (v1.4 A9.3)."""
     clip, job = await shot_service.continue_clip(
         db, current_user, project_id, clip_id, overlap_frames=body.overlap_frames,
-        acknowledge_drift=body.acknowledge_drift, prompt=body.prompt, frames=body.frames, priority=body.priority)
+        acknowledge_drift=body.acknowledge_drift, prompt=body.prompt, frames=body.frames, priority=body.priority,
+        quality_base=body.quality_base)
     internal = await can_see_internal_routes(db, current_user, project_id)
     return JSONResponse({"clip": _clip_payload(clip, internal), "job": await _job_json(db, current_user, job)},
                         status_code=status.HTTP_202_ACCEPTED)
