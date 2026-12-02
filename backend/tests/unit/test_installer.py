@@ -1,0 +1,32 @@
+"""INSTALL-02 to INSTALL-04 (v1.4) and v1.5 B7: the installer and start script stay native (no Docker, no Windows)."""
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="bash not available")
+def test_install_dry_run_starts_native_redis_and_engine_venvs():
+    out = subprocess.run(["bash", str(ROOT / "scripts" / "install.sh"), "--dry-run"], capture_output=True, text=True,
+                         cwd=ROOT, timeout=60)
+    assert out.returncode == 0, out.stderr
+    text = out.stdout
+    assert "redis-server" in text and ("systemctl enable --now redis-server" in text
+                                       or "service redis-server start" in text)
+    for venv in (".venvs/h3", ".venvs/audio", ".venvs/import"):
+        assert f"{venv}/bin/pip install -q -r" in text
+    assert "alembic upgrade head" in text and "backend.seed" in text and "chmod 600 .env" in text
+
+
+def test_no_docker_memurai_or_windows_installer():
+    for rel in ("scripts/install.sh", "start.sh", "setup.sh"):
+        code = "\n".join(line for line in (ROOT / rel).read_text().lower().splitlines()
+                         if not line.lstrip().startswith("#"))  # comments may say what is not used
+        assert "docker" not in code.replace("docker is not used", "") and "memurai" not in code, rel
+    assert not (ROOT / "scripts" / "install.ps1").exists()
+    for rel in ("requirements/h3.txt", "requirements/audio.txt", "requirements/import.txt"):
+        assert (ROOT / rel).exists()
+    assert "diffusers==0.43.0" in (ROOT / "requirements/h3.txt").read_text()
