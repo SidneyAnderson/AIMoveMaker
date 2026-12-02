@@ -41,6 +41,10 @@ class Keyframe(Base):
     )
     lora_stack: Mapped[list | None] = mapped_column(JSON, default=list, nullable=False)
     params: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=False)
+    # Phase 4 (Note v1.0 N1, N2): structured H3 prompt (committed and draft buffers) and RefMods.
+    structured_prompt_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    structured_prompt_draft_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    refmods_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     # ControlNet fields
     cn_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

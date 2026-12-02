@@ -79,6 +79,11 @@ class VideoClip(Base):
     cfg_scale: Mapped[float | None] = mapped_column(Float, nullable=True)
     params: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=False)
 
+    # Phase 4 (Note v1.0 N1, N2): structured H3 prompt (committed and draft buffers) and RefMods.
+    structured_prompt_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    structured_prompt_draft_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    refmods_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
     # Phase 3: Seed Hunter previews, Stage 2 and continuation lineage (v1.4 A9.5).
     preview_seed_base: Mapped[int | None] = mapped_column(Integer, nullable=True)        # a in a, a+1000, a+2000
     preview_asset_ids: Mapped[list | None] = mapped_column(JSON, default=list, nullable=True)

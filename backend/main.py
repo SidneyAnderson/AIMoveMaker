@@ -72,6 +72,8 @@ def create_app() -> FastAPI:
         oauth,
         projects,
         prompt_history,
+        prompts,
+        captions,
         prompt_templates,
         secrets,
         settings,
@@ -111,6 +113,8 @@ def create_app() -> FastAPI:
     api.include_router(websockets.router)
     api.include_router(prompt_templates.router)
     api.include_router(prompt_history.router)
+    api.include_router(prompts.router)
+    api.include_router(captions.router)
     api.include_router(hardware.router)
     api.include_router(workflow_profiles.router)
 

@@ -22,6 +22,53 @@ _REF2VA_THREE_LORA_PEAK_GB = 28.40
 _MEASURED_VIDEO_REF_FRAMES = 48  # v1.5 B4-04: Edit shot with a 2 s span, 28.67 GB
 
 
+_COMBINED_WEIGHT_WARN = 1.5  # v1.5 B6-06: reported by hosting services, not measured here
+
+
+async def lora_compat_warnings(db: AsyncSession, operation: CoreOperation, stack: list, trace,
+                               generator: ModelRegistry | None) -> list[dict]:
+    """LORA-04 / LORA-05, Phase 4 Note N4-03. Warnings only: a weight is never changed here."""
+    from backend.config import get_settings
+    from backend.models.lora_registry import LoRARegistry
+    from backend.services.routing_service import entry_slot
+
+    out: list[dict] = []
+    stage12_total = 0.0
+    for entry in stack or []:
+        lora = await db.get(LoRARegistry, (entry or {}).get("lora_id"))
+        if lora is None:
+            continue
+        name, slot = lora.display_name, entry_slot(entry, lora)
+        weight = float(entry.get("weight", entry.get("strength", entry.get("scale", 1.0))))
+        if slot == "stage12":
+            stage12_total += weight
+        if trace.partition and lora.target_partition in ("fl2va", "ref2va") and lora.target_partition != trace.partition:
+            out.append({"code": "lora_partition_mismatch", "severity": "warning", "lora_id": lora.id,
+                        "message": f"{name} was made for the other H3 model part; this shot uses a different one, "
+                                   "so it may attach to nothing or behave unexpectedly."})
+        for note, where in ((lora.lora_compatibility_notes, "LoRA"),
+                            (getattr(generator, "lora_compatibility_notes", None), "checkpoint")):
+            if note:
+                out.append({"code": "lora_compatibility_note", "severity": "warning", "lora_id": lora.id,
+                            "message": f"{where} note for {name}: {note}"})
+        if lora.recommended_weight is not None and weight > lora.recommended_weight:
+            out.append({"code": "lora_strength_warning", "severity": "warning", "lora_id": lora.id,
+                        "message": f"{name} is at {weight:g}; its recommended weight is {lora.recommended_weight:g}."})
+        if slot == "upscale":
+            if entry.get("override") and operation is not CoreOperation.restore_refine:
+                out.append({"code": "lora_strength_warning", "severity": "warning", "lora_id": lora.id,
+                            "message": f"{name} is an Upscale LoRA applied outside Stage-2 by override (LORA-03)."})
+            elif not get_settings().H3_LATENT_UPSCALER_AVAILABLE:
+                out.append({"code": "lora_slot_unused", "severity": "warning", "lora_id": lora.id,
+                            "message": f"{name} is in the Upscale slot, but Stage-2 runs the spatial fallback, "
+                                       "which uses no LoRAs."})
+    if stage12_total > _COMBINED_WEIGHT_WARN:
+        out.append({"code": "lora_strength_warning", "severity": "warning",
+                    "message": f"Combined LoRA weight is {stage12_total:g}; hosting services report broken motion "
+                               f"above about {_COMBINED_WEIGHT_WARN:g} (not measured here)."})
+    return out
+
+
 async def preflight_clip(db: AsyncSession, project: Project, clip: VideoClip) -> dict:
     operation, request, trace = plan_for_clip(project, clip)
     missing: list[dict] = []
@@ -55,6 +102,7 @@ async def preflight_clip(db: AsyncSession, project: Project, clip: VideoClip) ->
         warnings.append({"code": issue.error_code, "message": issue.message, "severity": issue.severity})
 
     stack = request.lora_stack or []
+    lora_warnings += await lora_compat_warnings(db, operation, stack, trace, generator)
     if stack and trace.partition == "ref2va":
         lora_warnings.append({"code": "lora_strength_warning", "severity": "warning",
                               "message": f"Ref2VA with user LoRAs is the tightest VRAM case: three rank-32 LoRAs "

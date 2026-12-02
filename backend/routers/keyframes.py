@@ -41,7 +41,11 @@ async def create_keyframe_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await create_keyframe(db, project_id, current_user.id, body.model_dump())
+    from backend.services.routing_service import validate_prompt_fields
+
+    data = body.model_dump()
+    validate_prompt_fields(data)
+    return await create_keyframe(db, project_id, current_user.id, data)
 
 
 @router.get("/{keyframe_id}", response_model=KeyframeResponse)
@@ -62,7 +66,29 @@ async def update_keyframe_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await update_keyframe(db, keyframe_id, body.model_dump(exclude_unset=True))
+    from backend.services.routing_service import validate_prompt_fields
+
+    data = body.model_dump(exclude_unset=True)
+    validate_prompt_fields(data)
+    return await update_keyframe(db, keyframe_id, data)
+
+
+@router.post("/{keyframe_id}/structured-prompt/commit", response_model=KeyframeResponse)
+async def commit_keyframe_prompt_endpoint(
+    project_id: str,
+    keyframe_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Phase 4 Note N1-02: validate the draft buffer and make it the committed structured prompt."""
+    from backend.services.prompt_ide_service import commit_draft
+    from backend.services.storyboard_service import get_keyframe
+
+    keyframe = await get_keyframe(db, keyframe_id)
+    await commit_draft(keyframe, 0)
+    await db.flush()
+    await db.refresh(keyframe)
+    return keyframe
 
 
 @router.delete("/{keyframe_id}", status_code=status.HTTP_204_NO_CONTENT)

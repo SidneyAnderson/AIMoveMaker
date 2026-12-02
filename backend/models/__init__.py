@@ -24,6 +24,7 @@ from backend.models.workflow_profile import WorkflowProfile
 from backend.models.model_scan_root import ModelScanRoot
 from backend.models.model_scan_finding import ModelScanFinding
 from backend.models.model_import import ModelImport
+from backend.models.caption_cue import CaptionCue
 
 __all__ = [
     "User",
@@ -52,4 +53,5 @@ __all__ = [
     "ModelScanRoot",
     "ModelScanFinding",
     "ModelImport",
+    "CaptionCue",
 ]

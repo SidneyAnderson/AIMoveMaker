@@ -90,6 +90,15 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     for key, value in overrides.items():  # A9.6 bodies: seed, frames, size
         setattr(request, key, value)
 
+    from backend.config import get_settings as _settings
+    from backend.h3_prompt import weighted_refmods
+
+    if weighted_refmods(clip.refmods_json) and not _settings().H3_REFMODS_AVAILABLE:  # Note N2-02, v1.4 R6
+        raise_api_error(status.HTTP_409_CONFLICT, "capability_unavailable",
+                        "Weighted RefMods need the H3 RefMods port, which is not available yet. Set the weights "
+                        "to 1.0 to use them as plain references.",
+                        {"refmods": [m.get("slot") for m in weighted_refmods(clip.refmods_json)]})
+
     from backend.services.preflight_service import preflight_clip
 
     pre = await preflight_clip(db, project, clip)  # LIB-06: no GPU job when a piece is missing

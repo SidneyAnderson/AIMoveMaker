@@ -41,6 +41,7 @@ JOB_TYPES: tuple[str, ...] = (
     "render", "export",
     "model_import", "model_scan", "sample_render", "video_preview", "latent_upscale", "video_upscale",
     "video_continuation", "dialogue_generation", "seam_grade",
+    "transcription", "segmentation",  # Phase 4 Note N5, N7
 )
 
 VISIBILITY: tuple[str, ...] = ("global", "user")

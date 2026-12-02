@@ -137,18 +137,26 @@ class H3Worker:
     def loras(self, request: ShotRequest) -> list[tuple[str, float]]:
         from backend.models.lora_registry import LoRARegistry
 
-        stack = list(request.lora_stack or [])
-        if len(stack) > H3_MAX_USER_LORAS:
-            raise RoutingError("profile_limit_violation", f"At most {H3_MAX_USER_LORAS} LoRAs on an H3 shot.",
-                               {"limit": "lora_stack", "max": H3_MAX_USER_LORAS, "value": len(stack)})
-        out = []
-        for entry in stack:
+        out, skipped = [], []
+        for entry in list(request.lora_stack or []):
             row = self.ctx.session.get(LoRARegistry, (entry or {}).get("lora_id"))
             if row is None or row.core_video_model != "minimax_h3" or not Path(row.storage_path).exists():
                 raise RoutingError("lora_architecture_mismatch", "A LoRA in the stack is not an available H3 LoRA.",
                                    {"lora_id": (entry or {}).get("lora_id")})
+            # Note N4-01: video renders run stage12 LoRAs; upscale LoRAs only with an explicit override (LORA-03);
+            # vocal LoRAs only in dialogue takes.
+            slot = entry.get("slot") or row.default_slot or "stage12"
+            slot = "stage12" if slot == "general" else slot
+            if slot == "vocal" or (slot == "upscale" and not entry.get("override")):
+                skipped.append({"lora_id": row.id, "slot": slot})
+                continue
             scale = entry.get("strength", entry.get("scale", entry.get("weight", 1.0)))
             out.append((row.storage_path, float(scale)))
+        if skipped:
+            self.metrics["loras_not_applied"] = skipped
+        if len(out) > H3_MAX_USER_LORAS:
+            raise RoutingError("profile_limit_violation", f"At most {H3_MAX_USER_LORAS} LoRAs on an H3 shot.",
+                               {"limit": "lora_stack", "max": H3_MAX_USER_LORAS, "value": len(out)})
         return out
 
     def _progress(self, pct: int, note: str) -> None:

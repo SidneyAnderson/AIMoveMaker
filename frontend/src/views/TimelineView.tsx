@@ -28,6 +28,7 @@ import { createJob } from '@/api/jobs'
 import { getProject, listMembers } from '@/api/projects'
 import { getAssetDownloadUrl } from '@/api/assets'
 import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
+import { exportCaptions, listCues } from '@/api/promptIde'
 
 type TrackType = 'video' | 'audio' | 'effect' | 'caption'
 
@@ -291,7 +292,18 @@ export default function TimelineView() {
   const tracks: any[] = tracksQuery.data?.items || []
   const videoClips: any[] = videoClipsQuery.data?.items || []
   const audioClips: any[] = audioClipsQuery.data?.items || []
-  const allClips = [...videoClips, ...audioClips]
+  // Phase 4 Note N5: caption cues render on caption tracks (read only here; edit text through the API).
+  const captionTrackIds: string[] = tracks.filter((t: any) => t.type === 'caption').map((t: any) => t.id)
+  const cuesQuery = useQuery({
+    queryKey: ['caption-cues', projectId, captionTrackIds.join(',')],
+    queryFn: async () => (await Promise.all(captionTrackIds.map((id) => listCues(projectId!, id)))).flatMap((r) => r.items),
+    enabled: !!projectId && captionTrackIds.length > 0,
+  })
+  const captionCues: any[] = (cuesQuery.data || []).map((c: any) => ({
+    ...c, name: c.text, is_caption: true,
+    start_frame: Math.round((c.start_ms * 24) / 1000), end_frame: Math.round((c.end_ms * 24) / 1000),
+  }))
+  const allClips = [...videoClips, ...audioClips, ...captionCues]
   const selectedVideoClip = videoClips.find((c: any) => c.id === selectedVideoClipId) || null
 
   // ---- mutations ----
@@ -556,7 +568,7 @@ export default function TimelineView() {
 
   // --- Whole clip drag (move) ---
   const startWholeClipDrag = (e: React.MouseEvent, clip: any, trackId: string) => {
-    if (renderDisabled) return
+    if (renderDisabled || clip.is_caption) return
     e.stopPropagation()
     const startX = e.clientX
     const clipStartFrame = clip.start_frame ?? 0
@@ -893,6 +905,19 @@ export default function TimelineView() {
                         <Icon className="w-3 h-3 text-text-muted flex-shrink-0" />
                         <span className="text-xs text-text-primary truncate flex-1">{track.name}</span>
                         <span className="text-[10px] text-text-muted">{track.type}</span>
+                        {track.type === 'caption' && (['srt', 'vtt'] as const).map((fmt) => (
+                          <button
+                            key={fmt}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              exportCaptions(projectId!, track.id, fmt).catch(() => toast.error('Export failed'))
+                            }}
+                            className="text-[9px] uppercase text-text-muted hover:text-accent"
+                            title={`Export ${fmt.toUpperCase()}`}
+                          >
+                            {fmt}
+                          </button>
+                        ))}
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
