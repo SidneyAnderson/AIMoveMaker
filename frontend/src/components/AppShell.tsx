@@ -4,7 +4,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useProjectStore } from '@/stores/projectStore'
 import {
   Film, FolderKanban, Settings, LogOut, Menu, Search,
-  LayoutGrid, Clock, Users, Bell, Camera, X, Layers
+  LayoutGrid, Clock, Users, Bell, Camera, X, Layers, Boxes
 } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { listSnapshots, createSnapshot, restoreSnapshot } from '@/api/snapshots'
@@ -173,6 +173,7 @@ export default function AppShell({ children }: AppShellProps) {
 
   const navItems = [
     { to: '/projects', icon: FolderKanban, label: 'Projects' },
+    { to: '/library', icon: Boxes, label: 'Library' },
     { to: '/admin', icon: Users, label: 'Admin', adminOnly: true },
     { to: '/settings', icon: Settings, label: 'Settings' },
   ]

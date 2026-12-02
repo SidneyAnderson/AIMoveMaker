@@ -43,6 +43,35 @@ export async function listScanFindings(jobId: string) {
   return res.data
 }
 
+// Import Model (v1.4 A6.4)
+export async function startImport(data: Record<string, unknown>) {
+  const res = await api.post('/models/imports', data)
+  return res.data as { import_id: string; job_id: string }
+}
+
+export async function listImports() {
+  const res = await api.get('/models/imports')
+  return res.data
+}
+
+export async function disposeImport(importId: string, action: string, destinationPath?: string) {
+  const res = await api.post(`/models/imports/${importId}/disposition`, {
+    action,
+    destination_path: destinationPath,
+  })
+  return res.data
+}
+
+export async function listLibraryModels() {
+  const res = await api.get('/models/', { params: { core_video_model: 'minimax_h3' } })
+  return res.data
+}
+
+export async function listLibraryLoras() {
+  const res = await api.get('/loras/', { params: { core_video_model: 'minimax_h3' } })
+  return res.data
+}
+
 // Secrets (v1.4 A4.5): values go in, only is_set / source come back.
 export async function listAdminSecrets() {
   const res = await api.get('/settings/secrets')
