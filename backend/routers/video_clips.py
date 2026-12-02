@@ -200,6 +200,49 @@ async def quality_reset_endpoint(
     return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
 
 
+@router.post("/{clip_id}/structured-prompt/commit", response_model=VideoClipResponse)
+async def commit_structured_prompt_endpoint(
+    project_id: str,
+    clip_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Phase 4 Note N1-02: validate the draft buffer and make it the committed structured prompt."""
+    from backend.services.prompt_ide_service import commit_draft
+
+    clip = await get_video_clip(db, clip_id)
+    await commit_draft(clip, len(clip.reference_asset_ids or []))
+    await db.flush()
+    await db.refresh(clip)
+    return JSONResponse(_clip_payload(clip, await can_see_internal_routes(db, current_user, project_id)))
+
+
+@router.get("/{clip_id}/lora-check")
+async def lora_check_endpoint(
+    project_id: str,
+    clip_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """LORA-04 / Note N4-03: compatibility and strength warnings for the clip's LoRA stack. Never changes weights."""
+    from backend.models.model_registry import ModelRegistry
+    from backend.services.preflight_service import lora_compat_warnings
+    from backend.services.routing_service import plan_for_clip
+
+    project = await get_project(db, project_id)
+    clip = await get_video_clip(db, clip_id)
+    operation, request, trace = plan_for_clip(project, clip)
+    generator = None
+    if trace.partition:
+        from sqlalchemy import select
+
+        key = f"{project.core_video_model}_{trace.base_variant}_{trace.partition}"
+        generator = (await db.execute(select(ModelRegistry).where(ModelRegistry.machine_key == key))
+                     ).scalar_one_or_none()
+    warnings = await lora_compat_warnings(db, operation, request.lora_stack, trace, generator)
+    return JSONResponse({"warnings": warnings})
+
+
 @router.delete("/{clip_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_video_clip_endpoint(
     project_id: str,

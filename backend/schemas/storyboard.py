@@ -49,6 +49,9 @@ class KeyframeCreate(BaseModel):
             if data.get("prompt") and not data.get("positive_prompt"):
                 data["positive_prompt"] = data["prompt"]
         return data
+    structured_prompt_json: dict | None = None
+    structured_prompt_draft_json: dict | None = None
+    refmods_json: list | None = None
 
 
 class KeyframeUpdate(BaseModel):
@@ -69,6 +72,9 @@ class KeyframeUpdate(BaseModel):
     cn_start_pct: float | None = None
     cn_end_pct: float | None = None
     selected_asset_id: str | None = None
+    structured_prompt_json: dict | None = None
+    structured_prompt_draft_json: dict | None = None
+    refmods_json: list | None = None
 
 
 class KeyframeResponse(BaseModel):
@@ -99,6 +105,10 @@ class KeyframeResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    structured_prompt_json: dict | None = None
+    structured_prompt_draft_json: dict | None = None
+    refmods_json: list | None = None
 
     @model_validator(mode="after")
     def populate_prompt_alias(self):

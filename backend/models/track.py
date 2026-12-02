@@ -16,7 +16,7 @@ class Track(Base):
         String(36), ForeignKey("timelines.id", ondelete="CASCADE"), nullable=False
     )
     type: Mapped[str] = mapped_column(
-        Enum("video", "audio", "controlnet", name="track_type_enum"), nullable=False
+        Enum("video", "audio", "controlnet", "caption", name="track_type_enum"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     order: Mapped[int] = mapped_column(Integer, nullable=False)

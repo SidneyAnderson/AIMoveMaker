@@ -57,32 +57,74 @@ async def validate_clip(db: AsyncSession, project: Project, data: dict) -> list:
                             "That model does not belong to this project's core video family.",
                             {"model_id": data["model_id"]})
 
+    validate_prompt_fields(data)
+
     stack = data.get("lora_stack")
     if stack:
-        if project.core_video_model == "minimax_h3" and len(stack) > H3_MAX_USER_LORAS:
-            raise_api_error(422, "profile_limit_violation",
-                            f"At most {H3_MAX_USER_LORAS} LoRAs can be stacked on an H3 shot.",
-                            {"limit": "lora_stack", "max": H3_MAX_USER_LORAS, "value": len(stack)})
+        loras = []
         for entry in stack:
             lora = await db.get(LoRARegistry, (entry or {}).get("lora_id"))
             if lora is None or lora.core_video_model != project.core_video_model:
                 raise_api_error(422, "lora_architecture_mismatch",
                                 "A LoRA in the stack does not match this project's core video family.",
                                 {"lora_id": (entry or {}).get("lora_id")})
+            if (entry or {}).get("slot") not in (None, *LORA_SLOTS):
+                raise_api_error(422, "profile_limit_violation", f"LoRA slot must be one of {list(LORA_SLOTS)}.",
+                                {"limit": "lora_slot", "value": entry.get("slot")})
+            loras.append(lora)
+        # v1.5 B6-03 / Note N4-02: the limit counts the LoRAs that run in one render (the stage12 slot).
+        stage12 = [e for e, lora in zip(stack, loras) if entry_slot(e, lora) == "stage12"]
+        if project.core_video_model == "minimax_h3" and len(stage12) > H3_MAX_USER_LORAS:
+            raise_api_error(422, "profile_limit_violation",
+                            f"At most {H3_MAX_USER_LORAS} LoRAs can be stacked on an H3 shot.",
+                            {"limit": "lora_stack", "max": H3_MAX_USER_LORAS, "value": len(stage12)})
     return warnings
 
 
+LORA_SLOTS = ("stage12", "upscale", "vocal")
+
+
+def entry_slot(entry: dict, lora: LoRARegistry | None = None) -> str:
+    """Note N4-01: the entry's slot, else the LoRA's default slot; `general` means stage12."""
+    slot = (entry or {}).get("slot") or (lora.default_slot if lora is not None else None) or "stage12"
+    return "stage12" if slot == "general" else slot
+
+
+def validate_prompt_fields(data: dict) -> None:
+    """Note N1-03 / N2-01: committed structured prompt and RefMods are validated; the draft buffer is not."""
+    from backend.h3_prompt import validate_refmods, validate_structured_prompt
+
+    problems = validate_refmods(data.get("refmods_json")) if "refmods_json" in data else []
+    if data.get("structured_prompt_json") is not None:
+        problems += validate_structured_prompt(data["structured_prompt_json"], data.get("refmods_json"),
+                                               len(data.get("reference_asset_ids") or []))
+    if problems:
+        raise_api_error(422, "prompt_invalid", "The structured prompt or RefMods are not valid.",
+                        {"problems": problems})
+
+
 def shot_request_for_clip(project: Project, clip: VideoClip) -> ShotRequest:
+    from backend.h3_prompt import refmod_slots, render_h3_prompt
+
+    # Note N1-04: a committed structured prompt replaces positive_prompt. N2-01: RefMod pictures follow the
+    # clip's own references in slot order; the first Audio slot is the voice reference.
+    prompt = render_h3_prompt(clip.structured_prompt_json) if clip.structured_prompt_json else clip.positive_prompt
+    pictures, voice = refmod_slots(clip.refmods_json)
+    refs = list(clip.reference_asset_ids or [])
+    refs += [a for a in pictures if a not in refs]
+    options = clip_options(clip)
+    if voice and "voice_reference_asset_id" not in options:
+        options["voice_reference_asset_id"] = voice
     return ShotRequest(
         project_id=project.id,
         base_variant=project.h3_base_variant,
-        prompt=clip.positive_prompt,
+        prompt=prompt,
         first_frame_asset_id=clip.first_frame_asset_id,
         last_frame_asset_id=clip.last_frame_asset_id,
         source_asset_id=clip.source_asset_id,
         edit_in_ms=clip.edit_in_ms,
         edit_out_ms=clip.edit_out_ms,
-        reference_asset_ids=list(clip.reference_asset_ids or []),
+        reference_asset_ids=refs,
         lora_stack=list(clip.lora_stack or []),
         width=project.resolution_w,
         height=project.resolution_h,
@@ -91,7 +133,7 @@ def shot_request_for_clip(project: Project, clip: VideoClip) -> ShotRequest:
         seed=clip.seed,
         clip_id=clip.id,
         steps=clip.steps,
-        options=clip_options(clip),
+        options=options,
     )
 
 

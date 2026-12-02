@@ -69,6 +69,14 @@ class Settings(BaseSettings):
     H3_RESTORE_UPSCALE_FACTOR: float = 2.0
     # GEN-H3-06: locking forced audio into the H3 latent is TBD; mux_only is the labeled fallback.
     H3_FORCE_AUDIO_LATENT_LOCK: bool = False
+    # Phase 4 Note N2-02: weighted RefMods need a Diffusers port of the ComfyUI RefMods nodes (v1.4 R6, TBD).
+    H3_REFMODS_AVAILABLE: bool = False
+
+    # Phase 4 Note N3: scene-plan expansion through an OpenAI-compatible chat endpoint (a local llama-server works).
+    # The optional key is the Admin secret LLM_API_KEY. Empty base URL: the endpoint answers 503 llm_unavailable.
+    LLM_BASE_URL: str = ""
+    LLM_MODEL: str = ""
+    LLM_TIMEOUT_S: float = 120.0
 
     # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
     IMAGE_MODEL_ROOT: str = ""

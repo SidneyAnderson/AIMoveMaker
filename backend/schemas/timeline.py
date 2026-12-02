@@ -101,6 +101,9 @@ class VideoClipCreate(BaseModel):
     audio_shift: float | None = None
     edit_in_ms: int | None = None
     edit_out_ms: int | None = None
+    structured_prompt_json: dict | None = None
+    structured_prompt_draft_json: dict | None = None
+    refmods_json: list | None = None
 
 
 class VideoClipUpdate(BaseModel):
@@ -140,6 +143,9 @@ class VideoClipUpdate(BaseModel):
     audio_shift: float | None = None
     edit_in_ms: int | None = None
     edit_out_ms: int | None = None
+    structured_prompt_json: dict | None = None
+    structured_prompt_draft_json: dict | None = None
+    refmods_json: list | None = None
 
 
 class VideoClipResponse(BaseModel):
@@ -198,6 +204,9 @@ class VideoClipResponse(BaseModel):
     stale: bool = False
     created_at: datetime
     updated_at: datetime
+    structured_prompt_json: dict | None = None
+    structured_prompt_draft_json: dict | None = None
+    refmods_json: list | None = None
 
     model_config = {"from_attributes": True}
 
