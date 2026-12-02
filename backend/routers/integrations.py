@@ -61,7 +61,8 @@ async def get_vastai_offers(
     try:
         offers = await asyncio.to_thread(lambda: vm.VastClient(key or "").search_offers(
             max(min_vram_mb, 1), limit=3, gpu_names=names or None, min_reliability=s.VASTAI_MIN_RELIABILITY,
-            min_disk_gb=s.VASTAI_DISK_GB, verified_only=s.VASTAI_VERIFIED_ONLY))
+            min_disk_gb=s.VASTAI_DISK_GB, verified_only=s.VASTAI_VERIFIED_ONLY,
+            min_inet_down_mbps=s.VASTAI_MIN_INET_DOWN_MBPS))
     except vm.VastError as exc:
         raise_api_error(409 if exc.error_code == "vastai_not_configured" else 503, exc.error_code, exc.message)
     items = []

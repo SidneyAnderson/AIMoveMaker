@@ -184,12 +184,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             if log.get("account_key_added") is not False and log.get("account_key_added") is not True:
                 raise
             log["instance_key_attach"] = f"failed: {exc.error_code}"   # the account key already covers it
-        target = vm.ssh_target(inst, key_path)
-        log["ssh"] = "direct" if target.host != inst.get("ssh_host") else "proxy"
         root = s.VASTAI_REMOTE_ROOT
         # Non-interactive SSH does not load the image's conda PATH, so every command sets it.
         path = f"export PATH={s.VASTAI_REMOTE_PATH}:$PATH && " if s.VASTAI_REMOTE_PATH else ""
-        log["ssh_tries"] = vm.wait_for_ssh(target, run)
+        target, log["ssh_tries"] = vm.wait_for_ssh(vm.ssh_targets(inst, key_path), run, timeout_s=s.VASTAI_SSH_WAIT_S)
+        log["ssh"] = "direct" if target.host != inst.get("ssh_host") else "proxy"
         # Wait for the onstart script (ffmpeg, rsync) to finish.
         vm.remote_command(target, "for i in $(seq 1 180); do test -f /root/.aimm_ready && exit 0; sleep 5; done; "
                                   "exit 1", run)

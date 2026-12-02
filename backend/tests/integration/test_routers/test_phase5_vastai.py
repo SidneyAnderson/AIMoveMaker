@@ -44,6 +44,10 @@ def test_client_search_create_wait_destroy():
         o = vm.VastOffer("1", "RTX 5090", 32607, 1, "13.0", 0.621, 0.99, storage_cost_per_gb_month=0.63)
         assert abs(o.hourly_with_disk(120) - 0.7246) < 0.001
         assert abs(o.estimate_usd(120, disk_gb=120) - 1.449) < 0.005
+        # Hosts with a slow or broken network are filtered out (fifth live run: SSH never opened)
+        c.search_offers(30000, limit=3, min_inet_down_mbps=500)
+        assert json.loads(search.calls[1].request.content)["inet_down"] == {"gte": 500.0}
+        assert "inet_down" not in sent
 
         mock.put(f"{API}/asks/11/").mock(return_value=httpx.Response(405))
         mock.post(f"{API}/asks/11/").mock(return_value=httpx.Response(200, json={"success": True,
@@ -269,7 +273,8 @@ def test_budget_runner_limits_each_command():
 
 
 def test_wait_for_ssh_retries_until_the_server_answers():
-    """A running instance may refuse SSH for a while (fourth live run): retry on ssh's own exit code 255."""
+    """A running instance may refuse SSH for a while (fourth live run): retry on ssh's own exit code 255, on the
+    direct address first and then through the proxy."""
     answers = [255, 255, 0]
     probes, naps = [], []
 
@@ -277,12 +282,24 @@ def test_wait_for_ssh_retries_until_the_server_answers():
         probes.append(args)
         return subprocess.CompletedProcess(args, answers.pop(0), "", "ssh: connect to host x port 1: Connection refused")
     target = vm.SshTarget(host="203.0.113.7", port=41022, key_path="/k")
-    assert vm.wait_for_ssh(target, run, sleep=naps.append) == 3 and len(naps) == 2
+    assert vm.wait_for_ssh(target, run, sleep=naps.append) == (target, 3) and len(naps) == 2
     assert probes[0][-2:] == ["root@203.0.113.7", "true"] and "ConnectTimeout=10" in probes[0]
     with pytest.raises(vm.VastError) as exc:
         vm.wait_for_ssh(target, lambda a: subprocess.CompletedProcess(a, 255, "", "Connection refused"),
                         timeout_s=-1, sleep=naps.append)
     assert exc.value.error_code == "vastai_instance_failed" and "Connection refused" in exc.value.message
+    assert "Pick another offer" in exc.value.message
+
+    # Direct refuses, the proxy answers: the proxy target is the one the job uses
+    both = vm.ssh_targets({"public_ipaddr": "203.0.113.7", "ports": {"22/tcp": [{"HostPort": "41022"}]},
+                           "ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")
+    assert [t.host for t in both] == ["203.0.113.7", "ssh5.vast.ai"]
+    assert len(vm.ssh_targets({"ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")) == 1
+
+    def proxy_only(args):
+        return subprocess.CompletedProcess(args, 0 if "root@ssh5.vast.ai" in args else 255, "", "Connection refused")
+    chosen, rounds = vm.wait_for_ssh(both, proxy_only, sleep=naps.append)
+    assert (chosen.host, chosen.port, rounds) == ("ssh5.vast.ai", 2200, 1)
 
 
 @pytest.mark.asyncio

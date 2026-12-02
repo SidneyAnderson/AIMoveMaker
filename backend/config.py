@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     VASTAI_GPU_NAMES: str = "RTX 5090"
     VASTAI_MIN_RELIABILITY: float = 0.98
     VASTAI_VERIFIED_ONLY: bool = True
+    VASTAI_MIN_INET_DOWN_MBPS: int = 500   # hosts with a slow or broken network never finish their own setup
+    VASTAI_SSH_WAIT_S: int = 300           # how long a running instance may take to open SSH before it is destroyed
     # Hard spend cap per burst job in USD: every remote step stops when hourly rate x elapsed time would pass it,
     # and the instance is destroyed (owner cap of December 2, 2026).
     VASTAI_MAX_USD_PER_JOB: float = 10.0
