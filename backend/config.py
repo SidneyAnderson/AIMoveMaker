@@ -38,12 +38,19 @@ class Settings(BaseSettings):
     # Library roots that API paths (scan roots, import paths) must sit under (INSTALL-06). Comma separated.
     LIBRARY_ALLOWED_ROOTS: str = ""
 
+    # Shared provider secrets (v1.4 A4.5): Admin-managed env file (mode 0600, on the Linux filesystem under WSL)
+    # and the per-user override directory.
+    ADMIN_ENV_FILE: str = ".env"
+    USER_SECRETS_DIR: str = "~/.config/aimoviemaker/user_secrets"
+
     # GPU mutex (v1.4 QUEUE-03): lock TTL, heartbeat interval, and how long a task waits to acquire.
     GPU_MUTEX_TTL_S: int = 120
     GPU_MUTEX_HEARTBEAT_S: int = 30
     GPU_MUTEX_WAIT_S: int = 3600
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # extra="ignore": the Admin .env also holds provider secrets (CIVITAI_API_KEY, HF_TOKEN, ...) that are read
+    # through backend/secrets_store.py, not as Settings fields (v1.4 A4.5).
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
 
 @lru_cache

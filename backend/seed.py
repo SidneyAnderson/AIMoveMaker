@@ -106,6 +106,13 @@ async def run_seed():
         else:
             print("All global settings already exist, skipping.")
 
+        # v1.4 SECRET-01/02: move any v1 secret values out of the Setting table into the Admin .env.
+        from backend.services.settings_service import move_setting_secrets_to_env
+
+        moved = await move_setting_secrets_to_env(session)
+        if moved:
+            print(f"Moved {moved} secret value(s) from the database to the Admin .env (values not shown).")
+
         # MiniMax H3 pack from Phase 0 results (v1.5). Safe to re-run after the owner re-runs Phase 0.
         from backend.h3_registry import seed_h3_registry
 

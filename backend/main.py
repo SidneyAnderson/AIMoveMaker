@@ -73,6 +73,7 @@ def create_app() -> FastAPI:
         projects,
         prompt_history,
         prompt_templates,
+        secrets,
         settings,
         hardware,
         snapshots,
@@ -103,6 +104,7 @@ def create_app() -> FastAPI:
     api.include_router(model_registry.router)
     api.include_router(lora_registry.router)
     api.include_router(integrations.router)
+    api.include_router(secrets.router)  # before settings: /settings/secrets is not a setting key
     api.include_router(settings.router)
     api.include_router(snapshots.router)
     api.include_router(notifications.router)

@@ -8,7 +8,7 @@ from backend.database import get_db
 from backend.dependencies import require_admin
 from backend.models.user import User
 from backend.schemas.settings import SettingListResponse, SettingResponse, SettingUpdate
-from backend.services.settings_service import list_settings, update_setting
+from backend.services.settings_service import list_settings, secret_is_set, update_setting
 
 router = APIRouter(prefix="/settings", tags=["Settings"])
 
@@ -27,7 +27,7 @@ async def list_settings_endpoint(
                 value_type=s.value_type, scope=s.scope,
                 scope_id=s.scope_id, description=s.description,
                 is_secret=s.is_secret,
-                is_set=bool(s.value) if s.is_secret else False,
+                is_set=secret_is_set(s) if s.is_secret else False,
                 updated_by=s.updated_by, updated_at=s.updated_at,
             )
             for s in settings
@@ -50,6 +50,6 @@ async def update_setting_endpoint(
         value_type=s.value_type, scope=s.scope,
         scope_id=s.scope_id, description=s.description,
         is_secret=s.is_secret,
-        is_set=bool(s.value) if s.is_secret else False,
+        is_set=secret_is_set(s) if s.is_secret else False,
         updated_by=s.updated_by, updated_at=s.updated_at,
     )
