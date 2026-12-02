@@ -126,7 +126,8 @@ def _mock_vast(mock, dph=0.62):
     mock.get(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"instances": {
         "actual_status": "running", "ssh_host": "ssh9.vast.ai", "ssh_port": 4022, "dph_total": dph,
         "gpu_name": "RTX 5090", "num_gpus": 1}}))
-    mock.post(f"{API}/instances/901/ssh").mock(return_value=httpx.Response(200, json={"success": True}))
+    mock.post(f"{API}/instances/901/ssh", name="attach").mock(
+        return_value=httpx.Response(200, json={"success": True}))
     mock.get(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"ssh_keys": []}))
     mock.get(f"{API}/instances/").mock(return_value=httpx.Response(200, json={"instances": []}))  # gone after destroy
     mock.post(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"success": True}))
@@ -169,7 +170,11 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
         with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
             out = execute_vast_job(s, *sent["args"], client=vm.VastClient("vast-key"), run=inst,
                                    sleep=lambda _: None)
+        attached = mock["attach"].called
     assert out == {"status": "done", "instance_id": "901"} and delete.called
+    # The account key is enough; the per-instance attach is a fallback only (sixth live run: it left the host's
+    # authorized_keys file in a state the SSH server refused).
+    assert attached is False
     # Only what the route needs travels: the code, one generator checkpoint and the text encoder; the H3 VAEs and
     # configs come from Hugging Face on the instance, without the bf16 transformer and text-encoder weights.
     pushed = [a[-2] for a in inst.rsync_args if "@" not in a[-2]]
@@ -250,6 +255,48 @@ async def test_burst_failure_destroys_instance(client, db_session, test_engine, 
                                    client=vm.VastClient("vast-key"), run=inst, sleep=lambda _: None, budget_usd=0.0)
     assert out == {"status": "failed", "error_code": "vastai_budget_exceeded"} and delete.called
     assert inst.calls == []
+
+    # SSH refuses the account key: the per-instance attach is the second chance, and the job goes on from there
+    class RefusesUntilAttached(FakeInstance):
+        unlocked = False
+
+        def __call__(self, args):
+            if args[0] == "ssh" and args[-1] == "true" and not self.unlocked:
+                return subprocess.CompletedProcess(args, 255, "", "root@host: Permission denied (publickey).")
+            return super().__call__(args)
+
+    job3 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job3)
+    await db_session.commit()
+    monkeypatch.setattr(get_settings(), "VASTAI_SSH_WAIT_S", -1)   # one round per wait
+    locked = RefusesUntilAttached([], fail_remote=True)
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock)
+
+        def attach(request):
+            locked.unlocked = True
+            return httpx.Response(200, json={"success": True})
+        mock["attach"].mock(side_effect=attach)
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job3.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=locked, sleep=lambda _: None)
+    assert out["error_code"] == "vastai_remote_failed" and delete.called   # got past SSH, to the remote job itself
+    await db_session.refresh(job3)
+    assert job3.route_trace["vastai"]["instance_key_attach"] == "used (second chance)"
+
+    # Still refused after the second chance: the job fails as an unusable host and the instance is destroyed
+    job4 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job4)
+    await db_session.commit()
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock)
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job4.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=RefusesUntilAttached([]),
+                                   sleep=lambda _: None)
+    assert out == {"status": "failed", "error_code": "vastai_instance_failed"} and delete.called
 
 
 def test_budget_runner_limits_each_command():

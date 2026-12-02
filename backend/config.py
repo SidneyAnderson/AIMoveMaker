@@ -85,7 +85,13 @@ class Settings(BaseSettings):
     VASTAI_IMAGE: str = "pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime"
     # onstart installs ffmpeg and rsync, then touches the ready marker the worker waits for. The Python packages
     # are installed over SSH from requirements/h3.txt after the code is pushed, so the versions are the pinned ones.
-    VASTAI_ONSTART: str = "apt-get update -qq && apt-get install -y -qq ffmpeg rsync && touch /root/.aimm_ready"
+    # Runs as root when the container starts. The first part repairs the owner and mode of root's SSH key file for the
+    # first five minutes: on the sixth and seventh live runs (December 2, 2026) a host that reused its prepared image
+    # refused the key with "bad ownership or modes for file /root/.ssh/authorized_keys". Then ffmpeg and rsync.
+    VASTAI_ONSTART: str = (
+        "(for i in $(seq 1 30); do chown root:root /root/.ssh /root/.ssh/authorized_keys; chmod 700 /root/.ssh; "
+        "chmod 600 /root/.ssh/authorized_keys; sleep 10; done) >/dev/null 2>&1 & "
+        "apt-get update -qq && apt-get install -y -qq ffmpeg rsync && touch /root/.aimm_ready")
     VASTAI_DISK_GB: int = 120
     # How long to wait for a rented instance to finish pulling the image. Vast.ai does not bill GPU time while an
     # instance is loading, so waiting is cheap; the first live attempt (December 2, 2026) needed more than 15 minutes.

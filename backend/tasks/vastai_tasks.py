@@ -178,16 +178,32 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         log.update(instance_id=instance_id, gpu_name=inst.get("gpu_name"), num_gpus=inst.get("num_gpus"),
                    dph_total=dph, budget_usd=budget)
         run = vm.budget_runner(run, started, dph, budget)  # every remote step stops at the spend cap
-        try:
+        # The key registered on the account is installed by the host when the instance is created. The per-instance
+        # attach is only a fallback: on the sixth live run (an instance that started in seconds) the SSH server
+        # refused the key with "bad ownership or modes for file /root/.ssh/authorized_keys", and the attach call
+        # landing during the host's own SSH setup is the likely cause. So attach only when the account key could
+        # not be registered, or as a second chance after the first wait fails.
+        account_key_ok = log.get("account_key_added") in (True, False)
+        if not account_key_ok:
             client.attach_ssh_key(instance_id, public_key)
-        except vm.VastError as exc:
-            if log.get("account_key_added") is not False and log.get("account_key_added") is not True:
-                raise
-            log["instance_key_attach"] = f"failed: {exc.error_code}"   # the account key already covers it
+            log["instance_key_attach"] = "used (account key not registered)"
         root = s.VASTAI_REMOTE_ROOT
         # Non-interactive SSH does not load the image's conda PATH, so every command sets it.
         path = f"export PATH={s.VASTAI_REMOTE_PATH}:$PATH && " if s.VASTAI_REMOTE_PATH else ""
-        target, log["ssh_tries"] = vm.wait_for_ssh(vm.ssh_targets(inst, key_path), run, timeout_s=s.VASTAI_SSH_WAIT_S)
+        targets = vm.ssh_targets(inst, key_path)
+        try:
+            target, log["ssh_tries"] = vm.wait_for_ssh(targets, run, timeout_s=s.VASTAI_SSH_WAIT_S, sleep=sleep)
+        except vm.VastError:
+            if not account_key_ok:
+                raise
+            try:
+                client.attach_ssh_key(instance_id, public_key)
+            except vm.VastError as exc:
+                log["instance_key_attach"] = f"failed: {exc.error_code}"
+                raise
+            log["instance_key_attach"] = "used (second chance)"
+            target, log["ssh_tries"] = vm.wait_for_ssh(targets, run, timeout_s=min(120, s.VASTAI_SSH_WAIT_S),
+                                                       sleep=sleep)
         log["ssh"] = "direct" if target.host != inst.get("ssh_host") else "proxy"
         # Wait for the onstart script (ffmpeg, rsync) to finish.
         vm.remote_command(target, "for i in $(seq 1 180); do test -f /root/.aimm_ready && exit 0; sleep 5; done; "
