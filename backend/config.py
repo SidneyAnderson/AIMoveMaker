@@ -82,7 +82,10 @@ class Settings(BaseSettings):
     # is the Admin's own (private key path, with `.pub` beside it); the app never creates keys. The image and onstart
     # script prepare the instance's Python environment (owner review: no image is measured yet).
     VASTAI_SSH_KEY_PATH: str = ""
-    VASTAI_IMAGE: str = "pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime"
+    # Vast.ai's own base image (2.5 GB, Python 3.11 in /venv/main). Its layers are cached on many hosts, so it starts
+    # in a minute or two. The pytorch/pytorch runtime image (about 8 GB) took 20 to 40 minutes or more to pull on
+    # three hosts on December 2, 2026 and those attempts never started. The H3 requirements install torch themselves.
+    VASTAI_IMAGE: str = "vastai/base-image:cuda-12.9-mini-py311-2026-11-20"
     # onstart installs ffmpeg and rsync, then touches the ready marker the worker waits for. The Python packages
     # are installed over SSH from requirements/h3.txt after the code is pushed, so the versions are the pinned ones.
     # Runs as root when the container starts. The first part repairs the owner and mode of root's SSH key file for the
@@ -97,8 +100,8 @@ class Settings(BaseSettings):
     # instance is loading, so waiting is cheap; the first live attempt (December 2, 2026) needed more than 15 minutes.
     VASTAI_START_TIMEOUT_S: float = 2400.0
     VASTAI_REMOTE_ROOT: str = "/workspace/aimm"
-    VASTAI_REMOTE_PYTHON: str = "python"
-    VASTAI_REMOTE_PATH: str = "/opt/conda/bin"   # where the pytorch image keeps python, pip and hf
+    VASTAI_REMOTE_PYTHON: str = "/venv/main/bin/python"
+    VASTAI_REMOTE_PATH: str = "/venv/main/bin"   # where the Vast base image keeps python, pip and hf
     # Offer search (Phase 5 live prep): H3 with NVFP4 weights is measured only on the RTX 5090, so offers default to
     # that GPU on verified, reliable hosts. Empty VASTAI_GPU_NAMES searches every GPU with enough VRAM (v1 9.5).
     VASTAI_GPU_NAMES: str = "RTX 5090"
