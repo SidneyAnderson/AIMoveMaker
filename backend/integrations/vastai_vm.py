@@ -49,16 +49,24 @@ class VastOffer:
     inet_down_cost_per_gb: float = 0.0   # per GB the instance receives (our uploads, its own downloads)
     disk_gb: float = 0.0
     location: str = ""
+    storage_cost_per_gb_month: float = 0.0   # the host's disk price; the rented disk is billed on top of dph_total
+    inet_down_mbps: float = 0.0   # the host's measured download speed (it fetches packages and part of the model)
+    inet_up_mbps: float = 0.0
+
+    def hourly_with_disk(self, disk_gb: float) -> float:
+        """What the instance actually bills per hour: the offer's rate plus storage for the disk we ask for. The
+        first live run (December 2, 2026) billed $0.724/h on an offer listed at $0.621/h with a 120 GB disk."""
+        return self.price_per_hr_usd + self.storage_cost_per_gb_month * disk_gb / 730.0
 
     def as_dict(self) -> dict:
         return {"instance_id": self.offer_id, "gpu_name": self.gpu_name, "gpu_ram_mb": self.gpu_ram_mb,
                 "num_gpus": self.num_gpus, "cuda_version": self.cuda_version,
                 "price_per_hr_usd": self.price_per_hr_usd, "reliability": self.reliability,
-                "location": self.location}
+                "location": self.location, "inet_down_mbps": round(self.inet_down_mbps)}
 
-    def estimate_usd(self, minutes: float, gb_in: float = 0.0, gb_out: float = 0.0) -> float:
-        """Hourly rate times the estimated duration, plus the host's bandwidth charges (v1 6.4.1 estimate)."""
-        return round(self.price_per_hr_usd * minutes / 60 + gb_in * self.inet_down_cost_per_gb
+    def estimate_usd(self, minutes: float, gb_in: float = 0.0, gb_out: float = 0.0, disk_gb: float = 0.0) -> float:
+        """Hourly rate (with disk storage) times the estimated duration, plus the host's bandwidth charges."""
+        return round(self.hourly_with_disk(disk_gb) * minutes / 60 + gb_in * self.inet_down_cost_per_gb
                      + gb_out * self.inet_up_cost_per_gb, 4)
 
 
@@ -86,7 +94,7 @@ class VastClient:
 
     def search_offers(self, min_vram_mb: int, min_cuda: float = 12.8, limit: int = 3,
                       gpu_names: list[str] | None = None, min_reliability: float = 0.0, min_disk_gb: float = 0.0,
-                      verified_only: bool = False) -> list[VastOffer]:
+                      verified_only: bool = False, min_inet_down_mbps: float = 0.0) -> list[VastOffer]:
         """v1 9.5: gpu_ram >= min_vram, cuda >= min_cuda, rentable, cheapest first. The optional filters narrow the
         search to hosts worth renting for H3 (the measured GPU, reliable, verified, enough disk)."""
         body = {"gpu_ram": {"gte": int(min_vram_mb)}, "cuda_max_good": {"gte": min_cuda},
@@ -99,6 +107,10 @@ class VastClient:
             body["disk_space"] = {"gte": min_disk_gb}
         if verified_only:
             body["verified"] = {"eq": True}
+        if min_inet_down_mbps:
+            # A host with a slow or broken network never finishes its own setup (fifth live run: DNS failures, SSH
+            # never opened) and makes a 50 GB job slow and costly.
+            body["inet_down"] = {"gte": float(min_inet_down_mbps)}
         offers = self._call("POST", "/bundles/", json=body).get("offers") or []
         return [VastOffer(offer_id=str(o["id"]), gpu_name=str(o.get("gpu_name", "")),
                           gpu_ram_mb=int(o.get("gpu_ram") or 0), num_gpus=int(o.get("num_gpus") or 1),
@@ -106,7 +118,9 @@ class VastClient:
                           reliability=float(o.get("reliability2", o.get("reliability", 0)) or 0),
                           inet_up_cost_per_gb=float(o.get("inet_up_cost") or 0),
                           inet_down_cost_per_gb=float(o.get("inet_down_cost") or 0),
-                          disk_gb=float(o.get("disk_space") or 0), location=str(o.get("geolocation") or ""))
+                          disk_gb=float(o.get("disk_space") or 0), location=str(o.get("geolocation") or ""),
+                          storage_cost_per_gb_month=float(o.get("storage_cost") or 0),
+                          inet_down_mbps=float(o.get("inet_down") or 0), inet_up_mbps=float(o.get("inet_up") or 0))
                 for o in offers[:limit]]
 
     def create_instance(self, offer_id: str, image: str, disk_gb: int, onstart: str = "", label: str = "") -> str:
@@ -118,6 +132,25 @@ class VastClient:
 
     def show_instance(self, instance_id: str) -> dict:
         return self._call("GET", f"/instances/{instance_id}/").get("instances") or {}
+
+    def list_instances(self) -> list[dict]:
+        """Every instance on the account, in any state. Anything listed here is costing money (storage at least)."""
+        out = self._call("GET", "/instances/").get("instances") or []
+        return out if isinstance(out, list) else [out]
+
+    def register_account_key(self, public_key: str) -> bool:
+        """Add the public key to the account if it is not there yet (Vast's docs: keys must be registered before an
+        instance is created). Returns True when it was added now. Listing is best effort: its shape is undocumented
+        on the pages read, so a failed or unreadable list falls through to the add call."""
+        body = public_key.split()[1] if len(public_key.split()) > 1 else public_key
+        try:
+            listed = self._call("GET", "/ssh/")
+            if body in json.dumps(listed):
+                return False
+        except VastError:
+            pass
+        self._call("POST", "/ssh/", json={"ssh_key": public_key})
+        return True
 
     def attach_ssh_key(self, instance_id: str, public_key: str) -> None:
         self._call("POST", f"/instances/{instance_id}/ssh", json={"ssh_key": public_key})
@@ -181,6 +214,15 @@ def ssh_target(inst: dict, key_path: str) -> "SshTarget":
     return SshTarget(host=inst["ssh_host"], port=int(inst["ssh_port"]), key_path=key_path)
 
 
+def ssh_targets(inst: dict, key_path: str) -> list["SshTarget"]:
+    """Every way in, best first: direct SSH, then Vast's proxy."""
+    first = ssh_target(inst, key_path)
+    out = [first]
+    if inst.get("ssh_host") and inst.get("ssh_port") and first.host != inst["ssh_host"]:
+        out.append(SshTarget(host=inst["ssh_host"], port=int(inst["ssh_port"]), key_path=key_path))
+    return out
+
+
 @dataclass
 class SshTarget:
     host: str
@@ -236,6 +278,31 @@ def pull(target: SshTarget, remote_path: str, local_dir: str, run: Runner = _def
     if r.returncode != 0:
         raise VastError("vastai_transfer_failed", "rsync from the instance failed.")
     return Transfer(paths=[local_dir], bytes=tree_size([local_dir]), seconds=round(time.time() - t0, 1))
+
+
+def wait_for_ssh(targets: "SshTarget | list[SshTarget]", run: Runner = _default_runner, timeout_s: float = 300,
+                 poll_s: float = 10, sleep: Callable[[float], None] = time.sleep) -> "tuple[SshTarget, int]":
+    """An instance can report `running` before its SSH server accepts connections: the host installs and starts SSH
+    inside the container after it starts (fourth live run, December 2, 2026: "Connection refused" 40 seconds in), and
+    a host with a broken network never gets there (fifth run). ssh exits 255 for its own connection and authentication
+    errors, so each round tries every target (direct first, then the proxy) and retries on 255 until the window
+    closes. Returns the target that answered and the number of rounds."""
+    targets = targets if isinstance(targets, list) else [targets]
+    deadline = time.monotonic() + timeout_s
+    rounds = 0
+    while True:
+        rounds += 1
+        for target in targets:
+            base = target.ssh_base()
+            r = run([*base[:-1], "-o", "ConnectTimeout=10", base[-1], "true"])
+            if r.returncode != 255:
+                return target, rounds
+        if time.monotonic() > deadline:
+            tail = (r.stderr or "").strip().splitlines()[-1:]
+            raise VastError("vastai_instance_failed",
+                            "The host never opened SSH (its own setup did not finish), so the instance was not "
+                            "usable. Pick another offer. " + " ".join(tail)[:200])
+        sleep(poll_s)
 
 
 def remote_command(target: SshTarget, command: str, run: Runner = _default_runner) -> list[dict]:

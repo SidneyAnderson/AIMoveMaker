@@ -40,6 +40,14 @@ def test_client_search_create_wait_destroy():
         assert sent["gpu_ram"] == {"gte": 30000} and sent["order"] == [["dph_total", "asc"]]
         assert search.calls[0].request.headers["Authorization"] == "Bearer secret-key"
         assert [o.offer_id for o in offers] == ["11", "12"] and offers[0].price_per_hr_usd == 0.62
+        # The billed rate includes storage for the rented disk (seen live: $0.621/h listed, $0.724/h billed)
+        o = vm.VastOffer("1", "RTX 5090", 32607, 1, "13.0", 0.621, 0.99, storage_cost_per_gb_month=0.63)
+        assert abs(o.hourly_with_disk(120) - 0.7246) < 0.001
+        assert abs(o.estimate_usd(120, disk_gb=120) - 1.449) < 0.005
+        # Hosts with a slow or broken network are filtered out (fifth live run: SSH never opened)
+        c.search_offers(30000, limit=3, min_inet_down_mbps=500)
+        assert json.loads(search.calls[1].request.content)["inet_down"] == {"gte": 500.0}
+        assert "inet_down" not in sent
 
         mock.put(f"{API}/asks/11/").mock(return_value=httpx.Response(405))
         mock.post(f"{API}/asks/11/").mock(return_value=httpx.Response(200, json={"success": True,
@@ -90,15 +98,15 @@ class FakeInstance:
             return subprocess.CompletedProcess(args, 0, "", "")
         command = args[-1]
         self.commands.append(command)
-        if "pip install" in command:
+        if "pip install" in command or "import backend.remote_run" in command:
             return subprocess.CompletedProcess(args, 0, "", "")
-        if command.startswith("hf download"):
+        if "hf download" in command:
             Path(command.split("--local-dir ")[1].split(" ")[0]).mkdir(parents=True, exist_ok=True)
             return subprocess.CompletedProcess(args, 0, "", "")
         if command.startswith("mkdir -p"):
             Path(command.split(" ", 2)[2].strip("'")).mkdir(parents=True, exist_ok=True)
             return subprocess.CompletedProcess(args, 0, "", "")
-        if "aimm_ready" in command:
+        if "aimm_ready" in command or command == "true":   # onstart wait; SSH readiness probe
             return subprocess.CompletedProcess(args, 0, "", "")
         if "backend.remote_run" in command:
             if self.fail_remote:
@@ -118,7 +126,11 @@ def _mock_vast(mock, dph=0.62):
     mock.get(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"instances": {
         "actual_status": "running", "ssh_host": "ssh9.vast.ai", "ssh_port": 4022, "dph_total": dph,
         "gpu_name": "RTX 5090", "num_gpus": 1}}))
-    mock.post(f"{API}/instances/901/ssh").mock(return_value=httpx.Response(200, json={"success": True}))
+    mock.post(f"{API}/instances/901/ssh", name="attach").mock(
+        return_value=httpx.Response(200, json={"success": True}))
+    mock.get(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"ssh_keys": []}))
+    mock.get(f"{API}/instances/").mock(return_value=httpx.Response(200, json={"instances": []}))  # gone after destroy
+    mock.post(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"success": True}))
     return mock.delete(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"success": True}))
 
 
@@ -158,16 +170,39 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
         with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
             out = execute_vast_job(s, *sent["args"], client=vm.VastClient("vast-key"), run=inst,
                                    sleep=lambda _: None)
+        attached = mock["attach"].called
     assert out == {"status": "done", "instance_id": "901"} and delete.called
+    # The account key is enough; the per-instance attach is a fallback only (sixth live run: it left the host's
+    # authorized_keys file in a state the SSH server refused).
+    assert attached is False
     # Only what the route needs travels: the code, one generator checkpoint and the text encoder; the H3 VAEs and
     # configs come from Hugging Face on the instance, without the bf16 transformer and text-encoder weights.
     pushed = [a[-2] for a in inst.rsync_args if "@" not in a[-2]]
     ckpts = [p for p in pushed if p.endswith("modelopt_nvfp4.pth")]
     assert len(ckpts) == 2 and any("transformer-modelopt-nvfp4-turbo4" in p for p in ckpts)
     assert not any("MiniMax-H3" in p and not p.endswith(".pth") for p in pushed)
-    hf = next(c for c in inst.commands if c.startswith("hf download"))
-    assert "MiniMaxAI/MiniMax-H3" in hf and "'transformer/*.safetensors'" in hf and "'text_encoder/*.safetensors'" in hf
+    hf = next(c for c in inst.commands if "hf download" in c)
+    assert hf.startswith("export PATH=/opt/conda/bin:$PATH && ")  # non-interactive SSH needs the conda PATH
+    assert "MiniMaxAI/MiniMax-H3" in hf
+    # One --exclude per pattern: after a single flag the CLI reads further values as files to download and ignores
+    # the exclude, which fetched the 125 GB of bf16 weights on the third live run.
+    from backend.tasks.vastai_tasks import H3_MODEL_EXCLUDES, H3_MODEL_INCLUDES
+    for pattern in H3_MODEL_EXCLUDES:
+        assert f"--exclude '{pattern}'" in hf
+    assert hf.count("--exclude") == len(H3_MODEL_EXCLUDES) >= 3
+    # An allow-list as well: the repository also holds FL2VA/ and Ref2VA/ folders (144 GB each) that a deny-list
+    # alone let through on the eighth live run. Only top-level Diffusers pieces are named, never a bare wildcard.
+    for pattern in H3_MODEL_INCLUDES:
+        assert f"--include '{pattern}'" in hf
+    assert hf.count("--include") == len(H3_MODEL_INCLUDES) and "'vae/*'" in hf
+    assert not any(p.startswith("*") or p.startswith(("FL2VA", "Ref2VA")) for p in H3_MODEL_INCLUDES)
     assert any("pip install" in c and "requirements/h3.txt" in c for c in inst.commands)
+    order = [next(i for i, c in enumerate(inst.commands) if key in c)
+             for key in ("pip install", "import backend.remote_run", "hf download", "-m backend.remote_run")]
+    assert order == sorted(order)   # the import check runs before any large transfer
+    first_big = next(i for i, a in enumerate(inst.calls) if a[0] == "rsync" and a[-2].endswith(".pth"))
+    check = next(i for i, a in enumerate(inst.calls) if a[0] == "ssh" and "import backend.remote_run" in a[-1])
+    assert check < first_big
     assert log and log[-1]["partition"] == "fl2va" and log[-1]["prompt"] == "a lighthouse"
     ssh_calls = [c for c in inst.calls if c[0] == "ssh"]
     assert all("-i" in c and str(key) in c and "BatchMode=yes" in c for c in ssh_calls)
@@ -176,6 +211,7 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     assert (row.status, row.vastai_instance_id) == ("done", "901") and row.cost_actual_usd is not None
     trace = row.route_trace
     assert trace["tool_id"] == "h3.fl2va.t2va" and trace["vastai"]["destroyed"] is True
+    assert trace["vastai"]["account_key_added"] is True  # the key is registered before the instance is created
     assert trace["vastai"]["transfer_up_mb"] >= 0 and "transfer_down_s" in trace["vastai"]
     c = await db_session.get(VideoClip, clip["id"])
     await db_session.refresh(c)
@@ -226,6 +262,48 @@ async def test_burst_failure_destroys_instance(client, db_session, test_engine, 
     assert out == {"status": "failed", "error_code": "vastai_budget_exceeded"} and delete.called
     assert inst.calls == []
 
+    # SSH refuses the account key: the per-instance attach is the second chance, and the job goes on from there
+    class RefusesUntilAttached(FakeInstance):
+        unlocked = False
+
+        def __call__(self, args):
+            if args[0] == "ssh" and args[-1] == "true" and not self.unlocked:
+                return subprocess.CompletedProcess(args, 255, "", "root@host: Permission denied (publickey).")
+            return super().__call__(args)
+
+    job3 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job3)
+    await db_session.commit()
+    monkeypatch.setattr(get_settings(), "VASTAI_SSH_WAIT_S", -1)   # one round per wait
+    locked = RefusesUntilAttached([], fail_remote=True)
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock)
+
+        def attach(request):
+            locked.unlocked = True
+            return httpx.Response(200, json={"success": True})
+        mock["attach"].mock(side_effect=attach)
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job3.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=locked, sleep=lambda _: None)
+    assert out["error_code"] == "vastai_remote_failed" and delete.called   # got past SSH, to the remote job itself
+    await db_session.refresh(job3)
+    assert job3.route_trace["vastai"]["instance_key_attach"] == "used (second chance)"
+
+    # Still refused after the second chance: the job fails as an unusable host and the instance is destroyed
+    job4 = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", source_entity_type="videoclip",
+               source_entity_id=clip["id"], gpu_target="vastai", user_ack=True)
+    db_session.add(job4)
+    await db_session.commit()
+    with respx.mock(assert_all_called=False) as mock:
+        delete = _mock_vast(mock)
+        with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+            out = execute_vast_job(s, job4.id, "minimax_h3", "generate_shot", request, "11",
+                                   client=vm.VastClient("vast-key"), run=RefusesUntilAttached([]),
+                                   sleep=lambda _: None)
+    assert out == {"status": "failed", "error_code": "vastai_instance_failed"} and delete.called
+
 
 def test_budget_runner_limits_each_command():
     import time
@@ -245,3 +323,122 @@ def test_budget_runner_limits_each_command():
                             "ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")
     assert (direct.host, direct.port) == ("203.0.113.7", 41022)
     assert vm.ssh_target({"ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k").host == "ssh5.vast.ai"
+
+
+def test_wait_for_ssh_retries_until_the_server_answers():
+    """A running instance may refuse SSH for a while (fourth live run): retry on ssh's own exit code 255, on the
+    direct address first and then through the proxy."""
+    answers = [255, 255, 0]
+    probes, naps = [], []
+
+    def run(args):
+        probes.append(args)
+        return subprocess.CompletedProcess(args, answers.pop(0), "", "ssh: connect to host x port 1: Connection refused")
+    target = vm.SshTarget(host="203.0.113.7", port=41022, key_path="/k")
+    assert vm.wait_for_ssh(target, run, sleep=naps.append) == (target, 3) and len(naps) == 2
+    assert probes[0][-2:] == ["root@203.0.113.7", "true"] and "ConnectTimeout=10" in probes[0]
+    with pytest.raises(vm.VastError) as exc:
+        vm.wait_for_ssh(target, lambda a: subprocess.CompletedProcess(a, 255, "", "Connection refused"),
+                        timeout_s=-1, sleep=naps.append)
+    assert exc.value.error_code == "vastai_instance_failed" and "Connection refused" in exc.value.message
+    assert "Pick another offer" in exc.value.message
+
+    # Direct refuses, the proxy answers: the proxy target is the one the job uses
+    both = vm.ssh_targets({"public_ipaddr": "203.0.113.7", "ports": {"22/tcp": [{"HostPort": "41022"}]},
+                           "ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")
+    assert [t.host for t in both] == ["203.0.113.7", "ssh5.vast.ai"]
+    assert len(vm.ssh_targets({"ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")) == 1
+
+    def proxy_only(args):
+        return subprocess.CompletedProcess(args, 0 if "root@ssh5.vast.ai" in args else 255, "", "Connection refused")
+    chosen, rounds = vm.wait_for_ssh(both, proxy_only, sleep=naps.append)
+    assert (chosen.host, chosen.port, rounds) == ("ssh5.vast.ai", 2200, 1)
+
+
+@pytest.mark.asyncio
+async def test_paid_connections_terminate_and_reap(client, db_session, h3_profile, tmp_path, monkeypatch):
+    """Owner rule (December 2, 2026): paid connections are visible, can be terminated, and are never left behind."""
+    import time
+
+    from backend import secrets_store
+    from backend.tests.conftest import act_as
+
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    resp = await client.get("/api/integrations/paid-connections")
+    assert resp.status_code == 200 and resp.json()["configured"] is False and resp.json()["connections"] == []
+
+    monkeypatch.setattr(secrets_store, "resolve", lambda k, u=None: ("vast-key", "server_env") if k == "VASTAI_API_KEY"
+                        else (None, "unset"))
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="x")
+    running = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", gpu_target="vastai",
+                  source_entity_type="videoclip", source_entity_id=clip["id"], status="running", user_ack=True,
+                  vastai_instance_id="501")
+    finished = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", gpu_target="vastai",
+                   source_entity_type="videoclip", source_entity_id=clip["id"], status="failed", user_ack=True,
+                   vastai_instance_id="502")
+    db_session.add_all([running, finished])
+    await db_session.commit()
+    live = [
+        {"id": 501, "label": f"aimm-{running.id[:8]}", "actual_status": "running", "gpu_name": "RTX 5090",
+         "dph_total": 0.6, "start_date": time.time() - 1800, "geolocation": "California, US", "num_gpus": 1},
+        {"id": 502, "label": f"aimm-{finished.id[:8]}", "actual_status": "running", "dph_total": 0.5,
+         "start_date": time.time() - 600},                                   # ours, its job already failed: orphan
+        {"id": 503, "label": "aimm-deadbeef", "actual_status": "exited", "dph_total": 0.5},   # ours, no job: orphan
+        {"id": 777, "label": "sid-own-experiment", "actual_status": "running", "dph_total": 1.0},  # not ours
+    ]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{API}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
+
+        def destroy(request):
+            iid = int(request.url.path.rstrip("/").split("/")[-1])
+            live[:] = [i for i in live if i["id"] != iid]
+            return httpx.Response(200, json={"success": True})
+        deleted = mock.delete(url__regex=rf"{API}/instances/\d+/").mock(side_effect=destroy)
+
+        seen = (await client.get("/api/integrations/paid-connections")).json()
+        assert seen["configured"] is True and "Only destroying the instance stops" in seen["billing_note"]
+        first = next(c for c in seen["connections"] if c["instance_id"] == "501")
+        assert first["managed_by_app"] and first["job_id"] == running.id and first["billing_gpu"] is True
+        assert 29 <= first["minutes"] <= 31 and 0.29 <= first["estimated_cost_usd"] <= 0.31
+        assert next(c for c in seen["connections"] if c["instance_id"] == "777")["managed_by_app"] is False
+
+        # Reap (Admin only): our orphans go, the running job's instance and the user's own instance stay
+        assert (await client.post("/api/integrations/vastai/reap")).status_code == 403
+        act_as(env.admin)
+        reaped = (await client.post("/api/integrations/vastai/reap")).json()
+        assert sorted(d["instance_id"] for d in reaped["destroyed"]) == ["502", "503"]
+        assert all(d["verified_gone"] for d in reaped["destroyed"])
+        assert {k["instance_id"] for k in reaped["kept"]} == {"501", "777"}
+
+        # Terminate: the job's owner or an Admin; the job is cancelled and the instance verified gone
+        act_as(env.creative)
+        resp = await client.post("/api/integrations/vastai/instances/501/terminate")
+        assert resp.status_code == 403 and _err(resp) == "insufficient_role"
+        act_as(env.engineer)
+        done = (await client.post("/api/integrations/vastai/instances/501/terminate")).json()
+        assert done == {"instance_id": "501", "destroyed": True, "job_id": running.id}
+        await db_session.refresh(running)
+        assert (running.status, running.error_code) == ("cancelled", "vastai_terminated")
+        assert [i["id"] for i in live] == [777] and deleted.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_cloud_job_destroys_its_instance(client, db_session, h3_profile, tmp_path, monkeypatch):
+    from backend import secrets_store
+
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    monkeypatch.setattr(secrets_store, "resolve", lambda k, u=None: ("vast-key", "server_env") if k == "VASTAI_API_KEY"
+                        else (None, "unset"))
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="x")
+    job = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", gpu_target="vastai",
+              source_entity_type="videoclip", source_entity_id=clip["id"], status="running", user_ack=True,
+              vastai_instance_id="909")
+    db_session.add(job)
+    await db_session.commit()
+    live = [{"id": 909, "label": "aimm-x", "actual_status": "running", "dph_total": 0.6}]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{API}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
+        delete = mock.delete(f"{API}/instances/909/").mock(side_effect=lambda r: (live.clear(), httpx.Response(
+            200, json={"success": True}))[1])
+        resp = await client.delete(f"/api/jobs/{job.id}")
+    assert resp.status_code == 204 and delete.called and live == []

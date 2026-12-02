@@ -18,8 +18,14 @@ def test_install_dry_run_starts_native_redis_and_engine_venvs():
     assert "apt-get install -y -qq redis-server" in text
     assert any(line in text for line in ("systemctl enable --now redis-server", "service redis-server start",
                                          "Redis: running"))
-    for venv in (".venvs/h3", ".venvs/audio", ".venvs/import"):
+    for venv in (".venvs/h3", ".venvs/audio", ".venvs/import", ".venvs/upscale"):
         assert f"{venv}/bin/pip install -q -r" in text
+    # RelayVSR runner (v1.5 B11): LightX2V from source at a pinned commit, never a ComfyUI install
+    assert ".vendor/LightX2V checkout --quiet 0e5e721e1242f3bfb4a29a5ee842353fd3ebfa62" in text
+    assert "pip install -q --no-deps -e" in text and "comfyui" not in text.lower()
+    skipped = subprocess.run(["bash", str(ROOT / "scripts" / "install.sh"), "--dry-run", "--skip-upscaler"],
+                             capture_output=True, text=True, cwd=ROOT, timeout=60).stdout
+    assert ".venvs/upscale" not in skipped and ".venvs/h3/bin/pip" in skipped
     assert "alembic upgrade head" in text and "backend.seed" in text and "chmod 600 .env" in text
 
 
@@ -29,8 +35,11 @@ def test_no_docker_memurai_or_windows_installer():
                          if not line.lstrip().startswith("#"))  # comments may say what is not used
         assert "docker" not in code.replace("docker is not used", "") and "memurai" not in code, rel
     assert not (ROOT / "scripts" / "install.ps1").exists()
-    for rel in ("requirements/h3.txt", "requirements/audio.txt", "requirements/import.txt"):
+    for rel in ("requirements/h3.txt", "requirements/audio.txt", "requirements/import.txt",
+                "requirements/upscale.txt"):
         assert (ROOT / rel).exists()
+    # The upscaler is a subprocess with its own pins (LightX2V wants redis 6.4.0): it must not pull the app stack in
+    assert "-r base.txt" not in (ROOT / "requirements/upscale.txt").read_text()
     assert "diffusers==0.43.0" in (ROOT / "requirements/h3.txt").read_text()
     # The engine venvs must not include the v1 requirements.txt: its diffusers 0.33 / transformers 4.46 pins conflict
     # with the pinned GPU stacks (found before the first real install, December 2, 2026).

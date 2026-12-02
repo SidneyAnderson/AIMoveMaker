@@ -87,6 +87,7 @@ Before writing any code, read these documents in this exact order:
    - DO NOT add ComfyUI runtime or ComfyUI nodes
    - ComfyUI-packed checkpoints are converted once at import, then run via Diffusers
    - See addendum A0.2 item 3
+   - The spatial upscaler is RelayVSR X2 (`lightx2v/RelayVSR_X2`), run through LightX2V's own PyTorch runner in `.venvs/upscale` as a subprocess of the `gpu_h3` worker (v1.5 Section B11). Do not use the `Comfy-Org/RelayVSR` repack. Without the weights the app falls back to a labeled ffmpeg lanczos resize
 
 5. **Ubuntu / WSL 2 Only (No Docker for Standard Deploy)**
    - **Platform:** Ubuntu 22.04+. A Windows host runs the app inside WSL 2 only (addendum INSTALL-03)

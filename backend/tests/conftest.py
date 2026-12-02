@@ -64,6 +64,27 @@ async def db_session(test_engine):
 
 REAL_DISPATCH = None
 
+# Deployment settings a developer's real .env may hold. Tests start from the shipped defaults, so a machine with a
+# Vast.ai key, model folders or an LLM endpoint configured gives the same results as a clean one.
+_DEPLOYMENT_DEFAULTS = {
+    "VASTAI_SSH_KEY_PATH": "", "MINIMAX_AUTHORIZATION_RECORDED": False, "LLM_BASE_URL": "", "LLM_MODEL": "",
+    "AUDIO_MODEL_ROOT": "", "H3_MODEL_DIR": "", "H3_CONVERTED_DIR": "", "IMAGE_MODEL_ROOT": "",
+    "H3_CONTINUE_QUALITY_BASE": False, "UPSCALER_MODEL_DIR": "",
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_deployment_settings(monkeypatch, tmp_path_factory):
+    """Keep the repo's real .env (secrets and local paths) out of the tests."""
+    from backend.config import get_settings
+
+    settings = get_settings()
+    for key, value in _DEPLOYMENT_DEFAULTS.items():
+        monkeypatch.setattr(settings, key, value)
+    empty_env = tmp_path_factory.mktemp("env") / ".env"
+    empty_env.write_text("")
+    monkeypatch.setattr(settings, "ADMIN_ENV_FILE", str(empty_env))
+
 
 @pytest.fixture(autouse=True)
 def dispatched(monkeypatch):

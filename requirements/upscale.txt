@@ -1,0 +1,51 @@
+# Upscaler venv (.venvs/upscale): RelayVSR X2 through LightX2V's own PyTorch runner (v1.5 B11). No ComfyUI.
+# These are the versions that ran RelayVSR at 2K, 4K and tiled 8K on the RTX 5090 on December 2, 2026.
+# LightX2V itself is installed from source after this file, at the commit scripts/install.sh pins:
+#   pip install --no-deps -e .vendor/LightX2V
+# The upscaler runs as a subprocess of the gpu_h3 worker, so this venv does not include base.txt. It cannot share
+# the app venv either: LightX2V pins redis 6.4.0 and the app pins redis 5.2.1.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+torchaudio==2.11.0+cu128
+triton==3.6.0
+numpy==2.4.6
+scipy==1.17.1
+diffusers==0.43.0
+transformers==5.25.0
+tokenizers==0.23.3
+accelerate==1.16.0
+safetensors==0.8.0
+peft==0.22.0
+huggingface-hub==2.5.0
+einops==0.8.2
+tqdm==4.70.1
+loguru==0.8.0
+omegaconf==2.4.0
+ftfy==6.3.1
+gguf==0.19.0
+qtorch==0.3.0
+comfy-kitchen==0.2.42
+torchada==0.1.115
+opencv-python==5.1.0.95
+pillow-heif==1.9.0
+imageio==2.38.2
+imageio-ffmpeg==0.8.2
+av==18.1.1
+decord==0.6.0
+swanlab==0.10.6
+# LightX2V imports its server and storage clients at start, so they must be present even for the offline runner.
+aiohttp==3.14.5
+pydantic==2.14.4
+prometheus-client==0.26.0
+fastapi==0.165.0
+python-multipart==0.0.34
+uvicorn==0.55.0
+PyJWT==2.15.1
+requests==2.34.2
+aio-pika==10.2.3
+asyncpg==0.32.0
+aioboto3==15.5.0
+alibabacloud_dypnsapi20170525==1.2.2
+redis==6.4.0
+tos==2.8.7

@@ -121,10 +121,14 @@ async def upscale_latent(db: AsyncSession, user: User, project_id: str, clip_id:
     _, clip = await _load(db, user, project_id, clip_id)
     if (clip.preview_asset_ids and clip.promoted_preview_index is None) or not clip.output_asset_id:
         raise_api_error(422, "preview_not_promoted", "Promote a preview (or render a single pass) before Stage-2.")
-    if not get_settings().H3_LATENT_UPSCALER_AVAILABLE and not spatial_fallback:
+    from backend.engines import relayvsr
+
+    if (not get_settings().H3_LATENT_UPSCALER_AVAILABLE and not spatial_fallback
+            and relayvsr.unavailable_reason() is not None):
+        # No latent upscaler (not ported, PREVIEW-08) and no RelayVSR installed: only the labeled lanczos is left.
         raise_api_error(409, "missing_model_piece",
-                        "The H3 3D latent upscaler is not available. Choose the spatial fallback to continue.",
-                        {"missing_pieces": [{"role": "latent_upscaler", "reason": "not ported (PREVIEW-08)"}]})
+                        "No upscaler is installed. Choose the lanczos spatial fallback to continue.",
+                        {"missing_pieces": [{"role": "upscaler", "reason": relayvsr.unavailable_reason()}]})
     return await create_job(db, user.id, {
         "project_id": project_id, "type": "latent_upscale", "source_entity_type": "videoclip",
         "source_entity_id": clip.id, "priority": priority, "operation_override": "restore_refine",

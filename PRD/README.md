@@ -45,7 +45,7 @@ The build-contract addendum extending AI Movie Maker v1 with the Movie Maker lay
 **Version:** 1.5. Amends Addendum v1.4  
 **Status:** In force. Phase 0 complete; Phase 1 in progress  
 **Date:** December 2, 2026  
-**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Remaining delivery estimate 33–47 days (estimate).
+**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Remaining delivery estimate 33–47 days (estimate). Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results.
 
 v1.5 is a delta: it wins over v1.4 for every requirement it names, and v1.4 stays the base contract for everything else.
 

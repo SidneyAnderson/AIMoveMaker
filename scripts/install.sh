@@ -1,27 +1,29 @@
 #!/usr/bin/env bash
 # ============================================================================
 # AI Movie Maker installer for Ubuntu 22.04+ and WSL 2 on a Windows host
-# PRD addendum v1.4 INSTALL-01 to INSTALL-05 (amended by v1.5 B7: venvs h3, audio, import).
+# PRD addendum v1.4 INSTALL-01 to INSTALL-05 (amended by v1.5 B7: venvs h3, audio, import; upscale added by B11).
 #
-#   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-frontend] [--dry-run]
+#   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-upscaler] [--skip-frontend] [--dry-run]
 #
 # Installs and starts native redis-server (no Docker, no Memurai), ffmpeg and rsync; creates the app venv and the
-# engine venvs .venvs/h3, .venvs/audio, .venvs/import; installs the pinned requirements; builds the frontend; creates
+# engine venvs .venvs/h3, .venvs/audio, .venvs/import, .venvs/upscale (with the LightX2V source at a pinned commit in
+# .vendor/LightX2V, for the RelayVSR upscaler); installs the pinned requirements; builds the frontend; creates
 # .env (mode 0600) from .env.example; runs Alembic migrations; seeds the bootstrap Admin and the model packs.
 # On a Windows host run it inside WSL 2 (Ubuntu), never from PowerShell.
 # ============================================================================
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SKIP_APT=false; SKIP_VENVS=false; SKIP_FRONTEND=false; DRY_RUN=false
+SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_FRONTEND=false; DRY_RUN=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --root) ROOT="$2"; shift 2 ;;
         --skip-apt) SKIP_APT=true; shift ;;
         --skip-venvs) SKIP_VENVS=true; shift ;;
+        --skip-upscaler) SKIP_UPSCALER=true; shift ;;
         --skip-frontend) SKIP_FRONTEND=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
-        -h|--help) sed -n 2,13p "$0"; exit 0 ;;
+        -h|--help) sed -n 2,14p "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -133,6 +135,23 @@ if ! $SKIP_VENVS; then
     make_venv "$ROOT/.venvs/import" "$ROOT/requirements/import.txt"
 fi
 
+# RelayVSR upscaler (v1.5 B11): LightX2V's own PyTorch runner at a pinned commit, in its own venv. It runs as a
+# subprocess of the gpu_h3 worker, so it does not carry the app requirements. The weights (lightx2v/RelayVSR_X2,
+# about 10 GB) are not downloaded here: put them in UPSCALER_MODEL_DIR.
+LIGHTX2V_REPO="https://github.com/ModelTC/LightX2V.git"
+LIGHTX2V_COMMIT="0e5e721e1242f3bfb4a29a5ee842353fd3ebfa62"
+if ! $SKIP_VENVS && ! $SKIP_UPSCALER; then
+    info "Upscaler venv (.venvs/upscale) and LightX2V source (.vendor/LightX2V at ${LIGHTX2V_COMMIT:0:7})"
+    if [[ ! -d "$ROOT/.vendor/LightX2V/.git" ]]; then
+        run mkdir -p "$ROOT/.vendor"
+        run git clone --quiet "$LIGHTX2V_REPO" "$ROOT/.vendor/LightX2V"
+    fi
+    run git -C "$ROOT/.vendor/LightX2V" fetch --quiet origin
+    run git -C "$ROOT/.vendor/LightX2V" checkout --quiet "$LIGHTX2V_COMMIT"
+    make_venv "$ROOT/.venvs/upscale" "$ROOT/requirements/upscale.txt"
+    run "$ROOT/.venvs/upscale/bin/pip" install -q --no-deps -e "$ROOT/.vendor/LightX2V"
+fi
+
 # ---------------------------------------------------------------------------
 # 4. Frontend
 # ---------------------------------------------------------------------------
@@ -149,7 +168,7 @@ if [[ ! -f .env ]]; then
     run cp .env.example .env
 fi
 run chmod 600 .env
-for key in H3_MODEL_DIR H3_CONVERTED_DIR AUDIO_MODEL_ROOT IMAGE_MODEL_ROOT LIBRARY_STORAGE_DIR STORAGE_BASE_PATH; do
+for key in H3_MODEL_DIR H3_CONVERTED_DIR AUDIO_MODEL_ROOT IMAGE_MODEL_ROOT UPSCALER_MODEL_DIR LIBRARY_STORAGE_DIR         STORAGE_BASE_PATH; do
     warn_mnt "$key" "$(env_value "$key")"
 done
 

@@ -225,6 +225,19 @@ async def cancel_job(db: AsyncSession, job_id: str, user_id: str, is_admin: bool
     job.status = "cancelled"
     job.completed_at = datetime.now(timezone.utc)
     await db.flush()
+    if job.gpu_target == "vastai" and job.vastai_instance_id:
+        # A cancelled cloud job must stop costing money: destroy its instance now (owner rule, December 2, 2026).
+        from backend.integrations.vastai_vm import VastError
+        from backend.services import paid_services
+
+        try:
+            await paid_services.terminate(db, job.vastai_instance_id)
+        except VastError as exc:
+            from backend.api_errors import raise_api_error
+
+            raise_api_error(status.HTTP_503_SERVICE_UNAVAILABLE, exc.error_code,
+                            "The job was cancelled but its Vast.ai instance could not be destroyed. Destroy it in "
+                            "the Vast.ai console.", {"instance_id": job.vastai_instance_id})
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@ import { useParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useProjectStore } from '@/stores/projectStore'
 import { useAuthStore } from '@/stores/authStore'
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, type ReactNode } from 'react'
 import {
   DndContext,
   closestCenter,
@@ -55,6 +55,7 @@ async function listAudioClips(projectId: string) {
 
 // ---------- constants ----------
 const FRAME_PX = 5 // pixels per frame on ruler
+const TIMELINE_FPS = 24 // H3 renders at 24 fps; clip positions, the timecode and the ruler all use it
 const TRACK_H = 40 // track row height
 
 const TRACK_TYPE_COLORS: Record<string, string> = {
@@ -222,10 +223,26 @@ function findNearestSnap(targetFrame: number, clips: any[], excludeClipId?: stri
   return nearest
 }
 
+/**
+ * One sortable item. useSortable is a hook, so it cannot run inside the parent's .map(): the number of hooks then
+ * changes with the number of tracks and clips, and React blanks the page ("rendered more hooks"). Each item gets its
+ * own component; the caller renders through the function child.
+ */
+function Sortable({ id, children }: { id: string; children: (s: ReturnType<typeof useSortable>) => ReactNode }) {
+  return <>{children(useSortable({ id }))}</>
+}
+
 export default function TimelineView() {
   const { projectId } = useParams<{ projectId: string }>()
   const queryClient = useQueryClient()
   const setCurrentProject = useProjectStore((s) => s.setCurrentProject)
+  // Drag sensors are hooks, so they are created once here. Creating them inside the JSX below (only when tracks had
+  // loaded, and once per track) changed the number of hooks between renders and blanked the page on a direct load.
+  const trackSensors = useSensors(
+    useSensor(PointerSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  const clipSensors = useSensors(useSensor(PointerSensor))
 
   const [showAddTrack, setShowAddTrack] = useState(false)
   const [newTrackName, setNewTrackName] = useState('')
@@ -290,8 +307,15 @@ export default function TimelineView() {
   })
 
   const tracks: any[] = tracksQuery.data?.items || []
-  const videoClips: any[] = videoClipsQuery.data?.items || []
-  const audioClips: any[] = audioClipsQuery.data?.items || []
+  // The API stores clip positions in milliseconds; this view lays clips out in frames (24 fps, as its save path
+  // assumes). Without this every clip was drawn at frame 0 with the minimum width.
+  const withFrames = (c: any) => ({
+    ...c,
+    start_frame: c.start_frame ?? Math.round(((c.start_ms ?? 0) * TIMELINE_FPS) / 1000),
+    end_frame: c.end_frame ?? Math.round(((c.end_ms ?? 0) * TIMELINE_FPS) / 1000),
+  })
+  const videoClips: any[] = (videoClipsQuery.data?.items || []).map(withFrames)
+  const audioClips: any[] = (audioClipsQuery.data?.items || []).map(withFrames)
   // Phase 4 Note N5: caption cues render on caption tracks (read only here; edit text through the API).
   const captionTrackIds: string[] = tracks.filter((t: any) => t.type === 'caption').map((t: any) => t.id)
   const cuesQuery = useQuery({
@@ -342,7 +366,7 @@ export default function TimelineView() {
   })
 
   // Determine total timeline length in frames for the ruler
-  let maxFrame = 300 // minimum ~10s at 30fps
+  let maxFrame = 300 // minimum 12.5 s at 24 fps
   allClips.forEach((c: any) => {
     if (c.end_frame && c.end_frame > maxFrame) maxFrame = c.end_frame
   })
@@ -737,11 +761,11 @@ export default function TimelineView() {
             onMouseDown={handleRulerMouseDown}
           >
             <div className="flex items-center h-full" style={{ width: rulerWidthPx }}>
-              {Array.from({ length: Math.ceil(rulerFrames / 30) }, (_, i) => (
+              {Array.from({ length: Math.ceil(rulerFrames / TIMELINE_FPS) }, (_, i) => (
                 <div
                   key={i}
                   className="flex-shrink-0 text-[10px] text-text-muted border-l border-border pl-1 h-full flex items-center"
-                  style={{ width: 30 * FRAME_PX }}
+                  style={{ width: TIMELINE_FPS * FRAME_PX }}
                 >
                   {i}s
                 </div>
@@ -810,10 +834,7 @@ export default function TimelineView() {
             </div>
           ) : (
             <DndContext
-              sensors={useSensors(
-                useSensor(PointerSensor),
-                useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
-              )}
+              sensors={trackSensors}
               collisionDetection={closestCenter}
               onDragStart={(event) => {
                 setActiveDragId(event.active.id as string)
@@ -854,17 +875,11 @@ export default function TimelineView() {
               }}
             >
               <SortableContext items={tracks.map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
-                {tracks.map((track: any) => {
+                {tracks.map((track: any) => (
+                  <Sortable key={track.id} id={track.id}>
+                  {({ attributes, listeners, setNodeRef, transform, transition }) => {
                   const clips = clipsByTrack(track.id)
                   const Icon = TRACK_TYPE_ICONS[track.type] || Layers
-
-                  const {
-                    attributes,
-                    listeners,
-                    setNodeRef,
-                    transform,
-                    transition,
-                  } = useSortable({ id: track.id })
 
                   const style = {
                     transform: CSS.Transform.toString(transform),
@@ -919,7 +934,7 @@ export default function TimelineView() {
                   <div className="flex-1 relative bg-bg-base overflow-hidden">
                     <div className="relative h-full" style={{ width: rulerWidthPx }}>
                       <DndContext
-                        sensors={useSensors(useSensor(PointerSensor))}
+                        sensors={clipSensors}
                         collisionDetection={closestCenter}
                         onDragStart={(event) => {
                           setActiveDragId(event.active.id as string)
@@ -980,7 +995,10 @@ export default function TimelineView() {
                         }}
                       >
                         <SortableContext items={clips.map((c: any) => c.id)} strategy={verticalListSortingStrategy}>
-                          {clips.map((clip: any) => {
+                          {clips.map((clip: any) => (
+                            <Sortable key={clip.id} id={clip.id}>
+                            {({ attributes: clipAttributes, listeners: clipListeners, setNodeRef: setClipNodeRef,
+                                isDragging: isClipDragging }) => {
                             const ov = clipOverrides[clip.id] || {}
                             const start = ov.start_frame ?? clip.start_frame ?? 0
                             const end = ov.end_frame ?? clip.end_frame ?? 0
@@ -990,13 +1008,6 @@ export default function TimelineView() {
                             const colorClass = TRACK_TYPE_COLORS[track.type] || 'bg-bg-subtle border-border'
 
                             const isResizingThis = resizing?.clipId === clip.id
-
-                            const {
-                              attributes: clipAttributes,
-                              listeners: clipListeners,
-                              setNodeRef: setClipNodeRef,
-                              isDragging: isClipDragging,
-                            } = useSortable({ id: clip.id })
 
                             // Overlap conflict visual during clip reordering on this track
                             const isReorderActive = activeDragType === 'clip' && activeDragData && activeDragData.track_id === track.id
@@ -1069,7 +1080,9 @@ export default function TimelineView() {
                                 )}
                               </div>
                             )
-                          })}
+                            }}
+                            </Sortable>
+                          ))}
                         </SortableContext>
                       </DndContext>
 
@@ -1082,7 +1095,9 @@ export default function TimelineView() {
                   </div>
                 </div>
               )
-            })}
+                  }}
+                  </Sortable>
+                ))}
               </SortableContext>
 
               <DragOverlay>

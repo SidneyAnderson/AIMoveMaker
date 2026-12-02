@@ -98,6 +98,7 @@ class RunContext:
     out_dir: str
     progress: Progress | None = None
     runtime_factory: Callable | None = None   # tests pass a fake; default H3Runtime
+    upscale_runner: Callable | None = None    # tests pass a fake LightX2V runner
     notes: list = field(default_factory=list)
 
 
@@ -404,26 +405,56 @@ class H3Worker:
             current = res.output_path
             self.metrics["rife_multiplier"] = int(str(mult).rstrip("x"))
         factor = float(request.options.get("upscale_factor") or self.s.H3_RESTORE_UPSCALE_FACTOR)
-        if request.options.get("upscale_target_h"):  # EDIT-05: spatial upscale to a target height
-            factor = int(request.options["upscale_target_h"]) / media.probe(current).height
+        target_h = request.options.get("upscale_target_h")  # EDIT-05: spatial upscale to a target height
+        if target_h:
+            factor = int(target_h) / media.probe(current).height
         if factor and factor != 1:
-            self._progress(60, f"upscale x{factor:g}")
-            current = media.upscale(current, factor, self._out("restore"))
-            self.metrics["upscale"] = {"factor": factor, "tool": "ffmpeg_lanczos"}
+            current = self._upscale(request, current, self._out("restore"), target_h=int(target_h) if target_h else None,
+                                    factor=None if target_h else factor)
         if current == src:
             raise RoutingError("source_asset_required", "Restore needs an upscale factor or a RIFE multiplier.")
         return [RenderedFile(path=current, role="output", subtype="upscaled")]
 
+    def _upscale(self, request: ShotRequest, src: str, out: str, *, target_h: int | None = None,
+                 factor: float | None = None, size: tuple[int, int] | None = None) -> str:
+        """Spatial upscale: the registered RelayVSR upscaler when it is installed, otherwise ffmpeg lanczos, labeled
+        as the fallback (v1.4 EDIT-05, PREVIEW-05). The H3 model leaves the card first: RelayVSR needs up to 26 GB."""
+        from backend.engines import relayvsr
+
+        forced = request.options.get("upscaler") == "lanczos"
+        reason = "lanczos was requested" if forced else relayvsr.unavailable_reason()
+        if not forced and (reason is None or self.ctx.upscale_runner is not None):
+            unload_warm()
+            info = relayvsr.upscale(src, out, target_h=target_h, factor=factor, final_size=size,
+                                    progress=self._progress, runner=self.ctx.upscale_runner)
+            self.metrics["upscale"] = info
+            return out
+        self._progress(60, "upscale (ffmpeg lanczos fallback)")
+        if size:
+            media.scale_to(src, int(size[0]), int(size[1]), out)
+        elif target_h:
+            p = media.probe(src)
+            media.scale_to(src, int(round(p.width * target_h / p.height / 2) * 2), int(target_h), out)
+        else:
+            media.upscale(src, factor or 2.0, out)
+        self.metrics["upscale"] = {"tool": "ffmpeg_lanczos", "fallback": True, "fallback_reason": reason}
+        return out
+
     def _stage2(self, request: ShotRequest, src: str) -> list[RenderedFile]:
-        """Stage-2 on the promoted take: labeled spatial fallback (PREVIEW-05) plus first/last stills (PREVIEW-06)."""
-        if not self.s.H3_LATENT_UPSCALER_AVAILABLE and not request.options.get("spatial_fallback"):
+        """Stage-2 on the promoted take (PREVIEW-05, PREVIEW-06). The H3 3D latent upscaler is not ported; the
+        spatial route is RelayVSR when installed (a real upscaler) or the labeled lanczos fallback."""
+        from backend.engines import relayvsr
+
+        real = relayvsr.unavailable_reason() is None or self.ctx.upscale_runner is not None
+        if not self.s.H3_LATENT_UPSCALER_AVAILABLE and not real and not request.options.get("spatial_fallback"):
             raise RoutingError("capability_unavailable",
-                               "The H3 3D latent upscaler is not available; choose the spatial fallback.")
+                               "No upscaler is installed; choose the lanczos spatial fallback.")
         w, h = (int(v) for v in str(request.options.get("stage2_size") or self.s.H3_STAGE2_SIZE).split("x"))
-        self._progress(30, f"Stage 2 spatial fallback to {w}x{h}")
-        out = media.scale_to(src, w, h, self._out("stage2"))
-        self.metrics["stage2"] = {"route": "spatial_fallback", "tool": "ffmpeg_lanczos", "size": f"{w}x{h}",
-                                  "latent_upscaler": False}
+        self._progress(30, f"Stage 2 to {w}x{h}")
+        out = self._upscale(request, src, self._out("stage2"), size=(w, h))
+        tool = self.metrics["upscale"].get("tool")
+        self.metrics["stage2"] = {"route": "spatial_upscaler" if tool == "relayvsr_x2" else "spatial_fallback",
+                                  "tool": tool, "size": f"{w}x{h}", "latent_upscaler": False}
         work = Path(self.ctx.out_dir)
         first = media.frame_at(out, 0, str(work / f"first_{uuid.uuid4().hex[:6]}.png"))
         last = media.frame_at(out, 0, str(work / f"last_{uuid.uuid4().hex[:6]}.png"), last=True)

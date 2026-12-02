@@ -122,18 +122,33 @@ async def spatial_upscale(db: AsyncSession, user: User, project_id: str, clip_id
     _, clip = await _load(db, user, project_id, clip_id)
     if not clip.output_asset_id:
         raise_api_error(422, "source_asset_required", "Render the clip before upscaling it.")
-    if model_id:
+    from backend.engines import relayvsr
+
+    options: dict = {"upscale_target_h": target_h}
+    if model_id == "lanczos":
+        options["upscaler"] = "lanczos"   # the user asked for the plain resize
+    elif model_id:
         row = await db.get(ModelRegistry, model_id)
-        if row is None or not row.is_active:
+        if row is None or not row.is_active or row.machine_key != "relayvsr_x2":
             raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece", "That upscaler model is not available.",
                             {"missing_pieces": [{"role": "upscaler", "model_id": model_id}]})
-        raise_api_error(status.HTTP_409_CONFLICT, "capability_unavailable",
-                        "Running registered upscaler checkpoints is not wired yet; leave the model empty to use the "
-                        "ffmpeg lanczos fallback.")
-    clip.spatial_upscale = {"enabled": True, "model_id": None, "target_h": target_h}
+        if relayvsr.unavailable_reason() is not None:
+            raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece", "RelayVSR is registered but cannot run.",
+                            {"missing_pieces": [{"role": "upscaler", "reason": relayvsr.unavailable_reason()}]})
+    # Refuse targets the plan cannot reach (more than 8x, or not larger than the source) before queueing.
+    asset = await db.get(Asset, clip.output_asset_id)
+    if asset is not None and asset.height and asset.width:
+        from backend.pipelines.adapters.base import RoutingError
+
+        try:
+            plan = relayvsr.plan(asset.width, asset.height, target_h=target_h)
+        except RoutingError as exc:
+            raise_api_error(422, exc.error_code, exc.message, exc.detail or None)
+        options["plan"] = plan.as_dict()
+    clip.spatial_upscale = {"enabled": True, "model_id": model_id, "target_h": target_h}
     from backend.services.job_service import create_job
 
     return await create_job(db, user.id, {
         "project_id": project_id, "type": "video_upscale", "source_entity_type": "videoclip",
         "source_entity_id": clip.id, "priority": "normal", "operation_override": "restore_refine",
-        "options": {"upscale_target_h": target_h}})
+        "options": options})

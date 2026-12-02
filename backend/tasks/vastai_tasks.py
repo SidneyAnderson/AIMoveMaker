@@ -25,10 +25,26 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # The H3 text encoder and transformers run from the NVFP4 checkpoints, so their bf16 weights (187 GB) never travel.
 H3_MODEL_EXCLUDES = ("transformer/*.safetensors", "transformer_ref/*.safetensors", "text_encoder/*.safetensors",
                      "assets/*", "docs/*")
+# What the instance fetches from Hugging Face is an allow-list: the Diffusers layout at the top of the repository.
+# The repository is about 500 GB and also holds FL2VA/ and Ref2VA/ folders in the native format (144 GB each), which a
+# deny-list alone let through on the eighth live run. With these patterns the download is about 11 GB (the VAEs).
+H3_MODEL_INCLUDES = ("model_index.json", "modular_model_index.json", "scheduler/*", "audio_scheduler/*",
+                     "tokenizer/*", "processor/*", "vae/*", "audio_vae/*", "text_encoder/*", "transformer/*",
+                     "transformer_ref/*")
 
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+def h3_hf_download_command(repo: str, root: str) -> str:
+    """The instance fetches the H3 files that are not uploaded (VAEs, tokenizer, configs) straight from Hugging Face.
+    Each pattern needs its own flag: with one flag and several values the CLI reads the rest as file names to
+    download, ignores the exclude, and fetches exactly the 125 GB that must be left out (third live run, December 2,
+    2026)."""
+    incl = " ".join(f"--include '{i}'" for i in H3_MODEL_INCLUDES)
+    excl = " ".join(f"--exclude '{e}'" for e in H3_MODEL_EXCLUDES)
+    return f"hf download {repo} --local-dir {root}/h3_model {incl} {excl} --quiet"
 
 
 def build_payload(session: Session, job_id: str, family: str, operation: str, request: dict, remote_root: str
@@ -154,6 +170,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
     try:
         if not key_path or not Path(key_path).exists() or not Path(key_path + ".pub").exists():
             raise vm.VastError("vastai_not_configured", "The Vast.ai SSH key (VASTAI_SSH_KEY_PATH) is not set up.")
+        public_key = Path(key_path + ".pub").read_text().strip()
+        try:
+            log["account_key_added"] = client.register_account_key(public_key)
+        except vm.VastError as exc:   # the per-instance attach below may still be enough
+            log["account_key_added"] = f"failed: {exc.error_code}"
         instance_id = client.create_instance(offer_id, s.VASTAI_IMAGE, s.VASTAI_DISK_GB, s.VASTAI_ONSTART,
                                              label=f"aimm-{job_id[:8]}")
         started = time.time()  # billing starts when the instance is created, not when it is ready
@@ -164,10 +185,33 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         log.update(instance_id=instance_id, gpu_name=inst.get("gpu_name"), num_gpus=inst.get("num_gpus"),
                    dph_total=dph, budget_usd=budget)
         run = vm.budget_runner(run, started, dph, budget)  # every remote step stops at the spend cap
-        client.attach_ssh_key(instance_id, Path(key_path + ".pub").read_text().strip())
-        target = vm.ssh_target(inst, key_path)
-        log["ssh"] = "direct" if target.host != inst.get("ssh_host") else "proxy"
+        # The key registered on the account is installed by the host when the instance is created. The per-instance
+        # attach is only a fallback: on the sixth live run (an instance that started in seconds) the SSH server
+        # refused the key with "bad ownership or modes for file /root/.ssh/authorized_keys", and the attach call
+        # landing during the host's own SSH setup is the likely cause. So attach only when the account key could
+        # not be registered, or as a second chance after the first wait fails.
+        account_key_ok = log.get("account_key_added") in (True, False)
+        if not account_key_ok:
+            client.attach_ssh_key(instance_id, public_key)
+            log["instance_key_attach"] = "used (account key not registered)"
         root = s.VASTAI_REMOTE_ROOT
+        # Non-interactive SSH does not load the image's conda PATH, so every command sets it.
+        path = f"export PATH={s.VASTAI_REMOTE_PATH}:$PATH && " if s.VASTAI_REMOTE_PATH else ""
+        targets = vm.ssh_targets(inst, key_path)
+        try:
+            target, log["ssh_tries"] = vm.wait_for_ssh(targets, run, timeout_s=s.VASTAI_SSH_WAIT_S, sleep=sleep)
+        except vm.VastError:
+            if not account_key_ok:
+                raise
+            try:
+                client.attach_ssh_key(instance_id, public_key)
+            except vm.VastError as exc:
+                log["instance_key_attach"] = f"failed: {exc.error_code}"
+                raise
+            log["instance_key_attach"] = "used (second chance)"
+            target, log["ssh_tries"] = vm.wait_for_ssh(targets, run, timeout_s=min(120, s.VASTAI_SSH_WAIT_S),
+                                                       sleep=sleep)
+        log["ssh"] = "direct" if target.host != inst.get("ssh_host") else "proxy"
         # Wait for the onstart script (ffmpeg, rsync) to finish.
         vm.remote_command(target, "for i in $(seq 1 180); do test -f /root/.aimm_ready && exit 0; sleep 5; done; "
                                   "exit 1", run)
@@ -178,15 +222,21 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             code = vm.push(target, [str(REPO_ROOT / "backend"), str(REPO_ROOT / "requirements")], root, run,
                            excludes=("__pycache__", "tests", "*.pyc"))
             t_env = time.time()
-            vm.remote_command(target, f"cd {root} && {s.VASTAI_REMOTE_PYTHON} -m pip install -q "
+            # The instance is disposable and its image marks the system Python as externally managed (PEP 668), so
+            # the install is allowed explicitly (first live run, December 2, 2026).
+            vm.remote_command(target, f"{path}cd {root} && PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore "
+                                      f"{s.VASTAI_REMOTE_PYTHON} -m pip install -q "
                                       f"--extra-index-url https://download.pytorch.org/whl/cu128 "
                                       f"-r requirements/h3.txt", run)
+            # Fail fast and cheaply: prove the environment imports the whole job path before any large transfer.
+            vm.remote_command(target, f"{path}cd {root} && {s.VASTAI_REMOTE_PYTHON} -c \"import backend.remote_run, "
+                                      f"diffusers, transformers, av, modelopt.torch.opt, torch; "
+                                      f"from diffusers.modular_pipelines.minimax_h3 import MiniMaxH3ImageReference; "
+                                      f"assert torch.cuda.is_available()\"", run)
             log["env_setup_s"] = round(time.time() - t_env, 1)
             if s.VASTAI_H3_MODEL_SOURCE == "hf":
                 t_hf = time.time()
-                excl = " ".join(f"'{e}'" for e in H3_MODEL_EXCLUDES)
-                vm.remote_command(target, f"hf download {s.VASTAI_H3_HF_REPO} --local-dir {root}/h3_model "
-                                          f"--exclude {excl} --quiet", run)
+                vm.remote_command(target, f"{path}{h3_hf_download_command(s.VASTAI_H3_HF_REPO, root)}", run)
                 model = vm.Transfer(paths=[], seconds=round(time.time() - t_hf, 1))
                 log["h3_model_from_hf_s"] = model.seconds
             else:
@@ -201,7 +251,8 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             log["transfer_up_mb"] = round((code.bytes + model.bytes + data.bytes) / 1e6, 1)
             log["transfer_up_s"] = round(code.seconds + model.seconds + data.seconds, 1)
             logger.info("Vast.ai upload done", extra=log)
-            events = vm.remote_command(target, f"cd {root} && {s.VASTAI_REMOTE_PYTHON} -m backend.remote_run "
+            events = vm.remote_command(target, f"{path}cd {root} && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "
+                                               f"{s.VASTAI_REMOTE_PYTHON} -m backend.remote_run "
                                                f"{root}/payload.json", run)
             for e in events:
                 if e.get("event") == "progress" and publish:
@@ -223,18 +274,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         outcome = {"status": "failed", "error_code": "vastai_remote_failed"}
     finally:
         if instance_id:
-            log["destroyed"] = False
-            for attempt in range(4):  # an instance left running keeps billing: try hard to destroy it
-                try:
-                    client.destroy(instance_id)
-                    log["destroyed"] = True
-                    break
-                except vm.VastError as exc:
-                    logger.error(f"Destroying Vast.ai instance {instance_id} failed ({exc.error_code}), "
-                                 f"attempt {attempt + 1} of 4.")
-                    sleep(5 * (attempt + 1))
-            if not log["destroyed"]:
-                logger.error(f"Vast.ai instance {instance_id} was NOT destroyed. Destroy it in the Vast.ai console.")
+            # An instance left on the account keeps billing storage even when stopped, so it is destroyed (never
+            # stopped) and then checked against the account's instance list.
+            from backend.services.paid_services import destroy_and_verify
+
+            log["destroyed"] = destroy_and_verify(client, instance_id, sleep=sleep)
         hours = (time.time() - started) / 3600 if started else 0.0
         job.cost_actual_usd = round(dph * hours, 4)
         log["actual_cost_usd"] = float(job.cost_actual_usd)

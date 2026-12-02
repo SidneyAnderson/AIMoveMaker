@@ -61,7 +61,8 @@ def mark_descendants_stale(session: Session, clip_id: str) -> int:
 
 
 def execute_job(session: Session, job_id: str, family: str, operation: str, request: dict,
-                publish: Callable | None = None, runtime_factory: Callable | None = None) -> dict:
+                publish: Callable | None = None, runtime_factory: Callable | None = None,
+                upscale_runner: Callable | None = None) -> dict:
     """Run one core operation for a Job. The caller holds the GPU mutex."""
     from backend.engines.h3_worker import RunContext
     from backend.models.asset import Asset
@@ -86,7 +87,7 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
 
     out_dir = Path(s.STORAGE_BASE_PATH) / "outputs" / req.project_id / "video" / job_id
     ctx = RunContext(session=session, job_id=job_id, project_id=req.project_id, out_dir=str(out_dir),
-                     progress=progress, runtime_factory=runtime_factory)
+                     progress=progress, runtime_factory=runtime_factory, upscale_runner=upscale_runner)
     try:
         result = get_adapter(family).run(parse_core_operation(operation), req, ctx)
     except RoutingError as exc:

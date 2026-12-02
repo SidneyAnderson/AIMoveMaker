@@ -13,6 +13,7 @@ import { listJobs } from '@/api/jobs'
 import { toast } from 'sonner'
 import CommandPalette from './CommandPalette'
 import NotificationsDropdown from './NotificationsDropdown'
+import PaidConnectionBanner from './PaidConnectionBanner'
 import { useWebSocket } from '@/hooks/useWebSocket'
 
 interface AppShellProps {
@@ -300,6 +301,7 @@ export default function AppShell({ children }: AppShellProps) {
         <ProjectStateBanner />
 
         {/* Canvas */}
+        <PaidConnectionBanner />
         <main className="flex-1 overflow-auto">{children}</main>
       </div>
 
