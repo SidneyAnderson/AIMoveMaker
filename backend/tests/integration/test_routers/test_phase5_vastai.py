@@ -90,7 +90,7 @@ class FakeInstance:
             return subprocess.CompletedProcess(args, 0, "", "")
         command = args[-1]
         self.commands.append(command)
-        if "pip install" in command:
+        if "pip install" in command or "import backend.remote_run" in command:
             return subprocess.CompletedProcess(args, 0, "", "")
         if "hf download" in command:
             Path(command.split("--local-dir ")[1].split(" ")[0]).mkdir(parents=True, exist_ok=True)
@@ -120,6 +120,7 @@ def _mock_vast(mock, dph=0.62):
         "gpu_name": "RTX 5090", "num_gpus": 1}}))
     mock.post(f"{API}/instances/901/ssh").mock(return_value=httpx.Response(200, json={"success": True}))
     mock.get(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"ssh_keys": []}))
+    mock.get(f"{API}/instances/").mock(return_value=httpx.Response(200, json={"instances": []}))  # gone after destroy
     mock.post(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"success": True}))
     return mock.delete(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"success": True}))
 
@@ -171,6 +172,12 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     assert hf.startswith("export PATH=/opt/conda/bin:$PATH && ")  # non-interactive SSH needs the conda PATH
     assert "MiniMaxAI/MiniMax-H3" in hf and "'transformer/*.safetensors'" in hf and "'text_encoder/*.safetensors'" in hf
     assert any("pip install" in c and "requirements/h3.txt" in c for c in inst.commands)
+    order = [next(i for i, c in enumerate(inst.commands) if key in c)
+             for key in ("pip install", "import backend.remote_run", "hf download", "-m backend.remote_run")]
+    assert order == sorted(order)   # the import check runs before any large transfer
+    first_big = next(i for i, a in enumerate(inst.calls) if a[0] == "rsync" and a[-2].endswith(".pth"))
+    check = next(i for i, a in enumerate(inst.calls) if a[0] == "ssh" and "import backend.remote_run" in a[-1])
+    assert check < first_big
     assert log and log[-1]["partition"] == "fl2va" and log[-1]["prompt"] == "a lighthouse"
     ssh_calls = [c for c in inst.calls if c[0] == "ssh"]
     assert all("-i" in c and str(key) in c and "BatchMode=yes" in c for c in ssh_calls)
@@ -249,3 +256,92 @@ def test_budget_runner_limits_each_command():
                             "ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k")
     assert (direct.host, direct.port) == ("203.0.113.7", 41022)
     assert vm.ssh_target({"ssh_host": "ssh5.vast.ai", "ssh_port": 2200}, "/k").host == "ssh5.vast.ai"
+
+
+@pytest.mark.asyncio
+async def test_paid_connections_terminate_and_reap(client, db_session, h3_profile, tmp_path, monkeypatch):
+    """Owner rule (December 2, 2026): paid connections are visible, can be terminated, and are never left behind."""
+    import time
+
+    from backend import secrets_store
+    from backend.tests.conftest import act_as
+
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    resp = await client.get("/api/integrations/paid-connections")
+    assert resp.status_code == 200 and resp.json()["configured"] is False and resp.json()["connections"] == []
+
+    monkeypatch.setattr(secrets_store, "resolve", lambda k, u=None: ("vast-key", "server_env") if k == "VASTAI_API_KEY"
+                        else (None, "unset"))
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="x")
+    running = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", gpu_target="vastai",
+                  source_entity_type="videoclip", source_entity_id=clip["id"], status="running", user_ack=True,
+                  vastai_instance_id="501")
+    finished = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", gpu_target="vastai",
+                   source_entity_type="videoclip", source_entity_id=clip["id"], status="failed", user_ack=True,
+                   vastai_instance_id="502")
+    db_session.add_all([running, finished])
+    await db_session.commit()
+    live = [
+        {"id": 501, "label": f"aimm-{running.id[:8]}", "actual_status": "running", "gpu_name": "RTX 5090",
+         "dph_total": 0.6, "start_date": time.time() - 1800, "geolocation": "California, US", "num_gpus": 1},
+        {"id": 502, "label": f"aimm-{finished.id[:8]}", "actual_status": "running", "dph_total": 0.5,
+         "start_date": time.time() - 600},                                   # ours, its job already failed: orphan
+        {"id": 503, "label": "aimm-deadbeef", "actual_status": "exited", "dph_total": 0.5},   # ours, no job: orphan
+        {"id": 777, "label": "sid-own-experiment", "actual_status": "running", "dph_total": 1.0},  # not ours
+    ]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{API}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
+
+        def destroy(request):
+            iid = int(request.url.path.rstrip("/").split("/")[-1])
+            live[:] = [i for i in live if i["id"] != iid]
+            return httpx.Response(200, json={"success": True})
+        deleted = mock.delete(url__regex=rf"{API}/instances/\d+/").mock(side_effect=destroy)
+
+        seen = (await client.get("/api/integrations/paid-connections")).json()
+        assert seen["configured"] is True and "Only destroying the instance stops" in seen["billing_note"]
+        first = next(c for c in seen["connections"] if c["instance_id"] == "501")
+        assert first["managed_by_app"] and first["job_id"] == running.id and first["billing_gpu"] is True
+        assert 29 <= first["minutes"] <= 31 and 0.29 <= first["estimated_cost_usd"] <= 0.31
+        assert next(c for c in seen["connections"] if c["instance_id"] == "777")["managed_by_app"] is False
+
+        # Reap (Admin only): our orphans go, the running job's instance and the user's own instance stay
+        assert (await client.post("/api/integrations/vastai/reap")).status_code == 403
+        act_as(env.admin)
+        reaped = (await client.post("/api/integrations/vastai/reap")).json()
+        assert sorted(d["instance_id"] for d in reaped["destroyed"]) == ["502", "503"]
+        assert all(d["verified_gone"] for d in reaped["destroyed"])
+        assert {k["instance_id"] for k in reaped["kept"]} == {"501", "777"}
+
+        # Terminate: the job's owner or an Admin; the job is cancelled and the instance verified gone
+        act_as(env.creative)
+        resp = await client.post("/api/integrations/vastai/instances/501/terminate")
+        assert resp.status_code == 403 and _err(resp) == "insufficient_role"
+        act_as(env.engineer)
+        done = (await client.post("/api/integrations/vastai/instances/501/terminate")).json()
+        assert done == {"instance_id": "501", "destroyed": True, "job_id": running.id}
+        await db_session.refresh(running)
+        assert (running.status, running.error_code) == ("cancelled", "vastai_terminated")
+        assert [i["id"] for i in live] == [777] and deleted.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_cloud_job_destroys_its_instance(client, db_session, h3_profile, tmp_path, monkeypatch):
+    from backend import secrets_store
+
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    monkeypatch.setattr(secrets_store, "resolve", lambda k, u=None: ("vast-key", "server_env") if k == "VASTAI_API_KEY"
+                        else (None, "unset"))
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="x")
+    job = Job(user_id=env.engineer.id, project_id=env.pid, type="video_generation", gpu_target="vastai",
+              source_entity_type="videoclip", source_entity_id=clip["id"], status="running", user_ack=True,
+              vastai_instance_id="909")
+    db_session.add(job)
+    await db_session.commit()
+    live = [{"id": 909, "label": "aimm-x", "actual_status": "running", "dph_total": 0.6}]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{API}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
+        delete = mock.delete(f"{API}/instances/909/").mock(side_effect=lambda r: (live.clear(), httpx.Response(
+            200, json={"success": True}))[1])
+        resp = await client.delete(f"/api/jobs/{job.id}")
+    assert resp.status_code == 204 and delete.called and live == []

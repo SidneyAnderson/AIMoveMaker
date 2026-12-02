@@ -61,6 +61,11 @@ export default function CloudRenderDialog({ projectId, clip, onClose }: { projec
               ))}
             </div>
             <p className="text-xs text-warning">{offers.data.estimate_disclaimer}</p>
+            <p className="text-xs text-text-secondary">
+              Vast.ai bills GPU time per second while the instance runs, plus storage while it exists and bandwidth.
+              The app destroys the instance when the job ends, and a banner with a Terminate button stays on screen
+              while it is connected.
+            </p>
           </>
         )}
         <div className="flex justify-end gap-2">

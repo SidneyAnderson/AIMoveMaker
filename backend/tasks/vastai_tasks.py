@@ -193,6 +193,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             vm.remote_command(target, f"{path}cd {root} && {s.VASTAI_REMOTE_PYTHON} -m pip install -q "
                                       f"--extra-index-url https://download.pytorch.org/whl/cu128 "
                                       f"-r requirements/h3.txt", run)
+            # Fail fast and cheaply: prove the environment imports the whole job path before any large transfer.
+            vm.remote_command(target, f"{path}cd {root} && {s.VASTAI_REMOTE_PYTHON} -c \"import backend.remote_run, "
+                                      f"diffusers, transformers, av, modelopt.torch.opt, torch; "
+                                      f"from diffusers.modular_pipelines.minimax_h3 import MiniMaxH3ImageReference; "
+                                      f"assert torch.cuda.is_available()\"", run)
             log["env_setup_s"] = round(time.time() - t_env, 1)
             if s.VASTAI_H3_MODEL_SOURCE == "hf":
                 t_hf = time.time()
@@ -236,18 +241,11 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
         outcome = {"status": "failed", "error_code": "vastai_remote_failed"}
     finally:
         if instance_id:
-            log["destroyed"] = False
-            for attempt in range(4):  # an instance left running keeps billing: try hard to destroy it
-                try:
-                    client.destroy(instance_id)
-                    log["destroyed"] = True
-                    break
-                except vm.VastError as exc:
-                    logger.error(f"Destroying Vast.ai instance {instance_id} failed ({exc.error_code}), "
-                                 f"attempt {attempt + 1} of 4.")
-                    sleep(5 * (attempt + 1))
-            if not log["destroyed"]:
-                logger.error(f"Vast.ai instance {instance_id} was NOT destroyed. Destroy it in the Vast.ai console.")
+            # An instance left on the account keeps billing storage even when stopped, so it is destroyed (never
+            # stopped) and then checked against the account's instance list.
+            from backend.services.paid_services import destroy_and_verify
+
+            log["destroyed"] = destroy_and_verify(client, instance_id, sleep=sleep)
         hours = (time.time() - started) / 3600 if started else 0.0
         job.cost_actual_usd = round(dph * hours, 4)
         log["actual_cost_usd"] = float(job.cost_actual_usd)

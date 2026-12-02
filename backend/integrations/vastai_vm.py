@@ -119,6 +119,11 @@ class VastClient:
     def show_instance(self, instance_id: str) -> dict:
         return self._call("GET", f"/instances/{instance_id}/").get("instances") or {}
 
+    def list_instances(self) -> list[dict]:
+        """Every instance on the account, in any state. Anything listed here is costing money (storage at least)."""
+        out = self._call("GET", "/instances/").get("instances") or []
+        return out if isinstance(out, list) else [out]
+
     def register_account_key(self, public_key: str) -> bool:
         """Add the public key to the account if it is not there yet (Vast's docs: keys must be registered before an
         instance is created). Returns True when it was added now. Listing is best effort: its shape is undocumented

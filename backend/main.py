@@ -26,6 +26,25 @@ async def lifespan(app: FastAPI):
         get_hardware_profile()
     except Exception as e:
         logger.warning(f"Hardware profile detection skipped: {e}")
+    # Paid connections (owner rule, December 2, 2026): destroy any Vast.ai instance this app created that no running
+    # job owns, so a crash or restart cannot leave one billing. Best effort; never blocks startup.
+    import asyncio
+
+    async def _reap_paid_orphans():
+        try:
+            from backend.database import async_session_factory
+            from backend.services import paid_services
+
+            async with async_session_factory() as db:
+                result = await paid_services.reap_orphans(db)
+                await db.commit()
+            if result.get("destroyed"):
+                logger.warning(f"Startup reap destroyed Vast.ai instances: {result['destroyed']}")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Vast.ai startup reap skipped: {type(e).__name__}")
+
+    if settings.ENVIRONMENT != "test":
+        asyncio.get_event_loop().create_task(_reap_paid_orphans())
     yield
     # Shutdown
     logger.info("AI Movie Maker shutting down")
