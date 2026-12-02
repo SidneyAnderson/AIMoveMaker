@@ -52,6 +52,70 @@ class FindingResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ImportStart(BaseModel):
+    source: str
+    civitai_url: str | None = None
+    civitai_id: str | None = None
+    civitai_version_id: str | None = None
+    local_path: str | None = None
+    target_quant: str | None = None
+    target_runtime: str | None = None
+    visibility: str | None = None
+    name: str | None = None
+    display_name: str | None = None
+    core_video_model: str | None = None
+    lora_compatibility_notes: str | None = None
+    h3_partition: str | None = None
+
+
+class ImportDisposition(BaseModel):
+    action: str
+    destination_path: str | None = None
+
+
+@router.post("/imports", status_code=status.HTTP_202_ACCEPTED)
+async def start_import(body: ImportStart, current_user: Annotated[User, Depends(get_current_active_user)],
+                       db: Annotated[AsyncSession, Depends(get_db)]):
+    """v1.4 A6.4: 202 {import_id, job_id}; progress on /ws/jobs/{job_id}."""
+    from backend.services import import_service
+
+    imp = await import_service.start_import(db, current_user, body.model_dump())
+    return {"import_id": imp.id, "job_id": imp.job_id}
+
+
+@router.get("/imports")
+async def list_imports(current_user: Annotated[User, Depends(get_current_active_user)],
+                       db: Annotated[AsyncSession, Depends(get_db)]):
+    from fastapi.encoders import jsonable_encoder
+
+    from backend.services import import_service
+
+    return jsonable_encoder([import_service.import_view(i)
+                             for i in await import_service.list_imports(db, current_user)])
+
+
+@router.get("/imports/{import_id}")
+async def get_import(import_id: str, current_user: Annotated[User, Depends(get_current_active_user)],
+                     db: Annotated[AsyncSession, Depends(get_db)]):
+    from fastapi.encoders import jsonable_encoder
+
+    from backend.services import import_service
+
+    return jsonable_encoder(import_service.import_view(await import_service.get_import(db, current_user, import_id)))
+
+
+@router.post("/imports/{import_id}/disposition")
+async def dispose_import(import_id: str, body: ImportDisposition,
+                         current_user: Annotated[User, Depends(get_current_active_user)],
+                         db: Annotated[AsyncSession, Depends(get_db)]):
+    from fastapi.encoders import jsonable_encoder
+
+    from backend.services import import_service
+
+    imp = await import_service.dispose(db, current_user, import_id, body.model_dump())
+    return jsonable_encoder(import_service.import_view(imp))
+
+
 @router.get("/scan-roots", response_model=list[ScanRootResponse])
 async def list_scan_roots(current_user: Annotated[User, Depends(get_current_active_user)],
                           db: Annotated[AsyncSession, Depends(get_db)]):

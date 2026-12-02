@@ -23,6 +23,7 @@ from backend.models.oauth_identity import OAuthIdentity
 from backend.models.workflow_profile import WorkflowProfile
 from backend.models.model_scan_root import ModelScanRoot
 from backend.models.model_scan_finding import ModelScanFinding
+from backend.models.model_import import ModelImport
 
 __all__ = [
     "User",
@@ -50,4 +51,5 @@ __all__ = [
     "WorkflowProfile",
     "ModelScanRoot",
     "ModelScanFinding",
+    "ModelImport",
 ]
