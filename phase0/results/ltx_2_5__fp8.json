@@ -1,0 +1,58 @@
+{
+  "model_key": "ltx_2_5",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0",
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "notes": "Text-to-video from Lightricks/LTX-2.5-Diffusers. 20 steps for measurement; peak VRAM does not depend on step count. Audio track not muxed into the sample.",
+  "model_path": "/mnt/a/CodeModels/models/LTX-2.5-Diffusers",
+  "component_bf16_gb": {
+    "transformer": 37.98,
+    "text_encoder": 23.92,
+    "connectors": 6.34,
+    "vae": 1.45,
+    "audio_vae": 0.11,
+    "vocoder": 0.26,
+    "prompt_enhancer": 10.21
+  },
+  "offload_strategy": "model_cpu_offload",
+  "precision": "fp8",
+  "quantized_components": [
+    "transformer"
+  ],
+  "vram_budget": "spec",
+  "component_placement": null,
+  "output_resolution": "1024x576x121",
+  "num_inference_steps": 20,
+  "test_date": "2026-11-29T02:27:15.612907+00:00",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "status": "fail_vram",
+  "vram_fit": false,
+  "vram_threshold_gb": 28.8,
+  "peak_vram_gb": 30.3,
+  "peak_allocated_gb": 29.42,
+  "peak_reserved_gb": 30.3,
+  "free_at_start_gb": 32.43,
+  "used_by_others_at_start_gb": 1.73,
+  "min_free_gb": 1.72,
+  "card_overflowed": false,
+  "load_time_sec": 126.7,
+  "inference_time_sec": 738.6,
+  "it_per_sec": 0.027,
+  "sample_path": "/mnt/d/AI_Projects/AIMoveMaker/phase0/results/samples/ltx_2_5_sample__fp8.mp4",
+  "errors": []
+}

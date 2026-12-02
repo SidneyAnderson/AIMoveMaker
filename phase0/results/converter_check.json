@@ -1,0 +1,16 @@
+{
+  "test": "h3_converter",
+  "test_date": "2026-12-02T02:25:26.640421+00:00",
+  "status": "not_implemented",
+  "notes": [
+    "Converter prototype deferred to Phase 2",
+    "Layout detection: check safetensors metadata for ComfyUI vs Diffusers keys",
+    "QKV split: straightforward tensor reshape",
+    "AdaLN expansion: TBD (pruned basis reconstruction math)",
+    "Test render: short 22-frame clip to verify output quality"
+  ],
+  "blockers": [
+    "AdaLN pruned\u2192full conversion math not yet verified",
+    "ComfyUI int8_HQ ConvRot dequantization TBD"
+  ]
+}

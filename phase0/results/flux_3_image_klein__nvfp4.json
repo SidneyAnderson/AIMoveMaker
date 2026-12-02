@@ -1,0 +1,35 @@
+{
+  "model_key": "flux_3_image_klein",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0"
+  },
+  "notes": "Distilled checkpoint, 16 steps, no CFG. Prompt upsampler skipped per addendum R14.",
+  "model_path": "/mnt/a/CodeModels/models/flux-3-image-klein",
+  "component_bf16_gb": {
+    "transformer": 11.1,
+    "text_encoder": 8.88,
+    "vae": 0.17
+  },
+  "offload_strategy": "gpu",
+  "precision": "nvfp4",
+  "quantized_components": [
+    "transformer"
+  ],
+  "vram_budget": "spec",
+  "output_resolution": "1024x1024",
+  "num_inference_steps": 16,
+  "test_date": "2026-11-28T22:18:21.599136+00:00",
+  "status": "error",
+  "vram_fit": false,
+  "errors": [
+    "NotImplementedError during render: NVFP4Tensor dispatch: attempting to run unimplemented operator/function: func=<OpOverload(op='aten.expand', overload='default')>, types=(<class 'torchao.prototype.mx_formats.nvfp4_tensor.NVFP4Tensor'>,), arg_types=(<class 'torchao.prototype.mx_formats.nvfp4_tensor.NVFP4Tensor'>, <class 'list'>), kwarg_types={}"
+  ]
+}

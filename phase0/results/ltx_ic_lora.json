@@ -1,0 +1,37 @@
+{
+  "model_key": "ltx_ic_lora",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0"
+  },
+  "notes": "Representative Diffusers load for the LTX-2.5 Creative Lab collection (https://huggingface.co/collections/Lightricks/ltx-25-creative-lab). Vendor path is ComfyUI; a pass here is a Diffusers load plus a short render with both adapters active, not a quality claim. The same pass/fail covers the rest of the collection until a per-adapter result exists. Use the Section A19 fallback. Do not route through ComfyUI.",
+  "model_path": "/mnt/a/CodeModels/models/LTX-2.5-Diffusers",
+  "component_bf16_gb": {
+    "transformer": 75.95,
+    "text_encoder": 23.92,
+    "connectors": 12.69,
+    "vae": 1.45,
+    "audio_vae": 0.11,
+    "vocoder": 0.26,
+    "prompt_enhancer": 10.21
+  },
+  "offload_strategy": "group_offload_disk",
+  "precision": "bfloat16",
+  "quantized_components": [],
+  "vram_budget": "spec",
+  "output_resolution": "768x448x49",
+  "num_inference_steps": 4,
+  "test_date": "2026-11-28T22:02:51.347399+00:00",
+  "status": "pipeline_unavailable",
+  "vram_fit": false,
+  "errors": [
+    "ValueError during load: PEFT backend is required for `load_lora_weights()`."
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "model_key": "wan_bernini",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0"
+  },
+  "notes": "Wan 2.2 I2V A14B (the wan_bernini generate route) at 720p, 20 steps for measurement. Keyframe is the Z-Image sample when present. Bernini-R is measured separately (bernini_r).",
+  "model_path": "/mnt/a/CodeModels/models/Wan2.2-I2V-A14B-Diffusers",
+  "component_bf16_gb": {
+    "transformer": 28.58,
+    "transformer_2": 28.58,
+    "text_encoder": 11.36,
+    "vae": 0.25
+  },
+  "offload_strategy": "group_offload_disk",
+  "precision": "bfloat16",
+  "quantized_components": [],
+  "vram_budget": "spec",
+  "output_resolution": "1280x720x81",
+  "num_inference_steps": 20,
+  "test_date": "2026-11-28T22:13:46.947492+00:00",
+  "status": "error",
+  "vram_fit": false,
+  "errors": [
+    "NameError during render: name 'ftfy' is not defined"
+  ]
+}

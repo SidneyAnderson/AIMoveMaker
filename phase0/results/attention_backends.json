@@ -1,0 +1,31 @@
+{
+  "test_date": "2026-11-28T22:14:29.900641+00:00",
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "compute_capability": "sm_120",
+  "pytorch_version": "2.11.0+cu128",
+  "cuda_version": "12.8",
+  "os_release": "6.18.33.2-microsoft-standard-WSL2",
+  "dtype": "bfloat16",
+  "shapes": {
+    "image_1024": {
+      "seq_len": 4096,
+      "heads": 24,
+      "head_dim": 128,
+      "default_ms": 1.08,
+      "flash_ms": 0.99,
+      "efficient_ms": 2.5,
+      "cudnn_ms": 0.92,
+      "math_ms": 12.71
+    },
+    "video_long": {
+      "seq_len": 32768,
+      "heads": 24,
+      "head_dim": 128,
+      "default_ms": 58.49,
+      "flash_ms": 58.6,
+      "efficient_ms": 135.1,
+      "cudnn_ms": 55.67,
+      "math_ms": "skipped (memory)"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "model_key": "krea_2_turbo",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": "0.18.0"
+  },
+  "notes": "Distilled (Turbo) settings from the Diffusers example: 8 steps, guidance 0.",
+  "model_path": "/mnt/a/CodeModels/models/Krea-2-Turbo",
+  "component_bf16_gb": {
+    "transformer": 25.64,
+    "text_encoder": 8.88,
+    "vae": 0.25
+  },
+  "offload_strategy": "model_cpu_offload",
+  "precision": "bfloat16",
+  "quantized_components": [],
+  "vram_budget": "spec",
+  "output_resolution": "1024x1024",
+  "num_inference_steps": 8,
+  "test_date": "2026-11-28T22:22:00.889747+00:00",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "status": "pass",
+  "vram_fit": true,
+  "vram_threshold_gb": 28.8,
+  "peak_vram_gb": 27.13,
+  "peak_allocated_gb": 26.38,
+  "peak_reserved_gb": 27.13,
+  "free_at_start_gb": 32.43,
+  "used_by_others_at_start_gb": 1.73,
+  "min_free_gb": 4.55,
+  "card_overflowed": false,
+  "load_time_sec": 4.8,
+  "inference_time_sec": 209.9,
+  "it_per_sec": 0.038,
+  "sample_path": "/mnt/d/AI_Projects/AIMoveMaker/phase0/results/samples/krea_2_turbo_sample.png",
+  "errors": []
+}
