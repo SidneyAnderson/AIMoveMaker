@@ -88,7 +88,11 @@ Phase 0 gate `h3_ref2va` has `status=pass` (`phase0/results/h3_ref2va.json`, Ref
 
 B4-01. The adapter reads gate status from `phase0/results/h3_ref2va.json` at startup (or from the registry seed that copied it). A missing file or a status other than `pass` selects the fallback and records `route_trace.native=false` (CORE-12, unchanged).
 
-B4-02. Ref2VA and FL2VA load different partitions and different checkpoints. CORE-08 (Ref2VA MUST NOT share a process started as the FL2VA variant) applies to SGLang services. On the Diffusers runtime the worker MAY hold one partition at a time and swap between them under the GPU mutex.
+B4-02. Ref2VA and FL2VA load different partitions and different checkpoints. CORE-08 (Ref2VA MUST NOT share a process started as the FL2VA variant) applies to SGLang services. On the Diffusers runtime the worker MAY hold one partition at a time and swap between them under the GPU mutex. The swap MUST release every component's weights explicitly; dropping the pipeline alone left the FL2VA weights on the card and the Ref2VA load ran out of memory (Phase 3 GPU QA, December 2, 2026).
+
+B4-03. Continuation overlap (amends v1.4 CONT-01, measured December 2, 2026). The Diffusers Ref2VA encoder reads a reference video at 2 fps and merges sampled frames in pairs, so it refuses a reference shorter than 13 frames at 24 fps. The legal overlaps are therefore 22, 39 and 56 frames; the default is 22. A 5-frame overlap returns HTTP 422 `profile_limit_violation`. Measured with a 22-frame overlap: peak 26.37 GB, and the continuation's first frame matches the source's last frame (mean pixel difference 9.3 against 4.3 between consecutive source frames, 27.7 against the first overlap frame), so Ref2VA continues after the overlap rather than replaying it. The new clip therefore starts at the source's end and nothing is trimmed (CONT-02).
+
+B4-04. Measured Ref2VA peaks with media references (Phase 3 GPU QA, 1024x576, 124 frames, `turbo4`, no user LoRAs): Keep consistent with one reference image 27.80 GB; Edit shot with a 2-second source span as `<Video 1>` 28.67 GB, about 0.1 GB under the 28.8 GB line. Longer video references and video references combined with user LoRAs are unmeasured; preflight warns `profile_unverified` for them. Stage-1 previews at 768x448 (0.34 MP) peaked at 24.48 GB on FL2VA.
 
 # Section B5: H3 Runtime and Base Variants (resolves v1.4 A0.3 and R3 for H3)
 

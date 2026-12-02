@@ -89,14 +89,37 @@ def shot_request_for_clip(project: Project, clip: VideoClip) -> ShotRequest:
         frames=clip.frames,
         fps=clip.fps or project.fps,
         seed=clip.seed,
+        clip_id=clip.id,
+        steps=clip.steps,
+        options=clip_options(clip),
     )
 
 
-def plan_for_clip(project: Project, clip: VideoClip) -> tuple[CoreOperation, ShotRequest, RouteTrace]:
-    """Clips created before Phase 1 have no core_operation; they route as generate_shot."""
+OPTION_KEYS = ("upscale_factor", "rife_multiplier", "voice_reference_asset_id")
+
+
+def clip_options(clip: VideoClip) -> dict:
+    """Phase 3 operation options: clip.params keys plus the clip's own overlap and forced-audio fields."""
+    params = clip.params or {}
+    opts = {k: params[k] for k in OPTION_KEYS if params.get(k) is not None}
+    if clip.overlap_frames:
+        opts["overlap_frames"] = clip.overlap_frames
+    if clip.force_audio_asset_id and clip.force_audio_mode != "off":
+        opts.update(force_audio_asset_id=clip.force_audio_asset_id, force_audio_mode=clip.force_audio_mode)
+    if clip.rife_enabled and "rife_multiplier" not in opts and clip.core_operation == "restore_refine":
+        opts["rife_multiplier"] = clip.rife_multiplier
+    return opts
+
+
+def plan_for_clip(project: Project, clip: VideoClip,
+                  operation_override: str | None = None) -> tuple[CoreOperation, ShotRequest, RouteTrace]:
+    """Clips created before Phase 1 have no core_operation; they route as generate_shot. `operation_override`
+    restore_refine runs finishing on the clip's own output (reroll-upscale)."""
     try:
-        operation = parse_core_operation(clip.core_operation or "generate_shot")
+        operation = parse_core_operation(operation_override or clip.core_operation or "generate_shot")
         request = shot_request_for_clip(project, clip)
+        if operation_override == "restore_refine":
+            request.source_asset_id = clip.output_asset_id or request.source_asset_id
         return operation, request, get_adapter(project.core_video_model).plan(operation, request)
     except RoutingError as exc:
         routing_error_to_http(exc)

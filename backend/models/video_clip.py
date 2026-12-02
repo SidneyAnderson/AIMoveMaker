@@ -79,6 +79,24 @@ class VideoClip(Base):
     cfg_scale: Mapped[float | None] = mapped_column(Float, nullable=True)
     params: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=False)
 
+    # Phase 3: Seed Hunter previews, Stage 2 and continuation lineage (v1.4 A9.5).
+    preview_seed_base: Mapped[int | None] = mapped_column(Integer, nullable=True)        # a in a, a+1000, a+2000
+    preview_asset_ids: Mapped[list | None] = mapped_column(JSON, default=list, nullable=True)
+    promoted_preview_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stage2_seed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stage1_cache_key: Mapped[str | None] = mapped_column(String(255), nullable=True)   # server side, never in API
+    continuation_of_clip_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("video_clips.id"), nullable=True
+    )
+    overlap_frames: Mapped[int | None] = mapped_column(Integer, nullable=True)           # 5, 22, 39 or 56
+    extension_index: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    drift_ack: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    stale: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+
+    @property
+    def stage1_cached(self) -> bool:
+        return bool(self.stage1_cache_key)
+
     # ControlNet
     cn_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     cn_type: Mapped[str | None] = mapped_column(

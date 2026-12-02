@@ -1,11 +1,18 @@
-"""H3 core-operation task on the `gpu_h3` queue (v1.4 GEN-01, QUEUE-03; v1.5 B7-01).
+"""H3 core-operation task on the `gpu_h3` queue (v1.4 GEN-01, QUEUE-03; v1.5 B4 to B7).
 
-Phase 1: the task exists so H3 jobs are routed and accounted for end to end. It takes the GPU mutex (released in
-`finally`), asks the adapter to run, and records the outcome. MiniMaxH3Adapter.run() raises EngineNotReady until the
-Phase 3 worker (Diffusers ModularPipeline + ModelOpt NVFP4, v1.5 B5) replaces it, so the job fails with
-`engine_not_ready` instead of silently running a v1 LTX/WAN pipeline (v1.5 B1-06).
+`run_core_operation` takes the GPU mutex (released in `finally`) and calls `execute_job`, which runs the adapter on
+the H3 worker and records the outcome: Asset rows for every rendered file, the clip's output (or its Seed Hunter
+previews), the executed route and its measured peak on the Job. `execute_job` takes a session and an optional
+runtime factory so it can be exercised without Redis or a GPU.
 """
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
 from loguru import logger
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from backend.celery_app import celery_app
 from backend.config import get_settings
@@ -20,23 +27,129 @@ def _redis():
     return redis.Redis.from_url(get_settings().REDIS_URL)
 
 
+def _session() -> Session:
+    url = get_settings().DATABASE_URL.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg2")
+    return Session(create_engine(url))
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _fail(session: Session, job, clip, code: str, msg: str) -> dict:
+    job.status, job.error_code, job.error_msg, job.completed_at = "failed", code, msg[:1000], _now()
+    if clip is not None:
+        clip.render_state = "error"
+    session.commit()
+    return {"status": "failed", "error_code": code}
+
+
+def mark_descendants_stale(session: Session, clip_id: str) -> int:
+    """CONT-06: continuations made from a segment that was re-rendered are stale."""
+    from backend.models.video_clip import VideoClip
+
+    count, frontier = 0, [clip_id]
+    while frontier:
+        children = session.query(VideoClip).filter(VideoClip.continuation_of_clip_id.in_(frontier)).all()
+        frontier = []
+        for child in children:
+            if not child.stale:
+                child.stale = True
+                count += 1
+            frontier.append(child.id)
+    return count
+
+
+def execute_job(session: Session, job_id: str, family: str, operation: str, request: dict,
+                publish: Callable | None = None, runtime_factory: Callable | None = None) -> dict:
+    """Run one core operation for a Job. The caller holds the GPU mutex."""
+    from backend.engines.h3_worker import RunContext
+    from backend.models.asset import Asset
+    from backend.models.job import Job
+    from backend.models.video_clip import VideoClip
+
+    s = get_settings()
+    job = session.get(Job, job_id)
+    req = ShotRequest(**request)
+    clip = session.get(VideoClip, req.clip_id) if req.clip_id else None
+    job.status, job.started_at, job.progress_pct = "running", _now(), 0
+    if clip is not None:
+        clip.render_state = "rendering"
+    session.commit()
+
+    def progress(pct: int, note: str) -> None:
+        job.progress_pct = pct
+        session.commit()
+        if publish:
+            publish(job_id, pct, pct, 100)
+        logger.info(f"H3 job {job_id}: {pct}% {note}")
+
+    out_dir = Path(s.STORAGE_BASE_PATH) / "outputs" / req.project_id / "video" / job_id
+    ctx = RunContext(session=session, job_id=job_id, project_id=req.project_id, out_dir=str(out_dir),
+                     progress=progress, runtime_factory=runtime_factory)
+    try:
+        result = get_adapter(family).run(parse_core_operation(operation), req, ctx)
+    except RoutingError as exc:
+        return _fail(session, job, clip, exc.error_code, exc.message)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(f"H3 job {job_id} failed")
+        return _fail(session, job, clip, "runtime_load_failed", f"{type(exc).__name__}: {exc}")
+
+    assets = []
+    for f in result.files:
+        asset = Asset(project_id=req.project_id, job_id=job_id, type=f.kind, subtype=f.subtype, storage_path=f.path,
+                      mime_type="image/png" if f.kind == "image" else "video/mp4", width=f.width, height=f.height,
+                      duration_ms=f.duration_ms, file_size_bytes=os.path.getsize(f.path))
+        session.add(asset)
+        session.flush()
+        assets.append((f, asset))
+
+    trace = result.trace.to_dict()
+    trace["metrics"] = result.metrics
+    peak = result.metrics.get("peak_reserved_gb")
+    if clip is not None:
+        clip.mode = result.trace.mode or clip.mode
+        previews = [(f, a) for f, a in assets if f.role == "preview"]
+        if previews:  # PREVIEW-02: takes are stored on the clip, not yet its output
+            clip.preview_asset_ids = [a.id for _, a in previews]
+            clip.preview_seed_base = previews[0][0].seed
+            clip.promoted_preview_index = None
+            clip.stage1_cache_key = None  # latents are not cached until the latent upscaler lands (PREVIEW-07, TBD)
+        else:
+            out = next((a for f, a in assets if f.role == "output"), None)
+            if out and operation == "restore_refine" and clip.output_asset_id:
+                clip.params = {**(clip.params or {}), "pre_restore_asset_id": clip.output_asset_id}
+            clip.output_asset_id = out.id if out else clip.output_asset_id
+            seed = next((f.seed for f, _ in assets if f.role == "output" and f.seed is not None), None)
+            if seed is not None:
+                clip.params = {**(clip.params or {}), "rendered_seed": seed}
+        if result.metrics.get("overlap_frames"):
+            clip.overlap_frames = result.metrics["overlap_frames"]
+        if req.options.get("stage2"):
+            clip.stage2_seed = req.options.get("stage2_seed")
+        clip.render_state = "done"
+        clip.stale = False
+        mark_descendants_stale(session, clip.id)
+    job.status, job.progress_pct, job.completed_at = "done", 100, _now()
+    job.route_trace = trace
+    job.vram_actual_mb = int(peak * 1000) if peak else None
+    session.commit()
+    if publish:
+        publish(job_id, 100, 100, 100)
+    return {"status": "done", "outputs": [a.id for _, a in assets]}
+
+
 @celery_app.task(name="h3.run_core_operation", queue="gpu_h3", bind=True, max_retries=0)
 def run_core_operation(self, job_id: str, family: str, operation: str, request: dict) -> dict:
     settings = get_settings()
     try:
         with gpu_mutex(_redis(), holder=f"job-{job_id}", ttl_s=settings.GPU_MUTEX_TTL_S,
                        heartbeat_s=settings.GPU_MUTEX_HEARTBEAT_S, wait_s=settings.GPU_MUTEX_WAIT_S):
-            _update_job_status(job_id, "running")
-            _publish_progress(job_id, 0, 0, 1)
-            result = get_adapter(family).run(parse_core_operation(operation), ShotRequest(**request))
-            _update_job_status(job_id, "done", progress_pct=100, route_trace=result.trace.to_dict())
-            _publish_progress(job_id, 100, 1, 1)
-            return {"status": "done", "outputs": result.output_asset_ids}
+            with _session() as session:
+                return execute_job(session, job_id, family, operation, request, publish=_publish_progress)
     except GpuMutexTimeout as exc:
         _update_job_status(job_id, "failed", error_code=exc.error_code, error_msg=str(exc)[:1000])
-    except RoutingError as exc:
-        _update_job_status(job_id, "failed", error_code=exc.error_code, error_msg=exc.message[:1000])
     except Exception as exc:  # noqa: BLE001
-        logger.exception(f"H3 job {job_id} failed")
+        logger.exception(f"H3 job {job_id} failed outside the run")
         _update_job_status(job_id, "failed", error_code="runtime_load_failed", error_msg=str(exc)[:1000])
     return {"status": "failed"}

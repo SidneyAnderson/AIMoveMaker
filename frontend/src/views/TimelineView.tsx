@@ -27,6 +27,7 @@ import api from '@/api/client'
 import { createJob } from '@/api/jobs'
 import { getProject, listMembers } from '@/api/projects'
 import { getAssetDownloadUrl } from '@/api/assets'
+import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
 
 type TrackType = 'video' | 'audio' | 'effect' | 'caption'
 
@@ -231,6 +232,7 @@ export default function TimelineView() {
 
   // Selected audio clip for offset editing UI (advanced polish)
   const [selectedAudioClip, setSelectedAudioClip] = useState<any>(null)
+  const [selectedVideoClipId, setSelectedVideoClipId] = useState<string | null>(null)
 
   // Playhead & playback (Timeline depth improvement)
   const [playheadFrame, setPlayheadFrame] = useState(0)
@@ -290,6 +292,7 @@ export default function TimelineView() {
   const videoClips: any[] = videoClipsQuery.data?.items || []
   const audioClips: any[] = audioClipsQuery.data?.items || []
   const allClips = [...videoClips, ...audioClips]
+  const selectedVideoClip = videoClips.find((c: any) => c.id === selectedVideoClipId) || null
 
   // ---- mutations ----
   const addTrackMutation = useMutation({
@@ -709,6 +712,10 @@ export default function TimelineView() {
         </div>
       )}
 
+      {selectedVideoClip && projectId && (
+        <ShotPanel projectId={projectId} clip={selectedVideoClip} onClose={() => setSelectedVideoClipId(null)} />
+      )}
+
       {/* Timeline Zone (65%) */}
       <div className="flex-1 min-h-[40%] bg-bg-surface border-t border-border flex flex-col overflow-hidden">
         {/* Time Ruler */}
@@ -1001,6 +1008,7 @@ export default function TimelineView() {
                                 onMouseDown={(e) => startWholeClipDrag(e, clip, track.id)}
                                 onClick={() => {
                                   if (track.type === 'audio') setSelectedAudioClip(clip)
+                                  if (track.type === 'video') setSelectedVideoClipId(clip.id)
                                 }}
                               >
                                 {/* Drag handle for clip reordering (dnd-kit) - separate from timing drag */}
@@ -1022,6 +1030,7 @@ export default function TimelineView() {
                                 <span className="text-[10px] text-white truncate flex-1">
                                   {clip.name || (track.type === 'audio' ? 'audio' : 'clip')}
                                 </span>
+                                {track.type === 'video' && <LineageBadges clip={clip} />}
 
                                 {/* Real waveform visualization for audio clips */}
                                 {track.type === 'audio' && (

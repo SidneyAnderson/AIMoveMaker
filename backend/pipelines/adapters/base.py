@@ -63,6 +63,11 @@ class ShotRequest:
     frames: int | None = None
     fps: int | None = None
     seed: int | None = None
+    clip_id: str | None = None                # the VideoClip the result is written to (Phase 3)
+    steps: int | None = None                  # override of the base variant's default steps
+    # Operation options (Phase 3): previews (Seed Hunter count), overlap_frames (continue), upscale_factor and
+    # rife_multiplier (restore_refine), voice_reference_asset_id (dialogue clone, Ref2VA audio reference).
+    options: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -82,9 +87,24 @@ class RouteTrace:
 
 
 @dataclass
+class RenderedFile:
+    """One file a run produced, before it becomes an Asset row."""
+    path: str
+    kind: str = "video"              # video | image | audio
+    role: str = "output"             # output | preview | still
+    subtype: str = "clip"            # Asset.subtype: clip, preview, continuation, upscaled, first_frame, last_frame
+    seed: int | None = None
+    width: int | None = None
+    height: int | None = None
+    duration_ms: int | None = None
+
+
+@dataclass
 class RouteResult:
     trace: RouteTrace
     output_asset_ids: list[str] = field(default_factory=list)
+    files: list[RenderedFile] = field(default_factory=list)
+    metrics: dict = field(default_factory=dict)   # peak_reserved_gb, render_s, load_s, frames, ...
 
 
 @runtime_checkable
@@ -95,8 +115,8 @@ class FamilyAdapter(Protocol):
         """Validate the request for the operation and choose the internal route (native or fallback)."""
         ...
 
-    def run(self, operation: CoreOperation, request: ShotRequest) -> RouteResult:
-        """Execute the planned route on the GPU worker (Phase 3)."""
+    def run(self, operation: CoreOperation, request: ShotRequest, ctx=None) -> RouteResult:
+        """Execute the planned route on the GPU worker (Phase 3). ctx carries the session, job and output dir."""
         ...
 
 
