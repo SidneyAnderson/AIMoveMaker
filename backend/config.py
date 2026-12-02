@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     LLM_MODEL: str = ""
     LLM_TIMEOUT_S: float = 120.0
 
+    # Phase 4 audio and mask tools (Note N5 to N7): folder holding whisper-large-v3-turbo, Qwen3-ASR-1.7B,
+    # Qwen3-ForcedAligner-0.6B, VoxCPM2, sam3.1. Run in the audio venv (gpu_audio queue).
+    AUDIO_MODEL_ROOT: str = ""
+    # Caption cue shaping (Note N5): a cue closes at sentence end, at this many characters, or this many seconds.
+    CAPTION_MAX_CHARS: int = 84
+    CAPTION_MAX_S: float = 6.0
+
     # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
     IMAGE_MODEL_ROOT: str = ""
 

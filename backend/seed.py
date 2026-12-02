@@ -125,6 +125,12 @@ async def run_seed():
         img = await seed_image_registry(session, admin_id)
         print(f"Image model pack: {img['created']} created, {img['updated']} refreshed, {img['active']} active.")
 
+        # Audio and mask tools (Phase 4 Note N5 to N7): active only when their folders exist.
+        from backend.audio_registry import seed_audio_registry
+
+        aud = await seed_audio_registry(session, admin_id)
+        print(f"Audio tool pack: {aud['created']} created, {aud['updated']} refreshed, {aud['active']} active.")
+
         await session.commit()
     print("Seed complete.")
 

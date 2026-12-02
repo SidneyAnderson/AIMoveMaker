@@ -165,5 +165,17 @@ def mux_audio(video: str, audio: str, out: str) -> str:
     return out
 
 
+def extract_audio(src: str, out: str, rate: int = 16000) -> str:
+    """Mono WAV at `rate` for speech models (Whisper and Qwen3 take 16 kHz)."""
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    _run(["ffmpeg", "-y", "-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", str(rate), "-c:a", "pcm_s16le", out])
+    return out
+
+
+def audio_duration(src: str) -> float:
+    out = json.loads(_run(["ffprobe", "-v", "error", "-show_format", "-of", "json", str(src)]))
+    return float(out.get("format", {}).get("duration") or 0)
+
+
 def available() -> bool:
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
