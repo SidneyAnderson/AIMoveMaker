@@ -55,6 +55,7 @@ async function listAudioClips(projectId: string) {
 
 // ---------- constants ----------
 const FRAME_PX = 5 // pixels per frame on ruler
+const TIMELINE_FPS = 24 // H3 renders at 24 fps; clip positions, the timecode and the ruler all use it
 const TRACK_H = 40 // track row height
 
 const TRACK_TYPE_COLORS: Record<string, string> = {
@@ -306,8 +307,15 @@ export default function TimelineView() {
   })
 
   const tracks: any[] = tracksQuery.data?.items || []
-  const videoClips: any[] = videoClipsQuery.data?.items || []
-  const audioClips: any[] = audioClipsQuery.data?.items || []
+  // The API stores clip positions in milliseconds; this view lays clips out in frames (24 fps, as its save path
+  // assumes). Without this every clip was drawn at frame 0 with the minimum width.
+  const withFrames = (c: any) => ({
+    ...c,
+    start_frame: c.start_frame ?? Math.round(((c.start_ms ?? 0) * TIMELINE_FPS) / 1000),
+    end_frame: c.end_frame ?? Math.round(((c.end_ms ?? 0) * TIMELINE_FPS) / 1000),
+  })
+  const videoClips: any[] = (videoClipsQuery.data?.items || []).map(withFrames)
+  const audioClips: any[] = (audioClipsQuery.data?.items || []).map(withFrames)
   // Phase 4 Note N5: caption cues render on caption tracks (read only here; edit text through the API).
   const captionTrackIds: string[] = tracks.filter((t: any) => t.type === 'caption').map((t: any) => t.id)
   const cuesQuery = useQuery({
@@ -358,7 +366,7 @@ export default function TimelineView() {
   })
 
   // Determine total timeline length in frames for the ruler
-  let maxFrame = 300 // minimum ~10s at 30fps
+  let maxFrame = 300 // minimum 12.5 s at 24 fps
   allClips.forEach((c: any) => {
     if (c.end_frame && c.end_frame > maxFrame) maxFrame = c.end_frame
   })
@@ -753,11 +761,11 @@ export default function TimelineView() {
             onMouseDown={handleRulerMouseDown}
           >
             <div className="flex items-center h-full" style={{ width: rulerWidthPx }}>
-              {Array.from({ length: Math.ceil(rulerFrames / 30) }, (_, i) => (
+              {Array.from({ length: Math.ceil(rulerFrames / TIMELINE_FPS) }, (_, i) => (
                 <div
                   key={i}
                   className="flex-shrink-0 text-[10px] text-text-muted border-l border-border pl-1 h-full flex items-center"
-                  style={{ width: 30 * FRAME_PX }}
+                  style={{ width: TIMELINE_FPS * FRAME_PX }}
                 >
                   {i}s
                 </div>
