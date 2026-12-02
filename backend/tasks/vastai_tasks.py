@@ -237,8 +237,8 @@ def execute_vast_job(session: Session, job_id: str, family: str, operation: str,
             if s.VASTAI_H3_MODEL_SOURCE == "hf":
                 t_hf = time.time()
                 vm.remote_command(target, f"{path}{h3_hf_download_command(s.VASTAI_H3_HF_REPO, root)}", run)
-                model = vm.Transfer(paths=[], seconds=round(time.time() - t_hf, 1))
-                log["h3_model_from_hf_s"] = model.seconds
+                model = vm.Transfer(paths=[])   # nothing uploaded for this part; its time is logged on its own
+                log["h3_model_from_hf_s"] = round(time.time() - t_hf, 1)
             else:
                 model = vm.push(target, [s.H3_MODEL_DIR.rstrip("/") + "/"], f"{root}/h3_model", run,
                                 excludes=H3_MODEL_EXCLUDES)
