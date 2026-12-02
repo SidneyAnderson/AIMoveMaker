@@ -5,6 +5,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer
 
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from backend.core_video import CORE_OPERATIONS, VIDEO_MODES
 from backend.database import Base
 
 class VideoClip(Base):
@@ -33,11 +34,37 @@ class VideoClip(Base):
         default="unrendered",
         nullable=False,
     )
+    # Internal route actually executed; set by the adapter, never by the client (v1.4 A8.4).
     mode: Mapped[str] = mapped_column(
-        Enum("t2v", "i2v", "v2v", name="video_mode_enum"),
+        Enum(*VIDEO_MODES, name="video_mode_enum"),
         default="i2v",
         nullable=False,
     )
+    # User-facing operation (v1.4 A19). Required on clips created after Phase 1.
+    core_operation: Mapped[str | None] = mapped_column(
+        Enum(*CORE_OPERATIONS, name="core_operation_enum"), nullable=True
+    )
+    reference_asset_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    first_frame_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("assets.id"), nullable=True
+    )
+    last_frame_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("assets.id"), nullable=True
+    )
+    force_audio_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("assets.id"), nullable=True
+    )
+    force_audio_mode: Mapped[str] = mapped_column(
+        Enum("off", "mux_only", "latent_lock", name="force_audio_mode_enum"), default="off", nullable=False
+    )
+    video_shift: Mapped[float | None] = mapped_column(Float, nullable=True)
+    audio_shift: Mapped[float | None] = mapped_column(Float, nullable=True)
+    output_audio_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("assets.id"), nullable=True
+    )
+    # Edit part of shot: in/out range in ms within the source shot (A19.1).
+    edit_in_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    edit_out_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("model_registry.id"), nullable=True
     )
