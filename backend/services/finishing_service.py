@@ -95,8 +95,8 @@ async def render_preflight(db: AsyncSession, project_id: str) -> dict:
 
 
 async def start_render(db: AsyncSession, user: User, project_id: str, *, resolution: str, fps: int,
-                       native_audio_rate: bool, block_on_stale: bool) -> tuple[Job, dict]:
-    await _load(db, user, project_id)
+                       native_audio_rate: bool, block_on_stale: bool, upscale: str = "none") -> tuple[Job, dict]:
+    project, _ = await _load(db, user, project_id)
     pre = await render_preflight(db, project_id)
     unrendered = sum(1 for w in pre["warnings"] if w["code"] == "unrendered_clip")
     if pre["clips"] - unrendered <= 0:
@@ -104,15 +104,38 @@ async def start_render(db: AsyncSession, user: User, project_id: str, *, resolut
     if block_on_stale and any(w["code"] == "stale_continuation" for w in pre["warnings"]):
         raise_api_error(status.HTTP_409_CONFLICT, "stale_continuation",
                         "The timeline has stale continuation clips.", {"warnings": pre["warnings"]})
+    params = {"project_id": project_id, "resolution": resolution, "fps": fps, "native_audio_rate": native_audio_rate}
+    task, queue = "finishing.render_timeline", "default"
+    if upscale == "relayvsr":
+        # v1.5 B11-09: render at the project's own size, then RelayVSR to the export size, in the gpu_h3 worker.
+        from backend.engines import relayvsr
+        from backend.pipelines.adapters.base import RoutingError
+        from backend.tasks.finishing_tasks import native_size_for
+
+        w, h = (int(v) for v in resolution.split("x"))
+        native_h = int(project.resolution_h or 0)
+        if not native_h or h <= native_h:
+            raise_api_error(422, "profile_limit_violation",
+                            "The RelayVSR upscale needs an export size larger than the project size.",
+                            {"limit": "upscale_target", "source_h": native_h, "target_h": h})
+        reason = relayvsr.unavailable_reason()
+        if reason is not None:
+            raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece",
+                            f"The RelayVSR upscaler is not available: {reason}.",
+                            {"missing_pieces": [{"role": "upscaler", "reason": reason}]})
+        try:
+            plan = relayvsr.plan(*native_size_for((w, h), native_h), target_h=h)
+        except RoutingError as exc:
+            raise_api_error(422, exc.error_code, exc.message, exc.detail or None)
+        params.update(upscale="relayvsr", native_h=native_h, plan=plan.as_dict())
+        task, queue = "h3.render_timeline_upscaled", "gpu_h3"
     job = Job(user_id=user.id, project_id=project_id, type="render", source_entity_type="project",
-              source_entity_id=project_id, celery_queue="default", priority="normal")
+              source_entity_id=project_id, celery_queue=queue, priority="normal")
     db.add(job)
     await db.flush()
     from backend import task_dispatch
 
-    task_dispatch.dispatch("finishing.render_timeline",
-                           [job.id, {"project_id": project_id, "resolution": resolution, "fps": fps,
-                                     "native_audio_rate": native_audio_rate}], queue="default", priority=5)
+    task_dispatch.dispatch(task, [job.id, params], queue=queue, priority=5)
     return job, pre
 
 

@@ -34,6 +34,9 @@ class RenderBody(BaseModel):
     fps: Literal[24, 25, 30] = 24
     native_audio_rate: bool = False   # EDIT-07 MAY: keep H3's 32 kHz
     block_on_stale: bool = False
+    # v1.5 B11-09: "relayvsr" renders at the project size and upscales the finished video to `resolution`;
+    # "none" scales each clip to `resolution` with a plain resize, as before.
+    upscale: Literal["none", "relayvsr"] = "none"
 
 
 @router.post("/videoclips/{clip_id}/seam-preview")
@@ -53,12 +56,17 @@ async def spatial_upscale_endpoint(project_id: str, clip_id: str, body: SpatialU
 
 @router.get("/upscaler")
 async def upscaler_status_endpoint(project_id: str,
-                                   current_user: Annotated[User, Depends(get_current_active_user)]):
-    """Which spatial upscaler a job on this install will use (v1.5 B11-05), so the UI can say so before queueing."""
+                                   current_user: Annotated[User, Depends(get_current_active_user)],
+                                   db: Annotated[AsyncSession, Depends(get_db)]):
+    """Which spatial upscaler a job on this install will use (v1.5 B11-05), so the UI can say so before queueing.
+    `project_size` lets the export controls offer the RelayVSR upscale only for sizes above it (B11-09)."""
     from backend.engines import relayvsr
+    from backend.models.project import Project
 
+    project = await db.get(Project, project_id)
     reason = relayvsr.unavailable_reason()
     return JSONResponse({
+        "project_size": f"{project.resolution_w}x{project.resolution_h}" if project is not None else None,
         "available": reason is None,
         "tool": "relayvsr_x2" if reason is None else "ffmpeg_lanczos",
         "display_name": "RelayVSR X2" if reason is None else "Plain resize (ffmpeg lanczos)",

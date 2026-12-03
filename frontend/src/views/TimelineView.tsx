@@ -28,6 +28,7 @@ import { createJob } from '@/api/jobs'
 import { getProject, listMembers } from '@/api/projects'
 import { getAssetDownloadUrl } from '@/api/assets'
 import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
+import { getUpscaler } from '@/api/shots'
 import { exportCaptions, listCues } from '@/api/promptIde'
 
 type TrackType = 'video' | 'audio' | 'effect' | 'caption'
@@ -56,6 +57,11 @@ async function listAudioClips(projectId: string) {
 // ---------- constants ----------
 const FRAME_PX = 5 // pixels per frame on ruler
 const TIMELINE_FPS = 24 // H3 renders at 24 fps; clip positions, the timecode and the ruler all use it
+// Export sizes the render endpoint accepts (v1.4 A10.3), smallest first.
+const EXPORT_SIZES = ['1024x576', '1280x720', '1920x1080', '2560x1440', '3840x2160']
+const EXPORT_SIZE_LABELS: Record<string, string> = {
+  '1280x720': '720p', '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K',
+}
 const TRACK_H = 40 // track row height
 
 const TRACK_TYPE_COLORS: Record<string, string> = {
@@ -352,12 +358,31 @@ export default function TimelineView() {
   })
 
   // Phase 5 (v1.4 A10): render the timeline with seam grades and transitions; preflight warnings are shown first.
+  // Export size and upscaler (v1.5 B11-09). RelayVSR is offered only when it is installed and the export is larger
+  // than the project: the timeline is then rendered at the project size and the finished video is upscaled.
+  const [exportSize, setExportSize] = useState<string>('1920x1080')
+  const [exportUpscale, setExportUpscale] = useState<'none' | 'relayvsr'>('none')
+  const upscalerQuery = useQuery({
+    queryKey: ['upscaler', projectId],
+    queryFn: () => getUpscaler(projectId!),
+    enabled: !!projectId,
+    staleTime: 60_000,
+  })
+  const upscaler = upscalerQuery.data
+  const projectHeight = Number((upscaler?.project_size || '').split('x')[1]) || 0
+  const exportHeight = Number(exportSize.split('x')[1])
+  const canRelayExport = !!upscaler?.available && projectHeight > 0 && exportHeight > projectHeight
+  const relayExport = exportUpscale === 'relayvsr' && canRelayExport
+  const exportSizes = Array.from(new Set([upscaler?.project_size, ...EXPORT_SIZES].filter(Boolean))) as string[]
   const renderMutation = useMutation({
-    mutationFn: async () => (await api.post(`/projects/${projectId}/render`, { resolution: '1920x1080', fps: 24 })).data,
+    mutationFn: async () => (await api.post(`/projects/${projectId}/render`, {
+      resolution: exportSize, fps: 24, upscale: relayExport ? 'relayvsr' : 'none',
+    })).data,
     onSuccess: (res: any) => {
       const warnings = res?.warnings || []
-      if (warnings.length) toast.warning(`Render queued with ${warnings.length} warning(s): ${warnings.slice(0, 3).map((w: any) => w.message).join(' ')}`)
-      else toast.success('Render job submitted')
+      const what = relayExport ? `Export at ${exportSize} with RelayVSR queued` : `Export at ${exportSize} queued`
+      if (warnings.length) toast.warning(`${what} with ${warnings.length} warning(s): ${warnings.slice(0, 3).map((w: any) => w.message).join(' ')}`)
+      else toast.success(what)
     },
     onError: (err: any) => {
       const d = err?.response?.data?.detail
@@ -626,10 +651,37 @@ export default function TimelineView() {
           <span className="text-xs text-text-muted font-mono ml-4">
             {formatTimecode(playheadFrame, 24)}
           </span>
+          <span className="ml-auto flex items-center gap-1 text-xs">
+            <select
+              value={exportSize}
+              onChange={(e) => setExportSize(e.target.value)}
+              aria-label="Export size"
+              title="Export size"
+              className="h-[26px] px-1 border border-border rounded-btn bg-bg-base"
+            >
+              {exportSizes.map((s) => (
+                <option key={s} value={s}>{EXPORT_SIZE_LABELS[s] || s}{s === upscaler?.project_size ? ' (project size)' : ''}</option>
+              ))}
+            </select>
+            <select
+              value={relayExport ? 'relayvsr' : 'none'}
+              onChange={(e) => setExportUpscale(e.target.value as 'none' | 'relayvsr')}
+              aria-label="Export upscaler"
+              title={canRelayExport
+                ? 'RelayVSR renders the timeline at the project size, then upscales the finished video. It takes minutes per minute of video. Plain resize is fast.'
+                : upscaler?.available
+                  ? 'RelayVSR applies only when the export is larger than the project size.'
+                  : 'RelayVSR is not installed, so a larger export uses a plain resize.'}
+              className="h-[26px] px-1 border border-border rounded-btn bg-bg-base"
+            >
+              <option value="none">Plain resize</option>
+              <option value="relayvsr" disabled={!canRelayExport}>RelayVSR upscale</option>
+            </select>
+          </span>
           <button
             onClick={() => renderMutation.mutate()}
             disabled={renderMutation.isPending || !!renderDisabled}
-            className="ml-auto mr-4 flex items-center gap-1 px-3 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
+            className="mr-4 flex items-center gap-1 px-3 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
           >
             <Download className="w-3 h-3" /> {renderMutation.isPending ? 'Submitting...' : 'Render'}
           </button>
