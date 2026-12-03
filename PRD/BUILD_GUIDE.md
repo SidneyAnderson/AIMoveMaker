@@ -22,6 +22,20 @@
 
 > **v1.5 note (December 2, 2026):** MiniMax H3 is the only core video family (`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md`). Wherever this guide lists `ltx_2_5`, `wan_bernini`, `gpu_ltx`, `gpu_wan`, LTX IC-LoRAs, Wan Animate 2, Bernini-R, or `.venvs/bernini`, skip them. Phase 1 adds `Project.h3_base_variant` (`turbo4`, `turbo8`, `quality`) and ships one adapter, `MiniMaxH3Adapter`.
 
+> **Build status (December 2, 2026):** Phases 0 to 5 are built and merged (pull requests #3 to #14). This guide is the plan the build followed; where the build differs, the code and the v1.5 amendment win. What was built beyond this guide:
+>
+> | Area | What exists now | Where it is specified |
+> |---|---|---|
+> | Engine code | `backend/engines/` (H3 worker and runtime, media helpers, audio tools, RelayVSR, tile planning and blending) | v1.5 B4, B5, B11 |
+> | Requirements | `requirements/base.txt` plus one file per engine venv: `h3.txt`, `audio.txt`, `import.txt`, `upscale.txt` | v1.5 B7, B11-07 |
+> | Engine venvs | `.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale` (with LightX2V at a pinned commit in `.vendor/LightX2V`) | v1.5 B7-03, B11-07 |
+> | Spatial upscaler | RelayVSR X2 for shot upscales, Stage-2, and timeline export; labeled plain resize as the fallback | v1.5 B11 |
+> | Phase 4 details | Structured prompt, RefMods, scene plan, LoRA slots, captions, narration, masks | Phase 4 Note v1.0 |
+> | Vast.ai burst | Allow-list model download on the instance, NVFP4 checkpoints uploaded, Vast base image, spend cap, SSH wait with proxy fallback | v1.5 B12 |
+> | Paid connections | Banner in the app shell, Terminate now, destroy and verify, startup cleanup | v1.5 B12 |
+> | Installer | `scripts/install.sh` with `--redis-only`, `--skip-upscaler`, and apt pinned to Redis 7.4 (`REDIS_SERIES`) | v1.5 B7, B11-07 |
+> | Timeline fixes | Drag sensors and sortable items as proper hooks; clips laid out from `start_ms` / `end_ms`; 24 fps ruler | n/a (v1 bugs) |
+
 ## How to Use This Guide
 
 This guide is structured for a coding agent to implement Movie Maker features **incrementally** on the existing AIMoveMaker v1 codebase. Each phase breaks down into work packages with:

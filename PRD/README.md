@@ -24,7 +24,7 @@ Word format version of the baseline PRD v1.0.
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md**
 **Version:** 1.4 — Addendum to PRD v1.0  
-**Status:** Specification for the v1.4 build — not yet implemented  
+**Status:** Implemented as amended by v1.5. All phases are built and merged (December 2, 2026)  
 **Date:** November 27, 2026  
 **Changelog:** Amended November 27, 2026: Windows hosts run the application inside WSL 2 only, and the native Windows installer and Memurai are removed. v1.4 defines one core-operation set for every video family (generate, continue, edit, keep consistent, restore/refine). Family tools are internal routing (Section A19). Delivery estimate is 49–67 days (estimate), superseding 41–58. [Bernini-R](https://huggingface.co/ByteDance/Bernini-R-Diffusers) is the internal Wan edit/reference route, in its own virtualenv because upstream pins `diffusers==0.35.2`. Bernini-R-S2V stays out of scope. v1.3 adds Section A18 keyframe image-model defaults: shipped T2I default Krea 2 Turbo (`krea_2_turbo`), automatic fallback Z-Image-Turbo (`z_image_turbo`), shipped edit/consistency default FLUX 3 Image Klein (`flux_3_image_klein`), MiniMax-H3-Image becomes H3-profile default only after license authorization + 32GB VRAM fit gates; per-profile `default_image_model_key` / `default_image_edit_model_key`; Import Model applies to image models. v1.2 moves LTX core to LTX-2.5, pins Diffusers ≥ 0.40, adds Wan Animate 2 pipeline support.
 
@@ -43,11 +43,18 @@ The build-contract addendum extending AI Movie Maker v1 with the Movie Maker lay
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md**
 **Version:** 1.5. Amends Addendum v1.4  
-**Status:** In force. Phase 0 complete; Phase 1 in progress  
+**Status:** In force. Phases 0 to 5 are built and merged (December 2, 2026)  
 **Date:** December 2, 2026  
-**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Remaining delivery estimate 33–47 days (estimate). Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results.
+**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Remaining delivery estimate 33 to 47 days (estimate). Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results, and offers it at timeline export (B11-09). Section B12 (added December 2, 2026) sets the owner's rule for paid cloud connections (visible, terminable, never left behind), how Vast.ai bills, and the record of the live runs up to the first completed render. The owner confirmed B2-04: projects created before the model lock are not assigned a model automatically.
 
 v1.5 is a delta: it wins over v1.4 for every requirement it names, and v1.4 stays the base contract for everything else.
+
+### **addendum/AIMoveMaker_PRD_Phase4_Note_v1.0.md**
+**Version:** 1.0. Follow-on note to v1.4 and v1.5 for Phase 4  
+**Status:** Implemented  
+**Date:** December 2, 2026
+
+Pins down what v1.4 left open for Phase 4: the structured H3 prompt and RefMods, scene-plan expansion through an OpenAI-compatible endpoint, LoRA slots and compatibility warnings, captions (Whisper or Qwen3-ASR with forced alignment), narration and dialogue takes (VoxCPM2), and SAM 3.1 masks, with the real-model results measured on the RTX 5090.
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.docx**
 Word format version of the v1.4 addendum.
@@ -98,6 +105,8 @@ File-by-file integration blueprint mapping the phased plan onto the AIMoveMaker 
 **Date:** 26 November 2026  
 **Target:** Coding agents building Movie Maker features on AIMoveMaker v1 codebase
 
+The build it describes is complete. A status note at the top of the guide (December 2, 2026) lists what was built beyond it.
+
 Agent-ready technical implementation guide grounded in the actual AIMoveMaker code. The guide writes the repository root as `/workspace`, the path in use when it was drafted; read that as the root of this repo. Provides complete repository map, naming conventions, existing patterns to copy, and hard rules (multi-user RBAC, immutable project core model, runtime-agnostic Diffusers/SGLang only, no Docker, never commit secrets). Breaks each phase (P0–P5) into small work packages with exact files to modify, function signatures, data model changes, Alembic migrations, API endpoints, Celery queue assignments, test expectations, acceptance criteria, and definition of done.
 
 **Contents:**
@@ -112,6 +121,8 @@ Agent-ready technical implementation guide grounded in the actual AIMoveMaker co
 **Version:** 1.0  
 **Date:** 26 November 2026  
 **Target:** Coding agents building Movie Maker UI on AIMoveMaker v1 React/Vite frontend
+
+Amended December 2, 2026 with the screens and controls added during the build (shot panel, Prompt IDE, LoRA slots, seam panel, cloud render, upscaling, export controls, paid-connection banner).
 
 Complete UI/UX design specification grounded in the actual React/Vite frontend code in `frontend/src` (written as `/workspace/frontend/src` inside the spec). Covers information architecture (navigation by role), design system (blue-green theme, Shadcn/ui components), and detailed screen-by-screen specifications with layouts, states (empty/loading/error/progress), role permissions, and WebSocket real-time features. Includes ASCII wireframes and Mermaid flow diagrams.
 
@@ -203,9 +214,17 @@ All PRD documents follow the build-contract convention system:
 
 8. **Celery GPU routing:** Per-engine queues (`gpu_h3`, `gpu_audio`, `import_cpu`; `gpu_ltx` and `gpu_wan` removed in v1.5) with workers in isolated `.venvs/<engine>`.
 
+9. **Spatial upscaler (v1.5 B11, December 2, 2026):** RelayVSR X2 through LightX2V's own PyTorch runner in `.venvs/upscale`, as a subprocess of the `gpu_h3` worker. It serves shot upscales, Stage-2, and the timeline export. Without the weights the app uses a labeled plain resize.
+
+10. **Paid cloud connections (v1.5 B12, December 2, 2026):** Every paid connection is shown in the app while it exists, can be terminated from the app, and is destroyed when its job ends. Vast.ai is the only paid service.
+
+11. **Redis 7.4:** The installer pins apt to the Redis 7.4 line; the official source also carries Redis 8, which the pinned client libraries were not tested against.
+
 ---
 
 ## Effort Estimate Summary
+
+These were the planning estimates. The build itself is complete: Phases 0 to 5 and the follow-up work were merged between November 28 and December 2, 2026 (pull requests #3 to #14).
 
 | Phase | Estimate | Focus |
 |-------|----------|-------|
@@ -233,4 +252,4 @@ All PRD documents follow the build-contract convention system:
 
 ---
 
-*Last Updated: November 27, 2026*
+*Last Updated: December 2, 2026*
