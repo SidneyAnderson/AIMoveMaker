@@ -6,6 +6,8 @@
 #   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-upscaler] [--skip-frontend] [--dry-run]
 #   scripts/install.sh --redis-only      install or upgrade native Redis and stop there (needs root)
 #   REDIS_SERIES=7.4 (default) picks the Redis release line that apt is pinned to.
+#   --env-root DIR (or ENV_ROOT) keeps the Python environments in DIR and links them into the install root. Use a
+#   folder on the Linux filesystem when the install root is on a Windows drive under /mnt/.
 #
 # Installs and starts native redis-server (no Docker, no Memurai), ffmpeg and rsync; creates the app venv and the
 # engine venvs .venvs/h3, .venvs/audio, .venvs/import, .venvs/upscale (with the LightX2V source at a pinned commit in
@@ -18,6 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_FRONTEND=false; DRY_RUN=false; REDIS_ONLY=false
 REDIS_SERIES="${REDIS_SERIES:-7.4}"   # the spec names Redis 7 (v1 3.4); 7.4 is its last release line
+ENV_ROOT="${ENV_ROOT:-}"              # where venv, .venvs and .vendor really live; empty = inside the install root
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --root) ROOT="$2"; shift 2 ;;
@@ -27,7 +30,8 @@ while [[ $# -gt 0 ]]; do
         --skip-frontend) SKIP_FRONTEND=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
         --redis-only) REDIS_ONLY=true; shift ;;
-        -h|--help) sed -n 2,16p "$0"; exit 0 ;;
+        --env-root) ENV_ROOT="$2"; shift 2 ;;
+        -h|--help) sed -n 2,18p "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -158,13 +162,33 @@ fi
 # 3. Python environments (INSTALL-01; v1.5 B7-03: h3, audio, import)
 # ---------------------------------------------------------------------------
 PY="$(command -v python3.11 || command -v python3)"
+# INSTALL-03: with the install root on a Windows drive (/mnt/...), Python starts slowly from there, because an
+# environment is tens of thousands of small files. --env-root DIR (or ENV_ROOT) keeps venv, .venvs and .vendor in DIR,
+# on the Linux filesystem, and links them into the install root so every path in the app stays the same.
+link_env_dirs() {
+    [[ -z "$ENV_ROOT" ]] && return 0
+    info "Python environments live in $ENV_ROOT (linked into the install root)"
+    run mkdir -p "$ENV_ROOT/.venvs" "$ENV_ROOT/.vendor"
+    local name
+    for name in venv .venvs .vendor; do
+        if [[ -L "$ROOT/$name" ]]; then continue; fi
+        if [[ -e "$ROOT/$name" ]]; then
+            warn "$ROOT/$name already exists and is not a link, so it stays where it is."
+            continue
+        fi
+        run ln -s "$ENV_ROOT/$name" "$ROOT/$name"
+    done
+}
 make_venv() {
-    local dir="$1" reqs="$2"
-    if [[ ! -d "$dir" ]]; then run "$PY" -m venv "$dir"; fi
+    local dir="$1" reqs="$2" real
+    real="$(readlink -m "$dir")"   # the real folder when $dir is a link whose target does not exist yet
+    if $DRY_RUN && [[ -n "$ENV_ROOT" ]]; then real="${dir/#$ROOT/$ENV_ROOT}"; fi   # the links are not made in a dry run
+    if [[ ! -x "$real/bin/python" ]]; then run "$PY" -m venv "$real"; fi
     run "$dir/bin/pip" install -q --upgrade pip
     run "$dir/bin/pip" install -q -r "$reqs"
 }
 if ! $SKIP_VENVS; then
+    link_env_dirs
     info "App venv (venv/): API, Celery, migrations"
     make_venv "$ROOT/venv" "$ROOT/requirements.txt"
     info "Engine venvs (.venvs/h3, .venvs/audio, .venvs/import). The H3 stack is several GB."

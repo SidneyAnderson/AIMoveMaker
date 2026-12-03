@@ -39,6 +39,13 @@ def test_install_dry_run_starts_native_redis_and_engine_venvs():
                            capture_output=True, text=True, cwd=ROOT, timeout=60,
                            env={**__import__("os").environ, "REDIS_SERIES": "8.12"}).stdout
     assert "Pin: version 6:8.12.*" in line8
+    # INSTALL-03: with --env-root the environments are created on that folder and linked into the install root
+    linked = subprocess.run(["bash", str(ROOT / "scripts" / "install.sh"), "--dry-run", "--env-root", "/tmp/aimm-env-x"],
+                            capture_output=True, text=True, cwd=ROOT, timeout=60).stdout
+    for name in ("venv", ".venvs", ".vendor"):
+        assert f"ln -s /tmp/aimm-env-x/{name} " in linked, name
+    assert "-m venv /tmp/aimm-env-x/venv" in linked and "-m venv /tmp/aimm-env-x/.venvs/h3" in linked
+    assert "ln -s" not in text   # without the option nothing is linked
 
 
 def test_no_docker_memurai_or_windows_installer():

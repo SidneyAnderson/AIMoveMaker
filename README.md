@@ -63,6 +63,7 @@ scripts/install.sh
 |---|---|
 | `--redis-only` | Install or upgrade Redis and stop there. Nothing else is touched. Needs root. |
 | `REDIS_SERIES=7.4` | The Redis release line apt is pinned to (default 7.4). |
+| `--env-root DIR` | Keep the Python environments (`venv`, `.venvs`, `.vendor`) in `DIR` and link them into the repo. Use a folder on the Linux filesystem when the repo is on a Windows drive under `/mnt/`. |
 | `--skip-apt` | Skip system packages. |
 | `--skip-venvs` | Skip every Python environment. |
 | `--skip-upscaler` | Skip `.venvs/upscale` and the LightX2V source. |
