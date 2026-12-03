@@ -6,8 +6,11 @@ with 48 kHz stereo AAC (EDIT-07). CPU only (ffmpeg); runs on the `default` queue
 is not part of v1 or the addendum and is not done here.
 """
 import os
+import subprocess
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 from loguru import logger
 from sqlalchemy import select
@@ -66,25 +69,72 @@ def build_render_plan(session: Session, project_id: str) -> tuple[list[RenderCli
     return clips, audio, notes
 
 
-def execute_render(session: Session, job_id: str, params: dict) -> dict:
+def native_size_for(target: tuple[int, int], native_h: int) -> tuple[int, int]:
+    """The size to render at before a RelayVSR export upscale: the project's height, at the target's aspect ratio,
+    so the upscale to the target is uniform."""
+    w, h = target
+    return max(2, int(round(w * native_h / h / 2)) * 2), max(2, int(native_h // 2) * 2)
+
+
+@contextmanager
+def _no_gpu_section():
+    yield
+
+
+def execute_render(session: Session, job_id: str, params: dict, *, upscale_runner=None,
+                   gpu_section: Callable = _no_gpu_section, progress: Callable[[int, str], None] | None = None) -> dict:
+    """Render the timeline. With params["upscale"] == "relayvsr" (v1.5 B11-09) the timeline is rendered at the
+    project's own size, with every grade and transition, and the finished video is then upscaled to the export
+    size by RelayVSR inside `gpu_section` (the GPU mutex, with the H3 model off the card). The audio of the render
+    is carried over untouched."""
     from backend.models.asset import Asset
     from backend.models.job import Job
 
     job = session.get(Job, job_id)
     job.status, job.started_at = "running", _now()
     session.commit()
+    upscale_info = None
     try:
         clips, audio, notes = build_render_plan(session, params["project_id"])
         w, h = (int(v) for v in str(params.get("resolution") or "1920x1080").split("x"))
         out = Path(get_settings().STORAGE_BASE_PATH) / "outputs" / params["project_id"] / "exports" / \
             f"render_{job_id[:12]}.mp4"
-        info = render_timeline(clips, audio, str(out), size=(w, h), fps=int(params.get("fps") or 24),
-                               native_audio_rate=bool(params.get("native_audio_rate")))
+        fps = int(params.get("fps") or 24)
+        native_h = int(params.get("native_h") or 0)
+        if params.get("upscale") == "relayvsr" and 0 < native_h < h:
+            from backend.engines import relayvsr
+
+            native = out.with_name(f"render_{job_id[:12]}_native.mp4")
+            video = out.with_name(f"render_{job_id[:12]}_video.mp4")
+            if progress:
+                progress(5, "render at the project size")
+            base = render_timeline(clips, audio, str(native), size=native_size_for((w, h), native_h), fps=fps,
+                                   native_audio_rate=bool(params.get("native_audio_rate")))
+            with gpu_section():
+                upscale_info = relayvsr.upscale(str(native), str(video), final_size=(w, h), progress=progress,
+                                                runner=upscale_runner)
+            # Upscaled picture, the render's own audio stream (EDIT-07: 48 kHz stereo AAC, or the native rate).
+            mux = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(native), "-map", "0:v",
+                                  "-map", "1:a?", "-c", "copy", "-movflags", "+faststart", str(out)],
+                                 capture_output=True, text=True)
+            if mux.returncode != 0:
+                raise RuntimeError(f"could not join the upscaled picture and the audio: {mux.stderr.strip()[-300:]}")
+            for f in (native, video):
+                f.unlink(missing_ok=True)
+            info = {**base, "width": w, "height": h}
+            upscale_info = {**upscale_info, "rendered_at": f"{base['width']}x{base['height']}"}
+        else:
+            info = render_timeline(clips, audio, str(out), size=(w, h), fps=fps,
+                                   native_audio_rate=bool(params.get("native_audio_rate")))
+            if params.get("upscale") == "relayvsr":
+                notes.append("the export size is not larger than the project size, so nothing was upscaled")
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"Render {job_id} failed")
-        job.status, job.error_code, job.error_msg, job.completed_at = "failed", "render_error", str(exc)[:1000], _now()
+        code = getattr(exc, "error_code", None) or "render_error"
+        message = getattr(exc, "message", None) or str(exc)
+        job.status, job.error_code, job.error_msg, job.completed_at = "failed", code, message[:1000], _now()
         session.commit()
-        return {"status": "failed", "error_code": "render_error"}
+        return {"status": "failed", "error_code": code}
     asset = Asset(project_id=params["project_id"], job_id=job_id, type="video", subtype="export",
                   storage_path=str(out), mime_type="video/mp4", width=info["width"], height=info["height"],
                   duration_ms=int(info["duration_s"] * 1000), file_size_bytes=os.path.getsize(out))
@@ -92,7 +142,8 @@ def execute_render(session: Session, job_id: str, params: dict) -> dict:
     session.flush()
     job.status, job.progress_pct, job.completed_at = "done", 100, _now()
     job.route_trace = {"tool_id": "finishing.render_timeline", "clips": len(clips), "audio_clips": len(audio),
-                       "notes": notes, **info, "asset_id": asset.id}
+                       "notes": notes, **info, "asset_id": asset.id,
+                       **({"upscale": upscale_info} if upscale_info else {})}
     session.commit()
     return {"status": "done", "asset_id": asset.id, **info}
 
@@ -103,3 +154,32 @@ def render_timeline_task(job_id: str, params: dict) -> dict:
 
     with _session() as session:
         return execute_render(session, job_id, params)
+
+
+@celery_app.task(name="h3.render_timeline_upscaled", queue="gpu_h3", bind=True, max_retries=0)
+def render_timeline_upscaled_task(self, job_id: str, params: dict) -> dict:
+    """Timeline export with the RelayVSR upscale (v1.5 B11-09). It runs in the gpu_h3 worker because that is the
+    process that holds the warm H3 model: the model is unloaded there, under the GPU mutex, before RelayVSR starts.
+    The CPU render at the project size happens before the mutex is taken."""
+    from backend.gpu_mutex import gpu_mutex
+    from backend.tasks.generation_tasks import _publish_progress
+    from backend.tasks.h3_tasks import _redis, _session
+
+    settings = get_settings()
+
+    @contextmanager
+    def gpu_section():
+        from backend.engines.h3_worker import unload_warm
+
+        with gpu_mutex(_redis(), holder=f"job-{job_id}", ttl_s=settings.GPU_MUTEX_TTL_S,
+                       heartbeat_s=settings.GPU_MUTEX_HEARTBEAT_S, wait_s=settings.GPU_MUTEX_WAIT_S):
+            unload_warm()
+            yield
+
+    def progress(pct: int, message: str) -> None:
+        logger.info(f"Export {job_id}: {pct}% {message}")
+        _publish_progress(job_id, progress_pct=pct, current_step=pct, total_steps=100)
+
+    with _session() as session:
+        # A mutex timeout is raised inside execute_render's own try block and recorded there as gpu_mutex_timeout.
+        return execute_render(session, job_id, params, gpu_section=gpu_section, progress=progress)

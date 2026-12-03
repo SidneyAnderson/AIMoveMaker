@@ -1,6 +1,7 @@
 """RelayVSR upscaler: pass planning from the measured limits, tiling and seam blending, and the worker routes
 (v1.4 EDIT-05, PREVIEW-05). A fake LightX2V runner stands in for the model: it doubles the input with ffmpeg."""
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -176,3 +177,94 @@ async def test_stage2_and_spatial_upscale_use_relayvsr(client, db_session, test_
     await db_session.refresh(row2)
     staged = await db_session.get(Asset, row2.output_asset_id)
     assert (staged.subtype, staged.width, staged.height) == ("upscaled", 1600, 900) and len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_timeline_export_with_relayvsr(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                             dispatched):
+    """v1.5 B11-09: the timeline is rendered at the project size, the finished video is upscaled to the export
+    size in the gpu_h3 worker under the GPU section, and the render's own audio is carried over."""
+    from contextlib import contextmanager
+
+    from backend.config import get_settings
+    from backend.models.project import Project
+    from backend.tasks.finishing_tasks import execute_render, native_size_for
+    from backend.tests.integration.test_routers.test_phase5_finishing import _two_clips
+
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    await _two_clips(client, db_session, env, tmp_path)           # two 2 s clips, 320x180
+    project = await db_session.get(Project, env.pid)
+    project.resolution_w, project.resolution_h = 320, 180
+    await db_session.commit()
+    url = f"/api/projects/{env.pid}/render"
+    assert native_size_for((1920, 1080), 576) == (1024, 576) and native_size_for((1280, 720), 180) == (320, 180)
+
+    # Not installed: the request is refused, and a plain export is still queued on the CPU queue as before
+    resp = await client.post(url, json={"resolution": "1280x720", "upscale": "relayvsr"})
+    assert resp.status_code == 409 and _err(resp) == "missing_model_piece"
+    resp = await client.post(url, json={"resolution": "1280x720"})
+    assert resp.status_code == 202 and (dispatched[-1]["task"], dispatched[-1]["queue"]) == (
+        "finishing.render_timeline", "default")
+
+    weights = tmp_path / "relayvsr"
+    weights.mkdir()
+    for name in ("wan_x2.safetensors", "flash_x2.safetensors"):
+        (weights / name).write_bytes(b"x")
+    monkeypatch.setattr(relayvsr, "lightx2v_dir", lambda: tmp_path)
+    monkeypatch.setattr(relayvsr, "upscaler_python", lambda: tmp_path / "python")
+    monkeypatch.setattr(get_settings(), "UPSCALER_MODEL_DIR", str(weights))
+    status = (await client.get(f"/api/projects/{env.pid}/upscaler")).json()
+    assert status["available"] is True and status["project_size"] == "320x180"
+
+    # An export that is not larger than the project has nothing to upscale
+    resp = await client.post(url, json={"resolution": "1024x576", "upscale": "relayvsr"})
+    assert resp.status_code == 202                                   # 576 is larger than 180: fine
+    project.resolution_w, project.resolution_h = 1024, 576
+    await db_session.commit()
+    resp = await client.post(url, json={"resolution": "1024x576", "upscale": "relayvsr"})
+    assert resp.status_code == 422 and _err(resp) == "profile_limit_violation"
+    project.resolution_w, project.resolution_h = 320, 180
+    await db_session.commit()
+
+    resp = await client.post(url, json={"resolution": "1280x720", "upscale": "relayvsr"})
+    assert resp.status_code == 202, resp.text
+    sent = dispatched[-1]
+    assert (sent["task"], sent["queue"]) == ("h3.render_timeline_upscaled", "gpu_h3")
+    params = sent["args"][1]
+    assert params["upscale"] == "relayvsr" and params["native_h"] == 180
+    assert [p["tiles"] for p in params["plan"]["passes"]] == [1, 1] and params["plan"]["final"] == "1280x720"
+
+    calls, sections, steps = [], [], []
+
+    @contextmanager
+    def gpu_section():
+        sections.append("enter")
+        yield
+        sections.append("exit")
+
+    with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+        out = execute_render(s, *sent["args"], upscale_runner=fake_lightx2v(calls), gpu_section=gpu_section,
+                             progress=lambda pct, msg: steps.append(msg))
+    assert out["status"] == "done" and (out["width"], out["height"]) == (1280, 720)
+    assert sections == ["enter", "exit"] and [(c.width, c.height) for c in calls] == [(320, 180), (640, 360)]
+    assert steps[0] == "render at the project size" and any("RelayVSR pass" in m for m in steps)
+    asset = await db_session.get(Asset, out["asset_id"])
+    final = media.probe(asset.storage_path)
+    assert (final.width, final.height, final.has_audio) == (1280, 720, True) and abs(final.duration_s - 4.0) < 0.2
+    audio = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                            "stream=codec_name,sample_rate,channels", "-of", "csv=p=0", asset.storage_path],
+                           capture_output=True, text=True).stdout.strip()
+    assert audio == "aac,48000,2"                                   # EDIT-07, carried over from the render
+    exports = sorted(p.name for p in Path(asset.storage_path).parent.iterdir())
+    assert not [n for n in exports if "_native" in n or "_video" in n or n.startswith("relayvsr_")]
+    job = (await db_session.execute(select(Job).where(Job.id == sent["args"][0]))).scalar_one()
+    await db_session.refresh(job)
+    up = job.route_trace["upscale"]
+    assert (up["tool"], up["rendered_at"], up["final"], up["model_runs"]) == ("relayvsr_x2", "320x180", "1280x720", 2)
+
+    # The upscaler fails mid-export: the job fails with the upscaler's own code and no export asset is recorded
+    resp = await client.post(url, json={"resolution": "1280x720", "upscale": "relayvsr"})
+    failing = lambda args, env: subprocess.CompletedProcess(args, 1, "", "CUDA error: out of memory")  # noqa: E731
+    with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+        out = execute_render(s, *dispatched[-1]["args"], upscale_runner=failing)
+    assert out == {"status": "failed", "error_code": "insufficient_vram"}

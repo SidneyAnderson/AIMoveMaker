@@ -53,6 +53,8 @@ export interface UpscalerStatus {
   reason: string | null
   max_factor: number
   max_output: string
+  /** The project's own size, for example "1024x576": the export upscale applies only above it (B11-09). */
+  project_size?: string | null
 }
 
 export async function getUpscaler(projectId: string): Promise<UpscalerStatus> {
