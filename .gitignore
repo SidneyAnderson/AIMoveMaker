@@ -1,7 +1,11 @@
 # Python
-venv/
-.venvs/
-.vendor/
+# venv, .venvs and .vendor may be links to a folder on the Linux filesystem (install.sh --env-root), so they are
+# ignored as files too.
+venv
+.venvs
+.vendor
+# Imported models and LoRAs when LIBRARY_STORAGE_DIR is set to a folder inside the repo
+/library/
 __pycache__/
 *.py[cod]
 *.egg-info/

@@ -213,7 +213,7 @@ AIMoveMaker/                       # Repo root (the PRD guides write this as /wo
 │   └── views/                     # Page-level views
 │       ├── ProjectsView.tsx
 │       └── ...
-├── requirements/                  # base.txt plus one file per engine venv (h3, audio, import, upscale)
+├── requirements/                  # app.txt (app venv), base.txt, one file per engine venv (h3, audio, import, upscale)
 ├── scripts/                       # install.sh (Ubuntu / WSL 2 installer), set_secret.sh
 ├── tests/                         # v1 phase verification scripts (run with python)
 ├── PRD/                           # All documentation

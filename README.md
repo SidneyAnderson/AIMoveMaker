@@ -54,15 +54,18 @@ Run everything from the Ubuntu (or WSL 2) shell, never from PowerShell.
 git clone https://github.com/SidneyAnderson/AIMoveMaker.git
 cd AIMoveMaker
 scripts/install.sh
-./start.sh
+./start.sh --api
 ```
 
-`scripts/install.sh` installs and starts native Redis, ffmpeg and rsync; creates the app venv (`venv/`) and the engine venvs (`.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale`, with the LightX2V source at a pinned commit in `.vendor/LightX2V`); builds the frontend; creates `.env` (mode 0600) from `.env.example`; runs the migrations; and seeds the first Admin and the model packs.
+Then open http://localhost:8000. `./start.sh --api` is the mode for real use: the API, the Celery workers, and the built frontend, with no auto-reload. Plain `./start.sh` is the development mode: it adds the Vite dev server on port 3000 and restarts the API whenever a file changes.
+
+`scripts/install.sh` installs and starts native Redis, ffmpeg and rsync; creates the app venv (`venv/`, from `requirements/app.txt`, which pins the measured PyTorch build) and the engine venvs (`.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale`), with the LightX2V and SAM 3 sources at pinned commits in `.vendor/`; builds the frontend; creates `.env` (mode 0600) from `.env.example`; runs the migrations; and seeds the first Admin and the model packs.
 
 | Option | Effect |
 |---|---|
 | `--redis-only` | Install or upgrade Redis and stop there. Nothing else is touched. Needs root. |
 | `REDIS_SERIES=7.4` | The Redis release line apt is pinned to (default 7.4). |
+| `--env-root DIR` | Keep the Python environments (`venv`, `.venvs`, `.vendor`) in `DIR` and link them into the repo. Use a folder on the Linux filesystem when the repo is on a Windows drive under `/mnt/`. |
 | `--skip-apt` | Skip system packages. |
 | `--skip-venvs` | Skip every Python environment. |
 | `--skip-upscaler` | Skip `.venvs/upscale` and the LightX2V source. |
@@ -157,7 +160,7 @@ AIMoveMaker/
     migrations/       # Alembic
     tests/            # pytest (unit and integration)
   frontend/src/       # views, components (timeline, prompt, canvas, settings), api, stores
-  requirements/       # base.txt and one file per engine venv: h3, audio, import, upscale
+  requirements/       # app.txt (app venv), base.txt, and one file per engine venv: h3, audio, import, upscale
   scripts/            # install.sh, set_secret.sh
   phase0/             # owner-run GPU test kit and its results
   PRD/                # specifications (start at PRD/README.md)
@@ -201,8 +204,8 @@ Latest full run (December 2, 2026): 111 backend tests passed, both v1 scripts ex
 |---|---|
 | `scripts/install.sh` | Installer for Ubuntu and WSL 2 (see Install) |
 | `scripts/set_secret.sh` | Store an Admin secret in `.env` without it appearing on screen or in shell history |
-| `start.sh` | Start Redis if needed, the Celery workers, the API, and the Vite dev server |
-| `start.sh --api` | Backend only |
+| `start.sh --api` | Real use: Redis if needed, the Celery workers, and the API serving the built frontend on port 8000 |
+| `start.sh` | Development: the same plus the Vite dev server and API auto-reload |
 | `setup.sh` | Older v1 setup (app venv only) |
 
 ## Documentation

@@ -3,11 +3,20 @@ import asyncio
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
+# A real install keeps its database and storage paths in the repo's .env. Environment variables win over that file,
+# so these are set before any backend module is imported: no test can open or write the real database or storage.
+_TEST_HOME = Path(tempfile.mkdtemp(prefix="aimm-tests-"))
+os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{(_TEST_HOME / 'default.db').as_posix()}"
+os.environ["STORAGE_BASE_PATH"] = str(_TEST_HOME / "storage")
+os.environ["ENVIRONMENT"] = "test"
+os.environ.setdefault("SECRET_KEY", "test-secret")
+
+import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -71,6 +80,9 @@ _DEPLOYMENT_DEFAULTS = {
     "AUDIO_MODEL_ROOT": "", "H3_MODEL_DIR": "", "H3_CONVERTED_DIR": "", "IMAGE_MODEL_ROOT": "",
     "H3_CONTINUE_QUALITY_BASE": False, "UPSCALER_MODEL_DIR": "",
 }
+# Paths a real install sets; tests get the value the code ships with.
+_SHIPPED_DEFAULT_KEYS = ("LIBRARY_STORAGE_DIR", "LIBRARY_ALLOWED_ROOTS", "IMPORT_QUANT_PYTHON", "IMPORT_STAGING_DIR",
+                         "LIGHTX2V_DIR", "UPSCALER_PYTHON")
 
 
 @pytest.fixture(autouse=True)
@@ -81,6 +93,8 @@ def isolated_deployment_settings(monkeypatch, tmp_path_factory):
     settings = get_settings()
     for key, value in _DEPLOYMENT_DEFAULTS.items():
         monkeypatch.setattr(settings, key, value)
+    for key in _SHIPPED_DEFAULT_KEYS:
+        monkeypatch.setattr(settings, key, type(settings).model_fields[key].default)
     empty_env = tmp_path_factory.mktemp("env") / ".env"
     empty_env.write_text("")
     monkeypatch.setattr(settings, "ADMIN_ENV_FILE", str(empty_env))

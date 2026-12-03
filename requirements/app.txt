@@ -1,0 +1,10 @@
+# App venv (venv/): the API, the v1 Celery queues, migrations and the seed.
+# The v1 requirements.txt leaves PyTorch out on purpose (its setup.sh installs it from the CUDA index), so installing
+# that file alone lets pip pull whatever PyTorch is newest as a dependency of other packages. The first clean install
+# (December 2, 2026) got torch 2.15.0+cu132 that way, and it aborted on the first CUDA query on the RTX 5090 under
+# WSL 2. These are the builds the engine venvs run and that were measured on that card.
+--extra-index-url https://download.pytorch.org/whl/cu128
+-r ../requirements.txt
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+torchaudio==2.11.0+cu128
