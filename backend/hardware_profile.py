@@ -38,6 +38,34 @@ class OptimizationStrategy:
     extra: dict = field(default_factory=dict)
 
 
+@lru_cache(maxsize=1)
+def cuda_is_safe() -> bool:
+    """True when asking PyTorch about CUDA does not kill the process.
+
+    A PyTorch build that does not match the machine's driver can abort inside `torch.cuda.is_available()` with a
+    native error (seen on the first clean install, December 2, 2026: torch 2.15.0+cu132 died with "free(): invalid
+    pointer" and took the API down at startup). A native abort cannot be caught, so the question is asked once in a
+    child process first. No torch installed counts as not safe: there is nothing to ask."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("torch") is None:
+        return False
+    try:
+        probe = subprocess.run([sys.executable, "-c", "import torch; torch.cuda.is_available()"],
+                               capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning(f"CUDA probe did not finish ({type(exc).__name__}); continuing without GPU detection")
+        return False
+    if probe.returncode != 0:
+        tail = (probe.stderr or "").strip().splitlines()[-1:] or [""]
+        logger.warning(f"PyTorch cannot query CUDA in this environment (probe exit {probe.returncode}: {tail[0][:160]}). "
+                       "Continuing without GPU detection; reinstall the pinned PyTorch build.")
+        return False
+    return True
+
+
 def detect_gpu() -> dict:
     """Detect GPU hardware. Returns dict with device info."""
     info = {
@@ -48,6 +76,8 @@ def detect_gpu() -> dict:
         "vram_free_mb": 0,
         "device_count": 0,
     }
+    if not cuda_is_safe():
+        return info
     try:
         import torch
         if torch.cuda.is_available():
@@ -222,6 +252,8 @@ def get_hardware_profile(override: str | None = None) -> OptimizationStrategy:
 
 def get_vram_info() -> dict:
     """Get current VRAM usage info for the profiler."""
+    if not cuda_is_safe():
+        return {"total_mb": 0, "free_mb": 0, "used_mb": 0}
     try:
         import torch
         if torch.cuda.is_available():

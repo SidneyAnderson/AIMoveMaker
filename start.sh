@@ -5,7 +5,7 @@
 # Launches all services: Redis check, Celery worker, FastAPI, Vite dev server.
 # Usage:
 #   ./start.sh          # Start backend + frontend (dev mode)
-#   ./start.sh --api    # Start backend only (API server + Celery)
+#   ./start.sh --api    # Real use: API server + Celery, the built frontend at http://localhost:8000, no auto-reload
 # ============================================================================
 set -euo pipefail
 
@@ -73,9 +73,14 @@ venv_celery() {
 }
 start_worker() {
     local name="$1" queues="$2" celery_bin="$3" concurrency="$4"
-    "$celery_bin" -A backend.celery_app worker -Q "$queues" -n "$name@%h" --concurrency="$concurrency"         --loglevel=info --logfile="logs/celery-$name.log" --pidfile="logs/celery-$name.pid" --detach 2>/dev/null         && info "Celery worker $name ($queues): started"         || warn "Celery worker $name failed to start (non-critical for dev)"
+    if "$celery_bin" -A backend.celery_app worker -Q "$queues" -n "$name@%h" --concurrency="$concurrency" \
+        --loglevel=info --logfile="logs/celery-$name.log" --pidfile="logs/celery-$name.pid" --detach 2>/dev/null
+    then info "Celery worker $name ($queues): started"
+    else warn "Celery worker $name failed to start (non-critical for dev)"
+    fi
 }
 CELERY_WORKERS=(main h3 audio import)
+mkdir -p logs
 if command -v celery &> /dev/null && redis-cli ping &> /dev/null 2>&1; then
     info "Starting Celery workers (background)..."
     H3_VENV="${H3_VENV:-$([ -d .venvs/h3 ] && echo .venvs/h3 || echo "$HOME/.venvs/aimm-modelopt")}"
@@ -129,4 +134,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+# Auto-reload restarts the API whenever a file changes: right for development (with the Vite dev server), wrong for
+# real use, where a restart in the middle of a job is unwanted. So --api runs without it.
+if [[ "$API_ONLY" == "true" ]]; then
+    uvicorn backend.main:app --host 0.0.0.0 --port 8000
+else
+    uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+fi

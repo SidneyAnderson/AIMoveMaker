@@ -190,11 +190,24 @@ make_venv() {
 if ! $SKIP_VENVS; then
     link_env_dirs
     info "App venv (venv/): API, Celery, migrations"
-    make_venv "$ROOT/venv" "$ROOT/requirements.txt"
+    make_venv "$ROOT/venv" "$ROOT/requirements/app.txt"   # requirements.txt plus the pinned PyTorch build
     info "Engine venvs (.venvs/h3, .venvs/audio, .venvs/import). The H3 stack is several GB."
     make_venv "$ROOT/.venvs/h3" "$ROOT/requirements/h3.txt"
     make_venv "$ROOT/.venvs/audio" "$ROOT/requirements/audio.txt"
     make_venv "$ROOT/.venvs/import" "$ROOT/requirements/import.txt"
+    # SAM 3.1 masks (Phase 4 Note N7): the sam3 package is not on PyPI, so it comes from source at the commit that
+    # was verified on the RTX 5090, into the audio venv. Its packages are pinned in requirements/audio.txt. The
+    # weights are gated on Hugging Face and are not downloaded here.
+    SAM3_REPO="https://github.com/facebookresearch/sam3.git"
+    SAM3_COMMIT="31cb7e624e4fe95301b1be1d4e809111593d2e45"
+    info "SAM 3 source (.vendor/sam3 at ${SAM3_COMMIT:0:7}) into the audio venv"
+    if [[ ! -d "$ROOT/.vendor/sam3/.git" ]]; then
+        run mkdir -p "$ROOT/.vendor"
+        run git clone --quiet "$SAM3_REPO" "$ROOT/.vendor/sam3"
+    fi
+    run git -C "$ROOT/.vendor/sam3" fetch --quiet origin
+    run git -C "$ROOT/.vendor/sam3" checkout --quiet "$SAM3_COMMIT"
+    run "$ROOT/.venvs/audio/bin/pip" install -q --no-deps -e "$ROOT/.vendor/sam3"
 fi
 
 # RelayVSR upscaler (v1.5 B11): LightX2V's own PyTorch runner at a pinned commit, in its own venv. It runs as a
