@@ -1,6 +1,6 @@
 # Agent Instructions: AIMoveMaker Movie Maker Implementation
 
-**Last Updated:** December 2, 2026 (H3-only amendment v1.5)  
+**Last Updated:** December 2, 2026 (v1.5 with the upscaler, B11, and paid cloud connections, B12; all phases merged)  
 **Target:** Coding agents implementing Movie Maker layers on AI Movie Maker v1
 
 ---
@@ -12,6 +12,8 @@ You are implementing the Movie Maker layers on top of the existing AI Movie Make
 **Runtime environment: WSL only.** The solution runs in WSL 2 (Ubuntu 22.04) on the owner's Windows 11 PC by design, and addendum v1.4 (INSTALL-03, amended November 27, 2026) makes WSL 2 the only Windows path. `setup.sh` and `start.sh` are bash scripts on purpose, so run them from the WSL shell. Do not build a native Windows installer, a PowerShell launcher, or a Memurai setup.
 
 **Your role:** Build the features specified in the PRD addendum v1.4, as amended by v1.5, using the existing codebase as the framework. You will extend, not replace, the working v1 application.
+
+**Build status (December 2, 2026):** Phases 0 to 5 are built and merged, with the follow-up work (pull requests #3 to #14). The phase list below is a record, not a to-do list. New work extends this code: do not rebuild a phase, and read the v1.5 amendment for what was measured and decided along the way.
 
 **H3 only (v1.5, December 2, 2026):** MiniMax H3 is the only core video family. LTX-2.5 and Wan / Wan Animate 2 / Bernini-R were dropped by the owner. Do not build LTX or Wan profiles, queues, venvs, adapters, or gates. Where this file or v1.4 still mentions them, v1.5 wins.
 
@@ -91,7 +93,7 @@ Before writing any code, read these documents in this exact order:
 
 5. **Ubuntu / WSL 2 Only (No Docker for Standard Deploy)**
    - **Platform:** Ubuntu 22.04+. A Windows host runs the app inside WSL 2 only (addendum INSTALL-03)
-   - **Redis:** native `redis-server` inside Ubuntu
+   - **Redis:** native `redis-server` inside Ubuntu, on the 7.4 line. `scripts/install.sh` pins apt to it (`REDIS_SERIES`, default 7.4); the official source also carries Redis 8, which the pinned client libraries (redis-py 5.2.1, kombu 5.5.4) were not tested against. `scripts/install.sh --redis-only` upgrades Redis and touches nothing else
    - DO NOT build a native Windows installer, `scripts/install.ps1`, or a Memurai setup
    - DO NOT require Docker for standard deployment (v1 Section 3.4 and addendum SECRET-05)
    - Docker is explicitly forbidden for Redis installers
@@ -102,6 +104,13 @@ Before writing any code, read these documents in this exact order:
    - Logs MUST NOT contain `CIVITAI_API_KEY`, `HF_TOKEN`, etc. (v1 Section 8.4)
    - See addendum Section A4.5 for secret handling
    - A gated Hugging Face repo is not a reason to copy weights elsewhere or to share a token. See **Gated Hugging Face models** below.
+
+6a. **Paid Cloud Connections: Visible, Terminable, Never Left Behind (owner rule, v1.5 Section B12)**
+   - Vast.ai is the only paid service. It bills storage for as long as an instance exists, even when stopped, so the app never stops an instance: it destroys it, then checks the account to confirm it is gone
+   - Every paid connection MUST show in the app while it exists (the banner in the app shell) and MUST be terminable from the app
+   - Every job keeps its spend cap (`VASTAI_MAX_USD_PER_JOB`). DO NOT add a code path that can leave an instance on the account
+   - DO NOT rent an instance in a test or a script without the owner's approval of the offer and the cost
+   - Before any Hugging Face download with include or exclude patterns, check the patterns against the repository's full file list. `MiniMaxAI/MiniMax-H3` is about 500 GB and holds `FL2VA/` and `Ref2VA/` folders beside the Diffusers layout
 
 ### Implementation Discipline
 
@@ -189,7 +198,8 @@ AIMoveMaker/                       # Repo root (the PRD guides write this as /wo
 │   ├── tasks/                     # Celery tasks
 │   │   ├── generation_tasks.py
 │   │   └── ...
-│   ├── pipelines/                 # Generation pipelines
+│   ├── engines/                   # H3 worker and runtime, media helpers, audio tools, RelayVSR, tiling
+│   ├── pipelines/                 # Core-operation routing and adapters; v1 image pipelines
 │   ├── migrations/                # Alembic migrations
 │   ├── tests/                     # pytest suite (unit/, integration/)
 │   └── integrations/              # External API clients (empty package in v1)
@@ -203,6 +213,8 @@ AIMoveMaker/                       # Repo root (the PRD guides write this as /wo
 │   └── views/                     # Page-level views
 │       ├── ProjectsView.tsx
 │       └── ...
+├── requirements/                  # base.txt plus one file per engine venv (h3, audio, import, upscale)
+├── scripts/                       # install.sh (Ubuntu / WSL 2 installer), set_secret.sh
 ├── tests/                         # v1 phase verification scripts (run with python)
 ├── PRD/                           # All documentation
 │   ├── README.md
@@ -261,16 +273,15 @@ AIMoveMaker/                       # Repo root (the PRD guides write this as /wo
 
 ## Implementation Phases
 
-Follow the phase sequence in BUILD_GUIDE.md:
-
-Estimate for Phases 1 to 5: **33–47 days (estimate)** after v1.5 (Section B9), superseding 49–67.
+All phases are done (December 2, 2026). The list is kept as a record of what each phase covered. The estimates were the planning figures: **33 to 47 days (estimate)** after v1.5 (Section B9), superseding 49 to 67.
 
 - **Phase 0 (Owner): done** (November 28 to December 1, 2026). H3 ModelOpt NVFP4 bases, Ref2VA gate pass, run-time LoRA budget. See `phase0/README.md`
-- **Phase 1 (You, 5–7d):** Project lock (H3 only) plus `h3_base_variant`, `FamilyAdapter` / `CoreOperation` interface (continuation and consistency first), Celery queues, library
-- **Phase 2 (You, 6–9d):** Import Model pipeline (H3 converter, ModelOpt path)
-- **Phase 3 (You, 8–11d):** H3 adapter for all five core operations, then Seed Hunter extras
-- **Phase 4 (You, 6–9d):** Prompt IDE, LoRA gate, ASR/SAM
-- **Phase 5 (You, 8–11d):** NLE seams, Vast.ai, native Redis installer
+- **Phase 1 (done):** Project lock (H3 only) plus `h3_base_variant`, `FamilyAdapter` / `CoreOperation` interface (continuation and consistency first), Celery queues, library
+- **Phase 2 (done):** Import Model pipeline (H3 converter, ModelOpt path)
+- **Phase 3 (done):** H3 adapter for all five core operations, then Seed Hunter extras
+- **Phase 4 (done):** Prompt IDE, LoRA gate, ASR/SAM
+- **Phase 5 (done):** NLE seams, Vast.ai, native Redis installer
+- **After Phase 5 (done):** RelayVSR X2 upscaler for shots, Stage-2, and timeline export (v1.5 B11); paid-connection banner and Terminate now (B12); first completed live Vast.ai render; Redis 7.4 pin
 
 **Incremental delivery:** Each phase ends with a runnable checkpoint. Commit after each work package.
 
@@ -503,4 +514,4 @@ If you encounter:
 
 ---
 
-**Start here:** Read the PRD documents, review existing code patterns, and begin with Phase 1 (you can build it before Phase 0 results arrive). Good luck! 🎬
+**Start here:** Read the PRD documents and the v1.5 amendment, review the existing code and its tests, and extend what is there. Good luck! 🎬

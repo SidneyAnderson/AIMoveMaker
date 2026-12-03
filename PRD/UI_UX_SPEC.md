@@ -2,8 +2,8 @@
 
 **UI/UX Design & Implementation Guide**
 
-**Version:** 1.1  
-**Date:** 27 November 2026  
+**Version:** 1.2  
+**Date:** 27 November 2026, amended 2 December 2026 (see As-Built Amendment at the end)  
 **Target:** Coding agents building Movie Maker UI on AIMoveMaker v1 React/Vite frontend  
 **Foundation:** Addendum v1.4, actual frontend code at `/workspace/frontend/src`
 
@@ -1321,3 +1321,82 @@ graph TD
 - Default resolution flow per profile (H3 vs LTX/Wan)
 - UI shows which default is live and why (gates not met, fallback active)
 
+
+---
+
+## As-Built Amendment (December 2, 2026)
+
+This section records the screens and controls as they were built, where they differ from or add to the sections above. Where the two disagree, this section and the v1.5 amendment win. Since v1.5, MiniMax H3 is the only video family, so every mention of LTX-2.5 or Wan above is historical.
+
+### Shot panel (TimelineView, selected video shot)
+
+Clicking a video shot on the Timeline opens the shot panel above the tracks. It shows the operation name (one of the five core operations), the frame count, and the render state, with lineage badges (continuation index, stale).
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Generate shot  124 frames · done   [▶ Render] [Previews] [Stage-2] [4K ▾][Upscale] [Cloud] [Captions] [x] │
+│ [Prompt IDE] [LoRAs] [Seam]                                                                   │
+│ ┌ take 1 ┐ ┌ take 2 ┐ ┌ take 3 ┐      (Seed Hunter tray: play with audio, Promote)           │
+│ Continue: [what happens next          ] overlap [22 ▾] [124 (5.2 s) ▾] [ ] quality, Turbo off │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| Control | Behavior |
+|---|---|
+| Render | One pass at the project size |
+| Previews | Three small takes with seeds a, a+1000, a+2000. Promote one before Stage-2 |
+| Stage-2 | Upscales the promoted take to the Stage-2 size. Label is `Stage-2` when RelayVSR is installed and `Stage-2 (spatial fallback)` when it is not |
+| Upscale | A size choice (1080p, 1440p, 4K, 8K) and a button. Label is `Upscale` with RelayVSR and `Upscale (plain resize)` without. The tooltip says which upscaler will run, and that 4K is two passes and 8K adds a tiled third pass that takes several minutes |
+| Cloud | Opens the cloud render dialog (below) |
+| Captions | Speech to text for the shot's output, onto a caption track |
+| Prompt IDE | The structured H3 prompt and scene-plan expansion (Phase 4 Note N1 to N3) |
+| LoRAs | Up to three LoRA slots with compatibility warnings (Phase 4 Note N4) |
+| Seam | Grade and transition at the join with the previous shot, with a preview (v1.4 A10) |
+| Continue | Prompt (blank keeps the shot's prompt), overlap 22 / 39 / 56 frames, length on the 17n+5 series, and a choice of the quality base. At the drift limit the panel asks for an acknowledgement or a quality reset |
+
+Stage-2 and Upscale are disabled until the shot has a rendered output. The server refuses an upscale target it cannot reach (more than 8x, or not larger than the source) and the message is shown as a toast.
+
+### Export controls (TimelineView transport bar)
+
+Next to **Render** there are two choices:
+
+```
+[ 1080p ▾ ] [ Plain resize ▾ ] [ Render ]
+```
+
+| Control | Options | Behavior |
+|---|---|---|
+| Export size | The project size, 720p, 1080p, 1440p, 4K | The size of the exported file |
+| Export upscaler | Plain resize, RelayVSR upscale | Plain resize is the default and scales each clip. RelayVSR renders the timeline at the project size and upscales the finished video (v1.5 B11-09) |
+
+RelayVSR is selectable only when it is installed and the export size is larger than the project size. When it does not apply the option is greyed out, the control shows Plain resize, and the tooltip says why. The choice is remembered when the user returns to a larger size. The confirmation toast names the size and the upscaler.
+
+### Paid-connection banner (app shell, every screen)
+
+While any paid instance exists on the account, a banner sits between the top bar and the page content. It is not dismissible: it goes away only when no instance is left.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ ($) Paid service connected: Vast.ai · 1 instance · about $0.04 so far                     │
+│     Charges continue until an instance is destroyed.                                      │
+│ 63722085   RTX 5090 · Michigan, US   running   $0.69/h   4 min · about $0.04  [Terminate now] │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- One row per instance: id, GPU and location, state, hourly rate with disk, minutes, and estimated cost so far. An instance that is not running shows "(storage and bandwidth only)". An instance on the account that this app did not start is marked as such.
+- **Terminate now** is shown to an Admin, and to the owner of the job that is using the instance. It asks for confirmation ("Destroy Vast.ai instance N now? Its job stops and its data on the instance is deleted."), destroys the instance, and cancels the job.
+- The banner's tooltip carries the billing note: GPU time is billed while the instance runs, storage for as long as it exists, and only destroying it ends the charges.
+
+### Cloud render dialog (Vast.ai)
+
+Opened from the shot panel. It lists up to three offers with the GPU count and name, VRAM, CUDA version, hourly rate with disk, and the estimated cost for the job, followed by the cost disclaimer and a short note on how Vast.ai bills. The user picks one offer and confirms; nothing is rented without that confirmation (v1 6.4). If the host never becomes usable the job fails with a message to pick another offer, and the app does not move to a different offer by itself.
+
+### Timeline layout
+
+- Clips are placed from their `start_ms` and `end_ms` at 24 frames per second, and the ruler marks one second every 24 frames.
+- A direct load of the Timeline for a project with tracks renders normally (an earlier defect blanked the page).
+- A caption track shows its cues read-only; the text is edited through the caption API.
+
+### What the UI still does not show
+
+No mode dropdown and no internal tool names (FL2VA, Ref2VA) outside the Engineer and Admin diagnostics. RelayVSR is named because it is a user choice between two upscalers, not an internal route of a core operation.

@@ -62,8 +62,9 @@ class Settings(BaseSettings):
     H3_DRIFT_LIMIT: int = 3
     # B5-06: keep the loaded partition between shots of the same project and variant.
     H3_WARM_WORKER: bool = True
-    # Stage-2 (PREVIEW-05): the H3 3D latent upscaler is not ported (PREVIEW-08, TBD). The labeled spatial fallback
-    # scales to this size with ffmpeg lanczos. restore_refine uses H3_RESTORE_UPSCALE_FACTOR.
+    # Stage-2 (PREVIEW-05): the H3 3D latent upscaler is not ported (PREVIEW-08, TBD). Stage-2 upscales to this size
+    # with RelayVSR when it is installed (v1.5 B11), otherwise with the labeled ffmpeg lanczos fallback.
+    # restore_refine uses H3_RESTORE_UPSCALE_FACTOR when no target height is given.
     H3_STAGE2_SIZE: str = "1600x900"
     H3_LATENT_UPSCALER_AVAILABLE: bool = False
     H3_RESTORE_UPSCALE_FACTOR: float = 2.0
@@ -80,7 +81,7 @@ class Settings(BaseSettings):
 
     # Vast.ai VM worker (v1 PRD 6.4 / 9.5; Phase 5). The API key is the Admin secret VASTAI_API_KEY. The SSH key pair
     # is the Admin's own (private key path, with `.pub` beside it); the app never creates keys. The image and onstart
-    # script prepare the instance's Python environment (owner review: no image is measured yet).
+    # script prepare the instance's Python environment. The first completed live run is in v1.5 B12-09.
     VASTAI_SSH_KEY_PATH: str = ""
     # Vast.ai's own base image (2.5 GB, Python 3.11 in /venv/main). Its layers are cached on many hosts, so it starts
     # in a minute or two. The pytorch/pytorch runtime image (about 8 GB) took 20 to 40 minutes or more to pull on
@@ -112,8 +113,8 @@ class Settings(BaseSettings):
     # Hard spend cap per burst job in USD: every remote step stops when hourly rate x elapsed time would pass it,
     # and the instance is destroyed (owner cap of December 2, 2026).
     VASTAI_MAX_USD_PER_JOB: float = 10.0
-    # The instance fetches the H3 VAEs, tokenizer and configs from Hugging Face itself (about 10.5 GB at datacenter
-    # speed) instead of receiving the local 197 GB model folder. The NVFP4 checkpoints exist only locally and are
+    # The instance fetches the H3 VAEs, tokenizer and configs from Hugging Face itself (35 files, about 11 GB, by
+    # an allow-list) instead of receiving the local 197 GB model folder. The NVFP4 checkpoints exist only locally and are
     # uploaded. "upload" sends the needed parts of H3_MODEL_DIR instead.
     VASTAI_H3_MODEL_SOURCE: str = "hf"
     VASTAI_H3_HF_REPO: str = "MiniMaxAI/MiniMax-H3"

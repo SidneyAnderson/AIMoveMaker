@@ -5,7 +5,7 @@ Movie Maker Layers: H3-Only Amendment
 | Field | Value |
 |---|---|
 | Version | 1.5. Amends Addendum v1.4, which amends PRD v1.0 |
-| Status | Specification for the v1.5 build. Phase 0 complete; Phase 1 in progress |
+| Status | In force. Phases 0 to 5 are built and merged (December 2, 2026) |
 | Date | December 2, 2026 |
 | Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. Section B12 (added December 2, 2026): the owner's rule for paid cloud connections and what the first live Vast.ai runs showed. |
 | Classification | Independent Project. Confidential |

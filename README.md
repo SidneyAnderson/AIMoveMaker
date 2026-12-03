@@ -1,298 +1,220 @@
 # AI Movie Maker
 
-End-to-end AI film production platform (local-first NLE). Storyboard + Canvas for creative (T2I/I2I/inpaint/outpaint/ControlNet/LoRA + non-destructive pixel editing), Timeline multi-track NLE for engineering (LTX/WAN video, MusicGen/AudioGen/TTS/lipsync, RIFE interp, FFmpeg export). Advanced features now complete: full dnd-kit timeline interaction, batch queues with live progress, real-time notifications (email+webhook+WS), prompt templates+history, tiered snapshots, PNG sequence export, and robust pipelines. Generate images, videos, music, sound effects, voiceovers, and lip-synced output — all from a browser-based timeline editor.
+A multi-user, local-first AI film studio that runs in the browser. Creatives build a storyboard and canvas; Engineers turn it into shots on a multitrack timeline with one video model, MiniMax H3, then finish, upscale, and export. Everything runs on your own GPU, with an optional paid burst to a rented GPU on Vast.ai.
 
-> **For coding agents:** See [`AGENTS.md`](AGENTS.md) for Movie Maker implementation instructions and the Phase 0 GPU test handoff.
+> **For coding agents:** read [`AGENTS.md`](AGENTS.md) first. The build contract is the PRD addendum v1.4 as amended by v1.5; the index is [`PRD/README.md`](PRD/README.md).
 
-## Prerequisites
+## Status (December 2, 2026)
 
-| Dependency | Version | Required |
-|------------|---------|----------|
-| Python     | 3.10+   | Yes      |
-| Node.js    | 18+     | Yes (frontend) |
-| CUDA GPU   | sm_75+ (Blackwell sm_120 supported) | Yes (AI generation) |
-| ffmpeg     | 4.0+    | Yes (video/audio processing) |
-| Redis      | 7+      | Yes (task queue & real-time) |
+The v1 application and all Movie Maker phases are built and merged.
 
-**Platform:** Linux. On Windows the application runs inside WSL 2 (Ubuntu 22.04) by design. `setup.sh` and `start.sh` are bash scripts, so run them from the WSL shell, with Python, Node.js, ffmpeg and Redis installed inside WSL.
+| Part | State |
+|---|---|
+| v1 application (storyboard, canvas, timeline, roles, snapshots, notifications) | Done |
+| Phase 0: MiniMax H3 measured on the RTX 5090 (ModelOpt NVFP4 bases, Ref2VA gate, LoRA budget) | Done |
+| Phase 1: one video model per project, core-operation routing, engine queues, library, secrets | Done |
+| Phase 2: Import Model pipeline (Civitai or local file, NVFP4 conversion, GPU safety gate) | Done |
+| Phase 3: H3 worker for the five operations, Seed Hunter previews, continuation | Done |
+| Phase 4: Prompt IDE, LoRA slots, captions, narration, masks | Done |
+| Phase 5: seam finishing, timeline render, Vast.ai burst, native installer | Done |
+| RelayVSR upscaler (shots, Stage-2, and timeline export) | Done |
+| Paid-connection banner and Terminate now | Done |
 
-### AI Pipeline Dependencies (installed automatically by setup.sh)
+## What it does
 
-These are the core AI packages that power image, video, audio, and interpolation:
+- **One video model per project.** Each project is locked to MiniMax H3 at creation, with a base variant (`turbo4`, `turbo8`, or `quality`). The lock is permanent.
+- **Five shot operations**, and only these appear in the UI: Generate shot, Continue shot, Edit shot, Keep consistent, Restore / refine.
+- **Seed Hunter.** Three small preview takes per shot; promote one, then run Stage-2.
+- **Continuation.** Continue a shot from its last frames (overlap 22, 39, or 56 frames), with a drift limit and a quality reset.
+- **Prompt IDE.** A structured H3 prompt with scene-plan expansion through any OpenAI-compatible endpoint.
+- **LoRAs.** Up to three user LoRAs per shot, imported through the library with a GPU safety gate.
+- **Captions, narration, masks.** Whisper or Qwen3-ASR with forced alignment, VoxCPM2 narration and voice cloning, SAM 3.1 masks.
+- **Seam finishing.** Grades and transitions at the joins between shots, then a timeline render.
+- **Upscaling with RelayVSR X2.** Per shot (1080p, 1440p, 4K, 8K), as Stage-2, or for the whole timeline at export. Without the weights the app uses a plain resize and labels it as the fallback.
+- **Cloud burst on Vast.ai.** Render one shot on a rented GPU. A banner shows every paid connection with its rate and cost so far, and Terminate now destroys it.
+- **Keyframe images.** Krea 2, Z-Image-Turbo, FLUX 3 Image Klein, and MiniMax-H3-Image, as a separate image layer.
+- **Four personas** (Admin, Creative, Engineer, Viewer) and a role-gated project state machine: `draft`, `creative_active`, `pending_handoff`, `eng_active`, `pending_return`, `completed`.
 
-| Package | Version | Purpose |
-|---------|---------|---------|
-| PyTorch | 2.10+ (CUDA) | Deep learning framework |
-| torchvision | — | Image transforms & models |
-| torchaudio | — | Audio processing |
-| Diffusers | 0.33+ | Stable Diffusion, LTX-V, WAN 2.2 |
-| Transformers | 4.46+ | DPT depth estimation, tokenizers |
-| AudioCraft | 1.3+ | MusicGen / AudioGen |
-| Coqui TTS | 0.22+ | Text-to-speech synthesis |
-| ControlNet-aux | 0.0.9+ | OpenPose, depth, edge preprocessors |
-| xformers | 0.0.35+ | Memory-efficient attention |
+## Requirements
 
-`setup.sh` auto-detects your CUDA version and GPU architecture, then installs the matching PyTorch build. **Blackwell GPUs** (RTX 5090/5080/5070 — sm_120) require PyTorch 2.10+ with CUDA 12.8 (`cu128`), which is auto-detected and installed. Without a CUDA GPU, CPU-only mode is installed (functional but significantly slower).
+| Dependency | Version | Notes |
+|---|---|---|
+| OS | Ubuntu 22.04 or later | On Windows the app runs inside WSL 2 only. No native Windows install, no Docker. |
+| GPU | RTX 5090, 32 GB | The card every figure below was measured on. |
+| Python | 3.11 | |
+| Node.js | 18 or later | Frontend build |
+| ffmpeg | 4.0 or later | |
+| Redis | 7.4 | Native `redis-server`; the installer pins apt to the 7.4 line. |
 
-## Quick Start
+## Install
+
+Run everything from the Ubuntu (or WSL 2) shell, never from PowerShell.
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/SidneyAnderson/AIMoveMaker.git
 cd AIMoveMaker
-
-# 2. Run setup (creates venv, installs deps, runs migrations, seeds DB)
-chmod +x setup.sh start.sh
-./setup.sh
-
-# 3. Start all services
+scripts/install.sh
 ./start.sh
 ```
 
-The setup script will:
-- Create a Python virtual environment at `venv/`
-- Auto-detect CUDA and install PyTorch with GPU support
-- Install all AI and web dependencies from `requirements.txt`
-- Create required directories (`data/`, `models/`, `outputs/`, `snapshots/`, `logs/`)
-- Copy `.env.example` to `.env` and generate a random `SECRET_KEY`
-- Run Alembic database migrations
-- Seed the database with the admin user and 21 global settings
-- Install frontend dependencies and build the production bundle
+`scripts/install.sh` installs and starts native Redis, ffmpeg and rsync; creates the app venv (`venv/`) and the engine venvs (`.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale`, with the LightX2V source at a pinned commit in `.vendor/LightX2V`); builds the frontend; creates `.env` (mode 0600) from `.env.example`; runs the migrations; and seeds the first Admin and the model packs.
 
-## First Run
+| Option | Effect |
+|---|---|
+| `--redis-only` | Install or upgrade Redis and stop there. Nothing else is touched. Needs root. |
+| `REDIS_SERIES=7.4` | The Redis release line apt is pinned to (default 7.4). |
+| `--skip-apt` | Skip system packages. |
+| `--skip-venvs` | Skip every Python environment. |
+| `--skip-upscaler` | Skip `.venvs/upscale` and the LightX2V source. |
+| `--skip-frontend` | Skip the frontend build. |
+| `--dry-run` | Print what would run. |
 
-After running `./start.sh`, you will have:
+`setup.sh` is the older v1 setup script. It creates only the app venv and does not know the engine environments.
 
-| Service           | URL                          |
-|-------------------|------------------------------|
-| Application       | http://localhost:8000        |
-| API docs (Swagger)| http://localhost:8000/docs   |
-| Vite dev server   | http://localhost:3000        |
+### Model weights
 
-### Default Admin Login
+The app never downloads weights. Put them on disk and point `.env` at the folders. Some Hugging Face repositories are gated: accept the license on the model page with your own account first.
 
-| Field    | Value           |
-|----------|-----------------|
-| Email    | admin@localhost |
-| Password | admin           |
+| Setting | Holds |
+|---|---|
+| `H3_MODEL_DIR` | The MiniMax H3 Diffusers folder |
+| `H3_CONVERTED_DIR` | The ModelOpt NVFP4 checkpoints made from it |
+| `IMAGE_MODEL_ROOT` | Keyframe image models |
+| `AUDIO_MODEL_ROOT` | `whisper-large-v3-turbo`, `Qwen3-ASR-1.7B`, `Qwen3-ForcedAligner-0.6B`, `VoxCPM2`, `sam3.1` |
+| `UPSCALER_MODEL_DIR` | `wan_x2.safetensors` and `flash_x2.safetensors` from `lightx2v/RelayVSR_X2` |
+| `LIBRARY_STORAGE_DIR` | Imported models and LoRAs |
 
-**You must change this password on first login.** The admin account has `force_password_change=true` by default.
+A model with no measured Phase 0 result, or whose folder is missing, stays inactive in the registry.
 
-### Workflow
+## First run
 
-1. **Login** at http://localhost:8000 (or http://localhost:3000 in dev mode) with the admin credentials
-2. **Create a project** from the Projects view
-3. **Add keyframes** in the Storyboard view — write prompts for image generation
-4. **Generate images** using the generate toolbar
-5. **Arrange clips** on the Timeline view
-6. **Submit handoff** to switch from Creative to Engineering phase
-7. **Generate video** from the assembled timeline
-8. **Export** the final output
+| Service | URL |
+|---|---|
+| Application | http://localhost:8000 |
+| API docs (Swagger) | http://localhost:8000/docs |
+| Vite dev server | http://localhost:3000 |
 
-## v1 Implementation Status — All 13 Gaps Closed ✅
+The seed creates one Admin account, `admin@localhost`, with the password `admin`. **You must change it at first login**; the account is created with a forced password change.
 
-**Complete systematic closure** of the original project backlog (high → medium → low priority items 1-13), followed by full regression QA:
+Typical flow:
 
-### High Priority (1-3)
-- Full Timeline depth (dnd-kit hybrid drag/trim/reorder with Shift mode, grips, overlap visuals, snap, live overrides + persistence).
-- Advanced notifications (multi-channel email via templates + webhook + WS, user prefs, hooks on key events).
-- Prompt Templates + History + Candidates (full CRUD, re-apply, auto-write, carousel).
+1. Log in and create a project. Pick the H3 base variant.
+2. Creative: add keyframes in the Storyboard and generate images, then submit the handoff.
+3. Engineer: on the Timeline, add shots and generate them, starting with three previews if you want a choice of seeds.
+4. Continue, edit, or keep shots consistent. Add captions, narration, and seam grades.
+5. Upscale shots, or choose the upscaler at export.
+6. Pick the export size and press Render.
 
-### Medium Priority (4-6)
-- Audio waveform (real peaks + caching + offset editing) + robustness fallbacks.
-- PNG sequence export (ffmpeg + ZIP, exposed in UI).
-- Batch queue UI (job selection + creation + live progress counters).
+## Measured on the RTX 5090
 
-### Low Priority (7-13) — All Polished & Verified
-- Hardware profiler UI + recommendations (rich card + live VRAM estimator).
-- Advanced Analytics dashboard (KPIs, CSS bar charts, success rate, failure reasons with guidance).
-- Real-time Collaboration (presence users list + full cursor_move protocol over project WS).
-- Advanced ControlNet/LoRA editors (multi-stack manager + preprocessor selector + strength sliders in creation form).
-- Deeper Error Handling (central `ERROR_CATALOG` + user-friendly surfacing in UI).
-- Tiered Snapshots extra polish (new batch-complete trigger + better labels + restore UX).
-- **Final Regression Audit** — full tsc/py_compile clean, TODO sweep, legacy cleanup, documentation refresh.
+Single runs on the owner's card, not benchmarks. The full tables are in the v1.5 amendment.
 
-**Verification**: Zero TypeScript errors, all Python files compile, existing phase tests pass, new features (error catalog, snapshots, editors) exercised and consistent.
+| Work | Result |
+|---|---|
+| Generate one 124-frame 1024x576 shot | peak about 24.7 GB |
+| Continue shot | peak 26.4 GB |
+| Keep consistent | peak 27.8 GB |
+| Edit a 2 second span | peak 28.7 GB |
+| Stage-2 to 1600x900 with RelayVSR | 64 s |
+| Upscale one shot to 4K | 141 s, about 26 GB |
+| Upscale one shot to 8K (third pass in 9 tiles) | about 15 min, about 19 GB per tile |
+| Export a 10 second timeline at 4K with RelayVSR | 213 s |
+| One shot on a rented RTX 5090 (Vast.ai) | 58 min, $0.67; about 43 min of that is uploading 40 GB |
 
-All changes are in `main` and have passed complete QA regression.
+H3 renders 124 to 345 frames (5 to 15 seconds at 24 fps). The 4K upscale pass needs about 26 GB, so other GPU use on the machine has to stay under about 6 GB while it runs.
 
-## Testing & QA
+## Paid cloud connections (Vast.ai)
 
-The project includes dedicated verification scripts and has undergone full regression QA after completion of all 13 implementation gaps.
+Vast.ai bills GPU time while an instance runs, and storage for as long as the instance exists, even when stopped. Only destroying an instance ends its charges. So:
 
-### Running Verification
-```bash
-# Individual phase checks (recommended for quick validation)
-python tests/test_phase6.py
-python tests/test_phase5.py
-# ... (other test_phase*.py files)
+- Every instance the app creates is destroyed when its job ends, however it ends, and the account is then checked to confirm it is gone.
+- A banner on every screen shows each paid connection with its hourly rate, minutes, and estimated cost so far, with a **Terminate now** button.
+- Each job has a spend cap (`VASTAI_MAX_USD_PER_JOB`, default 10).
+- At startup the app destroys any instance it created that no running job owns.
 
-# Backend test discovery
-python -m pytest backend/tests/ -v
-
-# Static type/lint checks (always green post-audit)
-cd frontend && npx tsc --noEmit --skipLibCheck
-# Python files: all compile cleanly
-```
-
-### Latest Full Regression QA Results (May 31, 2026)
-- **Static Analysis**:
-  - `frontend npm run build`: **passed** (Vite reports only the existing chunk-size warning).
-  - Complete `py_compile` sweep over all `backend/**/*.py`: clean.
-- **Import, Migration & Module Health**:
-  - `alembic upgrade head`: clean; latest migration adds `snapshots.tier`.
-  - All critical modules (error catalog, snapshot service, generation tasks, etc.) import without issues.
-- **Existing Tests**:
-  - `tests/test_phase2_compliance.py` (API compliance verification): **88/88 passed**.
-  - `python -m pytest backend/tests -v`: **3/3 passed** (migration/schema parity + snapshot router regressions).
-  - `tests/test_phase5.py` (Frontend verification): **111/111 passed**.
-  - `tests/test_phase6.py` (Integration & Hardening verification): **88/88 passed**.
-  - Other phase scripts pass cleanly when executed directly.
-- **Note on `pytest tests/`**: The root `test_phase*.py` files are self-contained verification scripts that call `sys.exit()` at module import time. This design causes internal collection errors under pytest (expected behavior, not a regression in application code). Always run them directly with `python`.
-- **Regression Spot-Checks**:
-  - Full grep for TODO/FIXME/"future UI" across source (excluding venv/node_modules): only harmless input placeholders remain.
-  - Verified no breakage in recently completed features: error catalog surfacing, batch snapshot auto-triggers, advanced ControlNet/LoRA editors, tiered snapshots, collaboration presence, analytics, etc.
-  - Verified snapshot API responses hide server-side `storage_path` and support `tier` filtering.
-  - Legacy cleanup performed (removed vestigial state from Timeline dnd-kit work; refreshed stale comments).
-- **Outcome**: **Zero regressions**. The entire 13-gap implementation + all prior features are stable and verified.
-
-See the `tests/` directory for the full set of phase verification suites.
-
-## Project Structure
-
-```
-AIMoveMaker/
-  backend/                  # FastAPI application
-    config.py               # Pydantic settings (reads .env)
-    main.py                 # App factory, lifespan, router registration
-    models/                 # SQLAlchemy 2.0 async models (22 tables)
-    schemas/                # 84 Pydantic request/response schemas
-    celery_app.py           # Celery 5 configuration
-    seed.py                 # Database seeder (admin + settings)
-    hardware_profile.py     # GPU detection & optimization strategy
-    logging_config.py       # Loguru sinks with rotation
-    dependencies.py         # FastAPI dependencies (auth, DB session)
-    routers/                # 24 API router modules (91 REST + 4 WebSocket endpoints)
-    services/               # 13 business logic services
-    pipelines/              # AI generation pipelines
-      image.py              #   T2I, I2I, Inpaint, Outpaint
-      video.py              #   LTX-V, WAN 2.2 (T2V, I2V, V2V)
-      audio.py              #   MusicGen, AudioGen, Coqui TTS, wav2lip
-      controlnet.py         #   Depth, Canny, Pose, Reference
-      interpolation.py      #   RIFE 2x/4x frame interpolation
-    tasks/                  # Celery task definitions
-    migrations/             # Alembic migration scripts
-  frontend/                 # React 18 + Vite 5 + TypeScript
-    src/
-      api/                  # Axios client + endpoint modules
-      stores/               # Zustand state (auth, project, job)
-      hooks/                # WebSocket hook with reconnect
-      components/           # AppShell, CommandPalette, UI primitives
-      views/                # Login, Projects, Storyboard, Timeline, Admin, Settings
-  PRD/                      # Product Requirements Document
-  phase0/                   # Owner-run RTX 5090 GPU test kit
-  tests/                    # Phase verification test suites
-  AGENTS.md                 # Instructions for coding agents
-  setup.sh                  # One-time bootstrap script
-  start.sh                  # Launch all services
-  .env.example              # Environment variable template
-  requirements.txt          # Python dependencies (pinned)
-```
-
-## Environment Variables
-
-All environment variables are documented in `.env.example`. Infrastructure-only config lives in `.env`; runtime configuration (API keys, SMTP, OAuth) is managed via the Admin Settings UI.
-
-| Variable           | Required | Default                              | Description                        |
-|--------------------|----------|--------------------------------------|------------------------------------|
-| `DATABASE_URL`     | Yes      | `sqlite+aiosqlite:///./data/dev.db`  | SQLAlchemy async DB URL            |
-| `REDIS_URL`        | Yes      | `redis://localhost:6379/0`           | Redis for Celery + pub/sub         |
-| `SECRET_KEY`       | Yes      | (auto-generated by setup.sh)         | JWT HS256 signing secret           |
-| `ENVIRONMENT`      | No       | `development`                        | `development` or `production`      |
-| `LOG_LEVEL`        | No       | `INFO`                               | DEBUG, INFO, WARNING, ERROR        |
-| `STORAGE_BASE_PATH`| No       | `./storage`                          | Root path for file storage         |
-
-## API
-
-- **91 REST endpoints** across 23 router modules, all under the `/api/` prefix
-- **4 WebSocket endpoints**: `/api/ws/jobs/{id}`, `/api/ws/projects/{id}`, `/api/ws/notifications`, `/api/ws/logs`
-- **84 Pydantic schemas** for request/response validation
-- Interactive API docs at http://localhost:8000/docs
-- Built frontend is served via SPA catch-all (no separate web server needed in production)
-
-### Authentication
-
-- JWT access tokens (15-minute expiry) + refresh tokens (7-day expiry)
-- HS256 signing algorithm
-- OAuth2 support for Google and Discord (configure via Admin Settings)
+The API key is the Admin secret `VASTAI_API_KEY`. The SSH key pair is your own; point `VASTAI_SSH_KEY_PATH` at the private key.
 
 ## Architecture
 
-### Backend
+- **Backend:** FastAPI with async SQLAlchemy 2.0 and Alembic. SQLite in development, PostgreSQL in production.
+- **Queues:** Celery 5 on Redis. The v1 priority queues (`high`, `medium`, `default`, `low`) plus three engine queues: `gpu_h3`, `gpu_audio`, `import_cpu`. A Redis GPU mutex lets one job use the card at a time.
+- **Runtime:** Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints for H3. The RelayVSR upscaler runs through LightX2V's own PyTorch runner as a subprocess. No ComfyUI.
+- **Realtime:** Redis pub/sub to WebSockets for job progress.
+- **Frontend:** React 18, TypeScript, Vite 5, Tailwind, Zustand, TanStack Query.
+- **Auth:** JWT access and refresh tokens, optional OAuth. Secrets live in `.env` (mode 0600) and are never returned by the API or written to logs.
 
-- **FastAPI** with async SQLAlchemy 2.0 and Alembic migrations
-- **Celery 5** task queue with Redis broker and 4 priority queues (high/medium/default/low)
-- **Redis 7** pub/sub for real-time WebSocket progress streaming
-- **Loguru** logging with 50 MB rotation, 30-day retention, and JSON structured output
+## Project structure
 
-### Frontend
+```
+AIMoveMaker/
+  backend/
+    main.py, config.py, celery_app.py, seed.py
+    models/, schemas/, routers/, services/
+    engines/          # H3 worker and runtime, media helpers, audio tools, RelayVSR, tiling
+    pipelines/        # core-operation routing and adapters; v1 image and interpolation pipelines
+    tasks/            # Celery tasks: h3, audio, import, finishing, vastai
+    integrations/     # Civitai and Vast.ai clients
+    migrations/       # Alembic
+    tests/            # pytest (unit and integration)
+  frontend/src/       # views, components (timeline, prompt, canvas, settings), api, stores
+  requirements/       # base.txt and one file per engine venv: h3, audio, import, upscale
+  scripts/            # install.sh, set_secret.sh
+  phase0/             # owner-run GPU test kit and its results
+  PRD/                # specifications (start at PRD/README.md)
+  tests/              # v1 phase verification scripts
+  AGENTS.md, setup.sh, start.sh, .env.example
+```
 
-- **React 18** with TypeScript strict mode
-- **Vite 5** with HMR and API proxy
-- **Tailwind CSS 3** with custom PRD color tokens (dark mode only in v1)
-- **shadcn/ui** component primitives
-- **Zustand** for UI state, **TanStack Query** for server state
-- **cmdk** command palette (Ctrl/Cmd+K)
+## Configuration
 
-### AI Pipelines
+Every setting is described in [`.env.example`](.env.example). The ones a new install must set:
 
-- **Image**: HuggingFace Diffusers (SD 1.5, SDXL, Flux) — T2I, I2I, Inpaint, Outpaint
-- **Video**: LTX-V, WAN 2.2 — T2V, I2V, V2V with frame export
-- **Audio**: AudioCraft (MusicGen/AudioGen), Coqui TTS, wav2lip lip sync
-- **ControlNet**: Depth, Canny, Pose, Reference (SD 1.5 + SDXL models)
-- **Interpolation**: RIFE 2x/4x with scene-cut detection
-- **Hardware Profile Service**: Auto-detects GPU class (RTX 5090/Datacenter/Prosumer) and selects precision, compile backend, and attention implementation
+| Variable | Default | Description |
+|---|---|---|
+| `SECRET_KEY` | none | JWT signing secret |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./data/dev.db` | Database |
+| `REDIS_URL` | `redis://localhost:6379/0` | Celery broker and pub/sub |
+| `STORAGE_BASE_PATH` | `./storage` | Project files, renders, exports |
+| Model folders | none | See the table under Model weights |
 
-## Logging
+On WSL, keep storage and model folders on the Linux filesystem when you can: reads from a Windows drive through `/mnt/` are slow for multi-gigabyte weights.
 
-Logs are written to the `logs/` directory:
+## Testing
 
-| File          | Format         | Rotation  | Retention |
-|---------------|----------------|-----------|-----------|
-| `app.log`     | Human-readable | 50 MB     | 30 days   |
-| `app.json`    | JSON (structured)| 50 MB   | 14 days   |
-| `celery.log`  | Celery worker  | (manual)  | (manual)  |
-| `vite.log`    | Vite dev server| (manual)  | (manual)  |
+```bash
+# Backend suite, from the repo root
+python -m pytest backend/tests -v
+
+# v1 phase verification scripts: they call sys.exit(), so run them with python, not pytest
+python tests/test_phase5.py
+python tests/test_phase6.py
+
+# Frontend: the type check and build are the gate
+cd frontend && npm run build
+```
+
+Latest full run (December 2, 2026): 111 backend tests passed, both v1 scripts exit 0, and the frontend build passes.
 
 ## Scripts
 
-| Script     | Description                                      |
-|------------|--------------------------------------------------|
-| `setup.sh` | One-time setup: venv, deps, migrations, seed, frontend build |
-| `start.sh` | Launch Redis, Celery, FastAPI, Vite dev server   |
-| `start.sh --api` | Launch backend only (no frontend dev server) |
+| Script | Description |
+|---|---|
+| `scripts/install.sh` | Installer for Ubuntu and WSL 2 (see Install) |
+| `scripts/set_secret.sh` | Store an Admin secret in `.env` without it appearing on screen or in shell history |
+| `start.sh` | Start Redis if needed, the Celery workers, the API, and the Vite dev server |
+| `start.sh --api` | Backend only |
+| `setup.sh` | Older v1 setup (app venv only) |
 
-## Development
+## Documentation
 
-```bash
-# Activate the virtual environment
-source venv/bin/activate
-
-# Run backend only
-uvicorn backend.main:app --reload
-
-# Run frontend dev server
-cd frontend && npm run dev
-
-# Run Celery worker
-celery -A backend.celery_app worker --loglevel=info
-
-# Run migrations
-alembic upgrade head
-
-# Create a new migration
-alembic revision --autogenerate -m "description"
-```
+| Document | Use |
+|---|---|
+| [`PRD/README.md`](PRD/README.md) | Index of every specification and how they relate |
+| [`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md`](PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md) | The build contract |
+| [`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md`](PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md) | Amendment: H3 only, measured results, the upscaler (B11), paid cloud connections (B12) |
+| [`PRD/addendum/AIMoveMaker_PRD_Phase4_Note_v1.0.md`](PRD/addendum/AIMoveMaker_PRD_Phase4_Note_v1.0.md) | Prompt IDE, LoRA slots, captions, narration, masks |
+| [`PRD/UI_UX_SPEC.md`](PRD/UI_UX_SPEC.md) | Screens and controls |
+| [`phase0/README.md`](phase0/README.md) | The GPU test kit and its results |
 
 ## License
 
