@@ -57,7 +57,7 @@ scripts/install.sh
 ./start.sh --api
 ```
 
-Then open http://localhost:8000. `./start.sh --api` is the mode for real use: the API, the Celery workers, and the built frontend, with no auto-reload. Plain `./start.sh` is the development mode: it adds the Vite dev server on port 3000 and restarts the API whenever a file changes.
+Then open http://localhost:8000. If the app is already running, starting it again says so and changes nothing; `./start.sh --stop` stops it. On a Windows drive under WSL the scripts may lose their run permission after a Windows-side git checkout; `bash start.sh --api` always works. `./start.sh --api` is the mode for real use: the API, the Celery workers, and the built frontend, with no auto-reload. Plain `./start.sh` is the development mode: it adds the Vite dev server on port 3000 and restarts the API whenever a file changes.
 
 `scripts/install.sh` installs and starts native Redis, ffmpeg and rsync; creates the app venv (`venv/`, from `requirements/app.txt`, which pins the measured PyTorch build) and the engine venvs (`.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale`), with the LightX2V and SAM 3 sources at pinned commits in `.vendor/`; builds the frontend; creates `.env` (mode 0600) from `.env.example`; runs the migrations; and seeds the first Admin and the model packs.
 
@@ -205,6 +205,7 @@ Latest full run (December 2, 2026): 111 backend tests passed, both v1 scripts ex
 | `scripts/install.sh` | Installer for Ubuntu and WSL 2 (see Install) |
 | `scripts/set_secret.sh` | Store an Admin secret in `.env` without it appearing on screen or in shell history |
 | `start.sh --api` | Real use: Redis if needed, the Celery workers, and the API serving the built frontend on port 8000 |
+| `start.sh --stop` | Stop a running copy of the app (API and workers), wherever it was started from |
 | `start.sh` | Development: the same plus the Vite dev server and API auto-reload |
 | `setup.sh` | Older v1 setup (app venv only) |
 
