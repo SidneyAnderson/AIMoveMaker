@@ -41,8 +41,13 @@ VALID_TRANSITIONS = {
 
 
 def validate_state_transition(current: str, target: str, is_admin: bool) -> None:
+    if target not in VALID_TRANSITIONS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unknown project state '{target}'. Allowed: {list(VALID_TRANSITIONS)}",
+        )
     if is_admin:
-        return  # Admin MAY force any state transition
+        return  # Admin MAY force any state transition (to a state that exists)
     allowed = VALID_TRANSITIONS.get(current, [])
     if target not in allowed:
         raise HTTPException(

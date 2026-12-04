@@ -15,6 +15,8 @@ import CommandPalette from './CommandPalette'
 import NotificationsDropdown from './NotificationsDropdown'
 import PaidConnectionBanner from './PaidConnectionBanner'
 import { useWebSocket } from '@/hooks/useWebSocket'
+import api from '@/api/client'
+import { PROJECT_PHASES } from '@/lib/projectRole'
 
 interface AppShellProps {
   children: ReactNode
@@ -22,16 +24,54 @@ interface AppShellProps {
 
 function ProjectStateBanner() {
   const { currentProjectId, currentProjectState, currentUserProjectRole } = useProjectStore()
+  const queryClient = useQueryClient()
+  const setPhase = useMutation({
+    mutationFn: async (state: string) => (await api.patch(`/projects/${currentProjectId}`, { state })).data,
+    onSuccess: (project: any) => {
+      useProjectStore.getState().setProjectContext(project.state, 'admin')
+      queryClient.invalidateQueries({ queryKey: ['projects'] })
+      queryClient.invalidateQueries({ queryKey: ['project', currentProjectId] })
+      toast.success(`Phase set to ${PROJECT_PHASES.find((p) => p.state === project.state)?.label || project.state}`)
+    },
+    onError: (err: any) => {
+      const d = err?.response?.data?.detail
+      toast.error((typeof d === 'object' ? d?.message : d) || 'Could not change the phase')
+    },
+  })
 
   if (!currentProjectId || !currentProjectState) return null
 
   const state = currentProjectState
   const role = currentUserProjectRole || 'viewer'
 
+  // Admin: full access in every phase, and may move the project to any phase (v1 PRD 2.3).
+  if (role === 'admin') {
+    return (
+      <div className="px-4 py-1.5 text-xs border-b flex items-center gap-2 bg-accent/10 border-accent/30">
+        <span className="font-medium uppercase tracking-wide text-[10px] opacity-75">Phase:</span>
+        <select
+          value={state}
+          onChange={(e) => setPhase.mutate(e.target.value)}
+          disabled={setPhase.isPending}
+          aria-label="Project phase"
+          title="As Admin you can move the project to any phase"
+          className="h-[22px] px-1 border border-border rounded-btn bg-bg-base text-text-primary disabled:opacity-50"
+        >
+          {PROJECT_PHASES.map((p) => <option key={p.state} value={p.state}>{p.label}</option>)}
+        </select>
+        <span className="text-text-secondary">Admin: full access in every phase.</span>
+        <span className="ml-auto text-[10px] opacity-60">Your role: admin</span>
+      </div>
+    )
+  }
+
   let message = ''
   let colorClass = 'bg-bg-elevated border-border text-text-secondary'
 
-  if (state === 'creative_active') {
+  if (state === 'draft') {
+    message = 'Draft. An Admin starts the Creative phase.'
+    colorClass = 'bg-yellow-900/20 border-yellow-700 text-yellow-300'
+  } else if (state === 'creative_active') {
     message = role === 'creative'
       ? 'Creative phase — you can edit the storyboard and submit handoff.'
       : 'Creative phase active. Only the assigned Creative can edit keyframes.'
