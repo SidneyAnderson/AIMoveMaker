@@ -145,6 +145,30 @@ B7-02. The A4.7 acceptance criterion on running workers reads: Redis (native `re
 
 B7-03. INSTALL-01 engine venvs: `h3`, `audio`, `import`. The Phase 5 installer no longer creates `.venvs/bernini`.
 
+B7-04. First clean install (owner's PC, December 2 to 4, 2026). `scripts/install.sh --skip-apt --env-root ~/aimm-env` ran end to end in 22 minutes without root (Redis 7.4.12 and the system packages were already in place): the app venv, the four engine venvs, the LightX2V and SAM 3 sources at their pinned commits, the frontend build, the migrations, and the seed (9 H3 rows, 4 image models, and the audio, mask, and upscaler tools active). The environments total about 40 GB.
+
+What it found, all fixed in the installer:
+
+| Finding | Fix |
+|---|---|
+| The app venv got torch 2.15.0+cu132 as a dependency, because the v1 `requirements.txt` leaves PyTorch out; the API aborted at startup on the first CUDA query | `requirements/app.txt` pins torch 2.11.0+cu128, and hardware detection asks PyTorch about CUDA in a child process first |
+| An install root on a Windows drive (`/mnt/...`) makes Python environments slow to start | `--env-root DIR` keeps `venv`, `.venvs`, and `.vendor` on the Linux filesystem and links them in |
+| SAM 3 was not installed, and a venv made from `requirements/audio.txt` lacked iopath, timm, and ftfy | The installer installs SAM 3 from source at the verified commit; the packages are pinned |
+| `start.sh` did not create `logs/`, and restarted the API on every file change | `logs/` is created; `./start.sh --api` runs without auto-reload and is the mode for real use |
+| Tests would have used the installed database once `.env` pointed at it | The test setup forces a temporary database and storage before any backend module loads |
+
+Real jobs then ran in the new environments on the RTX 5090, each through the app's task body (December 4, 2026; single runs):
+
+| Environment | Job | Result |
+|---|---|---|
+| `.venvs/h3` | Generate one 124-frame 1024x576 shot (turbo4) | Done in 363 s, model load 132 s, peak 24.62 GB |
+| `.venvs/upscale` (from the `gpu_h3` path) | Stage-2 to 1600x900 with RelayVSR | Done in 156 s (first run in this environment) |
+| `.venvs/audio` | Captions with Whisper, Whisper plus Qwen3 ForcedAligner, and Qwen3-ASR | Done, cues match the spoken lines |
+| `.venvs/audio` | Narration with VoxCPM2, two cloned takes | Done, and the takes transcribe back to the script |
+| `.venvs/audio` | SAM 3.1 masks: text, all matches, box | Done, scores 0.92, 0.89, and 0.93; an absent object returns `mask_empty` |
+
+The peak for the H3 shot is the same 24.62 GB as in the development environment.
+
 # Section B8: Image Layer
 
 B8-01. The keyframe image layer (v1.4 Section A18) is unchanged by this amendment. Phase 0 image results stay in `phase0/results` and are consumed under the existing AGENTS.md rules.
