@@ -3,6 +3,12 @@ import api from '@/api/client'
 import { useState } from 'react'
 import { Users, UserPlus, Shield, X, Check } from 'lucide-react'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/authStore'
+
+function errorText(err: any, fallback: string): string {
+  const d = err?.response?.data?.detail
+  return (typeof d === 'object' ? d?.message : d) || fallback
+}
 
 export default function AdminView() {
   const queryClient = useQueryClient()
@@ -18,6 +24,8 @@ export default function AdminView() {
   })
 
   const users = usersData?.items || []
+  const me = useAuthStore((s) => s.user)
+  const activeAdmins = users.filter((u: any) => u.global_role === 'admin' && u.is_active).length
 
   // ---- Invite mutation ----
   const inviteMutation = useMutation({
@@ -36,27 +44,27 @@ export default function AdminView() {
   // ---- Toggle active mutation ----
   const toggleActiveMutation = useMutation({
     mutationFn: async ({ userId, isActive }: { userId: string; isActive: boolean }) => {
-      const res = await api.put(`/users/${userId}`, { is_active: isActive })
+      const res = await api.patch(`/users/${userId}`, { is_active: isActive })
       return res.data
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       toast.success('User status updated')
     },
-    onError: () => toast.error('Failed to update user status'),
+    onError: (err) => toast.error(errorText(err, 'Failed to update user status')),
   })
 
   // ---- Role change mutation ----
   const changeRoleMutation = useMutation({
     mutationFn: async ({ userId, role }: { userId: string; role: string }) => {
-      const res = await api.put(`/users/${userId}`, { global_role: role })
+      const res = await api.patch(`/users/${userId}`, { global_role: role })
       return res.data
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       toast.success('User role updated')
     },
-    onError: () => toast.error('Failed to update role'),
+    onError: (err) => toast.error(errorText(err, 'Failed to update role')),
   })
 
   return (
@@ -139,7 +147,12 @@ export default function AdminView() {
                       onChange={(e) =>
                         changeRoleMutation.mutate({ userId: user.id, role: e.target.value })
                       }
-                      className="text-xs px-2 py-1 rounded-tag bg-bg-base border border-border text-text-primary cursor-pointer"
+                      disabled={changeRoleMutation.isPending ||
+                        (user.global_role === 'admin' && user.is_active && activeAdmins <= 1)}
+                      title={user.global_role === 'admin' && user.is_active && activeAdmins <= 1
+                        ? 'The only active Admin cannot be changed to user. Make another account Admin first.'
+                        : 'Global role'}
+                      className="text-xs px-2 py-1 rounded-tag bg-bg-base border border-border text-text-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       <option value="user">user</option>
                       <option value="admin">admin</option>
@@ -165,8 +178,14 @@ export default function AdminView() {
                       {user.is_active ? 'Active' : 'Inactive'}
                     </span>
                   </td>
-                  {/* Toggle active button */}
+                  {/* Toggle active button. Admin accounts are never deactivated from the UI (v1 PRD 2.4.6): change
+                      the role to user first. */}
                   <td className="px-4 py-3">
+                    {user.global_role === 'admin' ? (
+                      <span className="text-xs text-text-muted" title="Admin accounts cannot be deactivated. Change the role to user first.">
+                        {user.id === me?.id ? 'You' : 'Admin'}
+                      </span>
+                    ) : (
                     <button
                       onClick={() =>
                         toggleActiveMutation.mutate({ userId: user.id, isActive: !user.is_active })
@@ -181,6 +200,7 @@ export default function AdminView() {
                     >
                       {user.is_active ? 'Deactivate' : 'Activate'}
                     </button>
+                    )}
                   </td>
                 </tr>
               ))

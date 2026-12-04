@@ -4,6 +4,7 @@ import { listKeyframes, createKeyframe, deleteKeyframe, updateKeyframe } from '@
 import api from '@/api/client'
 import { getProject, listMembers, updateProject } from '@/api/projects'
 import { useProjectStore } from '@/stores/projectStore'
+import { effectiveProjectRole } from '@/lib/projectRole'
 import { useAuthStore } from '@/stores/authStore'
 import { useEffect, useState } from 'react'
 import { ImagePlus, Wand2, Send, Plus, Trash2, X, Save, History, Search, Sliders, Layers } from 'lucide-react'
@@ -55,10 +56,12 @@ export default function StoryboardView() {
   const currentProjectState = useProjectStore((s) => s.currentProjectState)
   const currentUserProjectRole = useProjectStore((s) => s.currentUserProjectRole)
 
+  // Admin has full access in every phase (v1 PRD 2.3); Creative edits in the Creative phase only.
+  const isAdmin = currentUserProjectRole === 'admin'
   const isCreative = currentUserProjectRole === 'creative'
   const isEngineer = currentUserProjectRole === 'engineer'
-  const canEditStoryboard = isCreative && currentProjectState === 'creative_active'
-  const canSubmitHandoff = isCreative && currentProjectState === 'creative_active'
+  const canEditStoryboard = isAdmin || (isCreative && currentProjectState === 'creative_active')
+  const canSubmitHandoff = (isAdmin || isCreative) && currentProjectState === 'creative_active'
   const isReadOnly = !canEditStoryboard
 
   // Derived lock states for banner (referenced in JSX)
@@ -72,7 +75,8 @@ export default function StoryboardView() {
   const [templateSearch, setTemplateSearch] = useState('')
   const [historySearch, setHistorySearch] = useState('')
 
-  const currentUserId = useAuthStore((s) => s.user?.id)
+  const currentUser = useAuthStore((s) => s.user)
+  const currentUserId = currentUser?.id
 
   useEffect(() => {
     if (projectId) {
@@ -84,9 +88,7 @@ export default function StoryboardView() {
         listMembers(projectId),
       ])
         .then(([proj, membersRes]) => {
-          const members = membersRes.items || []
-          const myMembership = members.find((m: any) => m.user_id === currentUserId)
-          const myRole = myMembership?.role || (currentUserId ? 'viewer' : null)
+          const myRole = effectiveProjectRole(currentUser, membersRes.items || [])
 
           const setProjectContext = useProjectStore.getState().setProjectContext
           setProjectContext(proj.state, myRole)
@@ -201,7 +203,7 @@ export default function StoryboardView() {
       {/* Main content area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* State / Permission Banner */}
-        {(isLockedForCreative || isLockedForEngineer || !canEditStoryboard) && (
+        {!isAdmin && (isLockedForCreative || isLockedForEngineer || !canEditStoryboard) && (
           <div className="bg-yellow-900/30 border-b border-yellow-700 px-4 py-2 text-xs text-yellow-300">
             {currentProjectState === 'pending_handoff' && 'Project is awaiting Engineer handoff acceptance. Storyboard is read-only.'}
             {currentProjectState === 'eng_active' && 'Project is in Engineering phase. Only the Engineer can modify the timeline.'}

@@ -1,6 +1,7 @@
 import { useParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useProjectStore } from '@/stores/projectStore'
+import { effectiveProjectRole } from '@/lib/projectRole'
 import { useAuthStore } from '@/stores/authStore'
 import { useEffect, useState, useRef, type ReactNode } from 'react'
 import {
@@ -263,12 +264,15 @@ export default function TimelineView() {
   const [isPlaying, setIsPlaying] = useState(false)
   const playbackIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const currentUserId = useAuthStore((s) => s.user?.id)
+  const currentUser = useAuthStore((s) => s.user)
+  const currentUserId = currentUser?.id
   const currentProjectState = useProjectStore((s) => s.currentProjectState)
   const currentUserProjectRole = useProjectStore((s) => s.currentUserProjectRole)
 
+  // Admin has full access in every phase (v1 PRD 2.3); the Engineer edits in the Engineering phases.
+  const isAdmin = currentUserProjectRole === 'admin'
   const isEngineer = currentUserProjectRole === 'engineer'
-  const canEditTimeline = isEngineer && (currentProjectState === 'eng_active' || currentProjectState === 'pending_return')
+  const canEditTimeline = isAdmin || (isEngineer && (currentProjectState === 'eng_active' || currentProjectState === 'pending_return'))
   const isTimelineLocked = !canEditTimeline && currentProjectState
 
   // Disable editing controls when locked
@@ -280,9 +284,7 @@ export default function TimelineView() {
 
       Promise.all([getProject(projectId), listMembers(projectId)])
         .then(([proj, membersRes]) => {
-          const members = membersRes.items || []
-          const myMembership = members.find((m: any) => m.user_id === currentUserId)
-          const myRole = myMembership?.role || (currentUserId ? 'viewer' : null)
+          const myRole = effectiveProjectRole(currentUser, membersRes.items || [])
 
           const setProjectContext = useProjectStore.getState().setProjectContext
           setProjectContext(proj.state, myRole)

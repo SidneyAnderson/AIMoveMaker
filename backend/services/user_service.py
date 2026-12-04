@@ -57,8 +57,30 @@ async def create_user_by_admin(
     return user
 
 
+async def _active_admin_count(db: AsyncSession) -> int:
+    return (await db.execute(select(func.count()).select_from(User).where(
+        User.global_role == "admin", User.is_active == True))).scalar() or 0  # noqa: E712
+
+
 async def update_user(db: AsyncSession, user: User, data: dict) -> User:
-    """Update user fields. Handles admin-specific fields like is_active and global_role."""
+    """Update user fields. Handles admin-specific fields like is_active and global_role.
+
+    v1 PRD 2.4.6: an Admin account is not deactivated; it is changed to global_role 'user' first. And the last active
+    Admin is never changed to 'user', so the system always keeps one account that can manage it."""
+    new_role = data.get("global_role")
+    if new_role is not None and new_role not in ("admin", "user"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail={"error_code": "invalid_role", "message": "global_role must be 'admin' or 'user'."})
+    stays_admin = (new_role or user.global_role) == "admin"
+    if data.get("is_active") is False and stays_admin:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={
+            "error_code": "admin_not_deactivatable",
+            "message": "Admin accounts cannot be deactivated. Change the role to user first."})
+    if (user.global_role == "admin" and user.is_active and new_role == "user"
+            and await _active_admin_count(db) <= 1):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={
+            "error_code": "last_admin",
+            "message": "This is the only active Admin. Make another account Admin before changing this one."})
     old_approval = user.approval_state
     for key, value in data.items():
         if value is not None and hasattr(user, key):
