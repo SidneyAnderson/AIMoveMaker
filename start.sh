@@ -159,7 +159,8 @@ fi
 # 5. FastAPI server (foreground)
 # ---------------------------------------------------------------------------
 echo ""
-info "Starting FastAPI server on http://0.0.0.0:$PORT  (open http://localhost:$PORT)"
+info "Open the app in your browser at:  http://localhost:$PORT"
+info "(Uvicorn reports 0.0.0.0:$PORT below: that means it listens on every address. It is not a page to open.)"
 info "API docs:  http://localhost:$PORT/docs"
 if [[ -n "$FRONTEND_PID" ]]; then
     info "Frontend:  http://localhost:3000"
