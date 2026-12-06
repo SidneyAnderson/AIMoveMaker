@@ -1,0 +1,51 @@
+name: CI
+
+# Runs on the self-hosted runner on MesaAI (Sid's Windows PC). This repo is public, so:
+#  - never use pull_request_target here;
+#  - pull requests from forks are skipped by the `if:` guards below (and the repo's Actions setting also requires
+#    approval for all outside contributors);
+#  - nothing here uses the GPU (CPU-only PyTorch, CUDA hidden), so it cannot collide with ComfyUI or other GPU jobs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mesaai-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    name: Backend tests (WSL, CPU)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, mesaai]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: pytest in WSL Ubuntu-22.04
+        shell: cmd
+        run: wsl -d Ubuntu-22.04 --cd "%GITHUB_WORKSPACE%" -- bash scripts/ci/backend_tests_wsl.sh
+
+  frontend-build:
+    name: Frontend build (Windows Node)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, mesaai]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: npm ci and build
+        shell: cmd
+        working-directory: frontend
+        run: |
+          node --version
+          call npm ci --no-audit --no-fund || exit /b 1
+          call npm run build || exit /b 1
