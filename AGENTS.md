@@ -17,7 +17,7 @@ You are implementing the Movie Maker layers on top of the existing AI Movie Make
 
 **H3 only (v1.5, December 2, 2026):** MiniMax H3 is the only core video family. LTX-2.5 and Wan / Wan Animate 2 / Bernini-R were dropped by the owner. Do not build LTX or Wan profiles, queues, venvs, adapters, or gates. Where this file or v1.4 still mentions them, v1.5 wins.
 
-**FLUX stills and resolution whitelist (v1.6, December 6, 2026):** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs; H3 stays the only video model. Every model is offered only at the resolutions its vendor documents (v1.6 Section C6). For H3 that is the 768-short-edge canvas set (1344x768 for 16:9); 1024x576 and the 768x448 preview size are no longer offered. Do not add ComfyUI.
+**FLUX stills and resolution whitelist (v1.6, December 6, 2026):** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs; H3 stays the only video model. Every model is offered only at the resolutions its vendor documents (v1.6 Section C6). For H3 that is the 768-short-edge canvas set (1344x768 for 16:9); 1024x576 is withdrawn and existing projects at that size are migrated to 1344x768 with old renders flagged for re-render, not silently upscaled. The three-seed Stage-1 H3 preview (768x448) is dropped. Multi-character Ref2VA stays gated until VRAM and identity are measured at 1344x768. Do not add ComfyUI.
 
 ---
 
@@ -35,7 +35,7 @@ Before writing any code, read these documents in this exact order:
    - Removes LTX-2.5 and Wan / Bernini; records the Phase 0 H3 runtime, base variants (`turbo4`, `turbo8`, `quality`), Ref2VA gate pass, and the run-time LoRA budget
 2b. **`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.6.md`** — **FLUX character stills amendment to v1.5**
    - A delta: it wins over v1.5 and v1.4 for every requirement it names (C-numbered sections)
-   - Adds `flux1_dev`, the Character registry, per-job LoRA adapters, the face detail pass (Krea 2 identity edit behind a gate, FLUX inpaint fallback), per-model resolution whitelists, multi-character Ref2VA routing, and the GPU-process preflight
+   - Adds `flux1_dev`, the Character registry, per-job LoRA adapters, the face detail pass (FLUX inpaint default; Krea 2 identity edit behind a gate), per-model resolution whitelists, the 1024x576-to-1344x768 migration, a gated multi-character Ref2VA route, and the GPU-process preflight. Owner decisions of December 6, 2026 are in v1.6 Section C13.
 3. **`PRD/BUILD_GUIDE.md`** — Implementation guide with:
    - Repo map and existing patterns to copy
    - Hard rules (never break these)
