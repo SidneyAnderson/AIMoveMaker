@@ -144,10 +144,18 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
 def run_core_operation(self, job_id: str, family: str, operation: str, request: dict) -> dict:
     settings = get_settings()
     try:
+        from backend.gpu_preflight import GpuBusyExternal, check_gpu_preflight, slow_weight_warning
+
+        check_gpu_preflight()
+        warning = slow_weight_warning(settings.H3_MODEL_DIR)
+        if warning:
+            logger.warning(warning)
         with gpu_mutex(_redis(), holder=f"job-{job_id}", ttl_s=settings.GPU_MUTEX_TTL_S,
                        heartbeat_s=settings.GPU_MUTEX_HEARTBEAT_S, wait_s=settings.GPU_MUTEX_WAIT_S):
             with _session() as session:
                 return execute_job(session, job_id, family, operation, request, publish=_publish_progress)
+    except GpuBusyExternal as exc:
+        _update_job_status(job_id, "failed", error_code=exc.error_code, error_msg=str(exc)[:1000])
     except GpuMutexTimeout as exc:
         _update_job_status(job_id, "failed", error_code=exc.error_code, error_msg=str(exc)[:1000])
     except Exception as exc:  # noqa: BLE001

@@ -14,6 +14,9 @@ class JobCreate(BaseModel):
     user_ack: bool = False
     vastai_offer_id: str | None = None      # the offer the user confirmed (v1 6.4.1)
     cost_estimate_usd: float | None = None  # shown to the user with the disclaimer before confirming
+    # Checked against the model's whitelist, then dropped before the job row is stored (v1.6 C6-08).
+    width: int | None = None
+    height: int | None = None
 
 
 class JobResponse(BaseModel):

@@ -16,6 +16,39 @@ from backend.pipelines.adapters.base import (
 from backend.pipelines.adapters.gates import gate_passed
 
 REF2VA_GATE = "h3_ref2va"
+MULTI_GATE = "ref2va_multi_character"
+
+
+def _multi_character_trace(request, trace):
+    """C7 / C13-03. Two or more named characters stay on FL2VA until the 1344x768 gate is opened.
+
+    When the gate is on, Picture 1 is the approved still and Pictures 2.. are portraits in order.
+    An Engineer override while the gate is off is marked profile_unverified. It is not the default.
+    """
+    characters = list((request.options or {}).get("characters") or [])
+    if len(characters) < 2:
+        return None
+    from backend.still_routing import h3_subject_map
+
+    approved = (request.options or {}).get("approved_still_asset_id") or request.first_frame_asset_id
+    mapping = h3_subject_map(characters, approved)
+    gate = bool(get_settings().REF2VA_MULTI_CHARACTER_AVAILABLE)
+    override = bool((request.options or {}).get("ref2va_multi_override"))
+    if gate or override:
+        pictures = [p for p in [approved, *[c.get("portrait_asset_id") for c in characters]] if p]
+        built = trace("h3.ref2va.multi_character", True, "ref2va", "ref2va", gate=MULTI_GATE)
+        built.extra = {**mapping, "pictures": pictures, "ref2va_multi_character_available": gate,
+                       "profile_unverified": not gate}
+        if not gate:
+            built.fallback_reason = "profile_unverified"
+        return built
+    built = trace("h3.fl2va", True, "fl2va", "fl2va")
+    dropped = bool(request.reference_asset_ids)
+    built.extra = {**mapping, "pictures": [approved] if approved else [],
+                   "ref2va_multi_character_available": False, "references_dropped": dropped}
+    if dropped:
+        built.fallback_reason = "references_dropped"
+    return built
 
 
 class MiniMaxH3Adapter:
@@ -32,6 +65,9 @@ class MiniMaxH3Adapter:
                               partition=partition, base_variant=variant, steps=steps)
 
         if operation is CoreOperation.generate_shot:
+            multi = _multi_character_trace(request, trace)
+            if multi is not None:
+                return multi
             if request.first_frame_asset_id or request.last_frame_asset_id:
                 return trace("h3.fl2va", True, "fl2va", "fl2va")
             return trace("h3.fl2va.t2va", True, "t2va", "fl2va")

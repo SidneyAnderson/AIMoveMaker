@@ -16,6 +16,8 @@ export async function createProject(data: {
   core_video_model: string
   workflow_profile_id: string
   h3_base_variant?: string
+  resolution_w?: number
+  resolution_h?: number
 }) {
   const res = await api.post('/projects/', data)
   return res.data

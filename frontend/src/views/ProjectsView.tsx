@@ -30,6 +30,7 @@ export default function ProjectsView() {
   const [description, setDescription] = useState('')
   const [profileId, setProfileId] = useState('')
   const [variant, setVariant] = useState('turbo4')
+  const [resolution, setResolution] = useState('')
 
   const { data, isLoading } = useQuery({
     queryKey: ['projects'],
@@ -43,9 +44,17 @@ export default function ProjectsView() {
   })
   const profiles = profilesData?.items || []
 
+  const selectedProfile = profiles.find((p: any) => p.id === profileId)
+  const resolutions: any[] = selectedProfile?.legal_resolutions || []
+
   useEffect(() => {
     if (!profileId && profiles.length) setProfileId(profiles[0].id)
   }, [profiles, profileId])
+
+  useEffect(() => {
+    const preferred = resolutions.find((r) => r.is_default) || resolutions[0]
+    setResolution(preferred ? `${preferred.width}x${preferred.height}` : '')
+  }, [profileId, selectedProfile])
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['projects'] })
 
@@ -57,6 +66,12 @@ export default function ProjectsView() {
         core_video_model: CORE_VIDEO_MODEL,
         workflow_profile_id: profileId,
         h3_base_variant: variant,
+        ...(resolution
+          ? {
+              resolution_w: Number(resolution.split('x')[0]),
+              resolution_h: Number(resolution.split('x')[1]),
+            }
+          : {}),
       }),
     onSuccess: () => {
       refresh()
@@ -178,6 +193,22 @@ export default function ProjectsView() {
                 </span>
               </label>
             </div>
+            <label className="text-xs text-text-secondary">
+              Canvas size
+              <select
+                value={resolution}
+                onChange={(e) => setResolution(e.target.value)}
+                aria-label="Canvas size"
+                className="mt-1 w-full px-2 py-2 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
+              >
+                {resolutions.map((r) => (
+                  <option key={`${r.width}x${r.height}`} value={`${r.width}x${r.height}`}>
+                    {r.label || `${r.width}x${r.height}`}
+                    {r.is_verified ? '' : ' (VRAM not measured)'}
+                  </option>
+                ))}
+              </select>
+            </label>
             <p className="text-xs text-text-muted flex items-center gap-1">
               <Lock className="w-3 h-3" /> The core video model and profile are locked once the project exists. To
               change them, clone the project.

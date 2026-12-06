@@ -108,6 +108,7 @@ class ModelRegistryResponse(BaseModel):
     license_spdx_or_name: str | None = None
     license_authorization_status: str
     image_role: str | None = None
+    allowed_resolutions: list | None = None
     # original_archive_path is server-side only and never returned (A6.3.1)
 
     model_config = {"from_attributes": True}

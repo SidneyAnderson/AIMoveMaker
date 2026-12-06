@@ -81,9 +81,14 @@ class RouteTrace:
     partition: str | None = None     # H3: fl2va | ref2va
     base_variant: str | None = None  # H3: turbo4 | turbo8 | quality (v1.5 B2-03)
     steps: int | None = None
+    # v1.6: subject/picture map, warnings, resize. Empty for routes that do not use it.
+    extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not data.get("extra"):
+            data.pop("extra", None)
+        return data
 
 
 @dataclass

@@ -153,27 +153,19 @@ async def test_previews_promote_and_stage2(client, db_session, test_engine, h3_p
     resp = await client.post(f"{base}/upscale-latent", json={"spatial_fallback": True})
     assert resp.status_code == 422 and _err(resp) == "preview_not_promoted"
 
-    # A9.9: seed 10 gives takes for 10, 1010, 2010 at 0.2 to 0.4 MP, each with audio, in the preview tray
+    # v1.6 C13-01: the three-seed preview is gone. A shot renders at the project canvas.
     resp = await client.post(f"{base}/previews", json={"seed": 10})
-    assert resp.status_code == 202, resp.text
+    assert resp.status_code == 409 and _err(resp) == "capability_unavailable"
+    assert (await client.patch(f"{base}", json={"seed": 10})).status_code == 200
+    resp = await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                                 "source_entity_type": "videoclip", "source_entity_id": clip["id"]})
+    assert resp.status_code == 201, resp.text
     assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
-    assert [c["seed"] for c in log] == [10, 1010, 2010]
-    assert all(0.2 <= c["width"] * c["height"] / 1e6 <= 0.4 and c["width"] % 32 == 0 and c["height"] % 32 == 0
-               for c in log)
-    assert all(c["steps"] == 4 and c["ckpt"].endswith("transformer-modelopt-nvfp4-turbo4/modelopt_nvfp4.pth")
-               for c in log)
+    assert [c["seed"] for c in log] == [10]
+    assert all(c["width"] == 1344 and c["height"] == 768 for c in log)
     got = await _get(client, env, clip["id"])
-    assert len(got["preview_asset_ids"]) == 3 and got["preview_seed_base"] == 10 and got["output_asset_id"] is None
+    assert not got["preview_asset_ids"] and got["output_asset_id"]
     assert "stage1_cache_key" not in got and got["stage1_cached"] is False
-    for aid in got["preview_asset_ids"]:
-        a = await db_session.get(Asset, aid)
-        assert a.subtype == "preview" and media.probe(a.storage_path).has_audio
-
-    resp = await client.post(f"{base}/upscale-latent", json={"spatial_fallback": True})
-    assert resp.status_code == 422 and _err(resp) == "preview_not_promoted"
-    got = (await client.post(f"{base}/previews/promote", json={"index": 1})).json()
-    assert got["output_asset_id"] == got["preview_asset_ids"][1] and got["seed"] == 1010
-    assert got["promoted_preview_index"] == 1
 
     # Stage-2: no latent upscaler, so the Engineer must pick the labeled spatial fallback
     resp = await client.post(f"{base}/upscale-latent", json={})
@@ -185,7 +177,7 @@ async def test_previews_promote_and_stage2(client, db_session, test_engine, h3_p
     job = await _job(db_session, resp.json()["job"]["id"])
     assert job.route_trace["metrics"]["stage2"]["route"] == "spatial_fallback"
     after = await _get(client, env, clip["id"])
-    assert after["stage2_seed"] == 77 and after["preview_asset_ids"] == got["preview_asset_ids"]  # takes remain
+    assert after["stage2_seed"] == 77 and not after["preview_asset_ids"]
     up = await db_session.get(Asset, after["output_asset_id"])
     await db_session.refresh(up)
     assert (up.subtype, up.width, up.height) == ("upscaled", 1600, 900)
@@ -377,7 +369,7 @@ async def test_fallback_routes_rbac_and_failures(client, db_session, test_engine
     assert resp.status_code == 403 and _err(resp) == "insufficient_role"
     act_as(env.admin)
     resp = await client.post(f"/api/projects/{env.pid}/videoclips/{cont['id']}/previews", json={"megapixels": 5})
-    assert resp.status_code == 422 and _err(resp) == "profile_limit_violation"
+    assert resp.status_code == 409 and _err(resp) == "capability_unavailable"
 
     # A source file that disappeared fails the job with source_asset_required and marks the clip as error.
     os.remove((await db_session.get(Asset, src)).storage_path)

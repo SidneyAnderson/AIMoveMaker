@@ -72,23 +72,32 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     if clip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video clip not found")
 
-    # Phase 3: a run may override the clip's operation (reroll-upscale runs restore_refine on the clip's output) and
-    # its options; Seed Hunter previews only for video_preview jobs.
+    # Phase 3: a run may override the clip's operation (reroll-upscale runs restore_refine on the clip's output).
+    # v1.6 C13-01: the three-seed preview is gone. video_preview is refused.
+    if data.get("type") == "video_preview":
+        raise_api_error(status.HTTP_409_CONFLICT, "capability_unavailable",
+                        "The three-seed H3 preview was removed. Render the shot at the project canvas.")
     override = data.pop("operation_override", None)
     extra = data.pop("options", None) or {}
-    operation, request, trace = plan_for_clip(project, clip, operation_override=override)
-    overrides = {k: extra.pop(k) for k in ("seed", "frames", "width", "height", "steps") if extra.get(k) is not None}
-    request.options.update(extra)
-    if data.get("type") == "video_preview":
-        from backend.config import get_settings
+    if clip.character_ids:
+        from backend.services.character_service import characters_for_ids
 
-        # PREVIEW-01: three Stage-1 takes at the preview size (0.2 to 0.4 MP) unless the body sets a size.
-        request.options["previews"] = 3
-        request.width, request.height = (int(v) for v in get_settings().H3_PREVIEW_SIZE.split("x"))
-    else:
-        request.options.pop("previews", None)
+        extra["characters"] = await characters_for_ids(db, list(clip.character_ids))
+        extra.setdefault("approved_still_asset_id", clip.first_frame_asset_id)
+    operation, request, trace = plan_for_clip(project, clip, operation_override=override, extra_options=extra)
+    overrides = {k: extra.pop(k) for k in ("seed", "frames", "width", "height", "steps") if extra.get(k) is not None}
+    request.options.pop("previews", None)
     for key, value in overrides.items():  # A9.6 bodies: seed, frames, size
         setattr(request, key, value)
+        request.options.pop(key, None)
+    from backend.resolutions import size_allowed
+
+    if request.width and request.height and not size_allowed("minimax_h3", request.width, request.height):
+        from backend.resolutions import allowed_labels
+
+        raise_api_error(422, "resolution_not_supported",
+                        f"H3 does not render at {request.width}x{request.height}.",
+                        {"width": request.width, "height": request.height, "allowed": allowed_labels("minimax_h3")})
 
     from backend.config import get_settings as _settings
     from backend.h3_prompt import weighted_refmods
@@ -151,8 +160,155 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
     return job
 
 
+IMAGE_JOB_TYPES = {"image_generation", "inpaint", "outpaint"}
+
+
+async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, height: int | None) -> None:
+    """Enforce the image-model whitelist and, for a named character, plan the FLUX still (v1.6 C3, C6, C9)."""
+    from backend.api_errors import raise_api_error
+    from backend.models.keyframe import Keyframe
+    from backend.models.model_registry import ModelRegistry
+    from backend.models.project import Project
+    from backend.resolutions import resolve_requested_size
+    from backend.services.character_service import characters_for_ids
+    from backend.still_routing import StackLimit, keeper_flux_lora, plan_flux_character_still, plan_plate_or_edit
+
+    if data.get("source_entity_type") != "keyframe":
+        return
+    keyframe = await db.get(Keyframe, data.get("source_entity_id"))
+    if keyframe is None:
+        return
+    project = await db.get(Project, data["project_id"]) if data.get("project_id") else None
+    params = dict(keyframe.params or {})
+    width = width if width is not None else params.get("width")
+    height = height if height is not None else params.get("height")
+    characters = await characters_for_ids(db, list(keyframe.character_ids or []))
+    canvas_w = project.resolution_w if project else 1344
+    canvas_h = project.resolution_h if project else 768
+    # C5-05: an item edit is Klein, even when the still was made with a character LoRA.
+    if data.pop("skip_character_still", False):
+        return
+    if any(keeper_flux_lora(c) for c in characters):
+        from backend.image_registry import _row, explicit_image_ok
+        from backend.still_routing import FLUX_KEY
+
+        flux = await _row(db, FLUX_KEY)
+        if not explicit_image_ok(flux):
+            raise_api_error(409, "image_default_unavailable",
+                            "This character needs FLUX.1 Dev, and that model is not active with its license recorded.")
+        if width and height:
+            requested = resolve_requested_size(FLUX_KEY, int(width), int(height), canvas_w, canvas_h)
+            if requested.get("error"):
+                raise_api_error(422, "resolution_not_supported",
+                                f"flux1_dev does not render at {width}x{height}.",
+                                {"width": int(width), "height": int(height), "allowed": requested["allowed"],
+                                 "model": FLUX_KEY})
+        try:
+            plan = plan_flux_character_still(
+                characters, canvas_w=canvas_w, canvas_h=canvas_h,
+                prompt=keyframe.positive_prompt or "",
+                allow_stack=bool(params.get("allow_lora_stack")),
+                candidates=keyframe.variation_count or None)
+        except StackLimit as exc:
+            raise_api_error(422, exc.error_code, exc.message)
+        if flux is not None and not flux.fits_target_vram:
+            plan["route_trace"].setdefault("warnings", []).append("profile_unverified")
+        data["route_trace"] = plan["route_trace"]
+        keyframe.route_trace = plan["route_trace"]
+        keyframe.params = {**params, "width": plan["width"], "height": plan["height"],
+                           "steps": plan["steps"], "guidance": plan["guidance"], "cfg": plan["cfg"],
+                           "resize": plan.get("resize")}
+        return
+    if width and height and keyframe.model_id and project is not None:
+        model = await db.get(ModelRegistry, keyframe.model_id)
+        key = model.machine_key if model and model.machine_key else ""
+        if not key:
+            return
+        if params.get("mode") == "edit" or keyframe.mode in ("i2i", "inpaint"):
+            try:
+                plate = plan_plate_or_edit(is_edit=True, canvas_w=canvas_w, canvas_h=canvas_h, machine_key=key)
+                data["route_trace"] = plate["route_trace"]
+            except StackLimit:
+                pass
+        resolved = resolve_requested_size(key, int(width), int(height), canvas_w, canvas_h)
+        if resolved.get("error"):
+            raise_api_error(422, "resolution_not_supported",
+                            f"{key} does not render at {width}x{height}.",
+                            {"width": int(width), "height": int(height), "allowed": resolved["allowed"],
+                             "model": key})
+        data["route_trace"] = {"model": key, "width": resolved["generate_width"],
+                               "height": resolved["generate_height"], "resize": resolved.get("resize")}
+        keyframe.route_trace = data["route_trace"]
+
+
+async def start_item_edit(db: AsyncSession, user_id: str, project_id: str, keyframe_id: str, body: dict) -> dict:
+    """Queue a Klein item edit (v1.6 C5-05). Does not load character LoRAs or start the face detail pass."""
+    from backend.api_errors import raise_api_error
+    from backend.image_registry import _row, check_explicit_image_model
+    from backend.klein_edit import plan_klein_item_edit
+    from backend.models.keyframe import Keyframe
+    from backend.models.project import Project
+    from backend.models.storyboard import Storyboard
+    from backend.services.character_service import characters_for_ids
+    from backend.still_routing import KLEIN_KEY, StackLimit
+
+    keyframe = await db.get(Keyframe, keyframe_id)
+    if keyframe is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyframe not found")
+    storyboard = await db.get(Storyboard, keyframe.storyboard_id)
+    if storyboard is None or storyboard.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyframe not found")
+    source_id = body.get("source_asset_id") or keyframe.selected_asset_id
+    if not source_id:
+        raise_api_error(422, "source_asset_required",
+                        "An item edit needs the still to edit. Select a keyframe image first.")
+    project = await db.get(Project, project_id)
+    klein = await _row(db, KLEIN_KEY)
+    if klein is None:
+        raise_api_error(409, "image_default_unavailable",
+                        "Item edits use FLUX 3 Image Klein, and that model is not registered.")
+    await check_explicit_image_model(db, klein.id)
+    characters = await characters_for_ids(db, list(keyframe.character_ids or []))
+    try:
+        plan = plan_klein_item_edit(
+            prompt=body["prompt"], canvas_w=project.resolution_w, canvas_h=project.resolution_h,
+            source_asset_id=source_id, character_names=[c["name"] for c in characters],
+            protect_faces=body.get("protect_faces", True), face_boxes=body.get("face_boxes"))
+    except StackLimit as exc:
+        raise_api_error(422, exc.error_code, exc.message)
+    keyframe.route_trace = plan["route_trace"]
+    job = await create_job(db, user_id, {
+        "project_id": project_id, "type": "inpaint", "source_entity_type": "keyframe",
+        "source_entity_id": keyframe.id, "model_id": klein.id,
+        "route_trace": plan["route_trace"], "skip_character_still": True,
+    })
+    trace = plan["route_trace"]
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "operation": "item_edit",
+        "model": "FLUX 3 Image Klein",
+        "protect_faces": trace["protect_faces"],
+        "character_loras_loaded": False,
+        "face_detail_pass": False,
+        "generate_width": trace["width"],
+        "generate_height": trace["height"],
+        "resize": trace["resize"],
+        "likeness_checks": trace["likeness_checks"],
+        "auto_accept": None,
+        "show_both_versions": False,
+        "versions": trace["versions"],
+        "route_trace": trace,
+    }
+
+
 async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     """Create a job with VRAM profiling and dispatch to Celery."""
+    data = dict(data)
+    width = data.pop("width", None)
+    height = data.pop("height", None)
+    if data.get("type") in IMAGE_JOB_TYPES:
+        await _prepare_image_job(db, data, width, height)
     if data.get("type") in VIDEO_JOB_TYPES:
         return await _create_family_video_job(db, user_id, data)
     # VRAM profiling gate (per PRD §6.1.3)
@@ -183,6 +339,8 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
             except Exception:
                 pass  # Hardware profile unavailable, proceed with local
 
+    data.pop("vastai_offer_id", None)
+    data.pop("model_id", None)  # used for the VRAM estimate above; not a jobs column
     job = Job(user_id=user_id, **data)
     db.add(job)
     await db.flush()

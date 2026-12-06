@@ -26,7 +26,12 @@ def test_errors_and_warnings():
     assert first_error(validate_against_profile(H3, fps=30)).error_code == "profile_limit_violation"
     assert first_error(validate_against_profile(H3, mode="t2v")).error_code == "mode_not_in_profile"
     issues = validate_against_profile(H3, width=1280, height=720)
-    assert [(i.severity, i.error_code) for i in issues] == [("warning", "profile_unverified")]
+    assert [(i.severity, i.error_code) for i in issues] == [("error", "profile_limit_violation")]
+    legal = {**H3, "legal_resolutions": [
+        {"width": 1024, "height": 576, "is_verified": True},
+        {"width": 1344, "height": 768, "is_verified": False}]}
+    unverified = validate_against_profile(legal, width=1344, height=768)
+    assert [(i.severity, i.error_code) for i in unverified] == [("warning", "profile_unverified")]
 
 
 def test_measured_frame_range():

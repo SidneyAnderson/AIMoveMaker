@@ -220,6 +220,8 @@ class VideoClipResponse(BaseModel):
     cadence_limit_enabled: bool = False
     spatial_upscale: dict | None = None
     seam_grade_required: bool = False
+    needs_rerender: bool = False
+    character_ids: list | None = None
 
     model_config = {"from_attributes": True}
 

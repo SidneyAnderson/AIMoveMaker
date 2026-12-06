@@ -9,6 +9,8 @@ import { useAuthStore } from '@/stores/authStore'
 import { useEffect, useState } from 'react'
 import { ImagePlus, Wand2, Send, Plus, Trash2, X, Save, History, Search, Sliders, Layers } from 'lucide-react'
 import CanvasEditor from '@/components/canvas/CanvasEditor'
+import CharactersPanel from '@/components/characters/CharactersPanel'
+import KleinItemEdit from '@/components/storyboard/KleinItemEdit'
 import PromptIDE from '@/components/prompt/PromptIDE'
 import { getAssetDownloadUrl } from '@/api/assets'
 import { createTemplate, listHistory, listTemplates, applyTemplate, createHistory } from '@/api/prompts'
@@ -36,8 +38,8 @@ const defaultForm: KeyframeFormData = {
   model_id: '',
   steps: 30,
   cfg_scale: 7.5,
-  width: 512,
-  height: 512,
+  width: 0,
+  height: 0,
   cn_enabled: false,
   cn_type: 'canny',
   cn_strength: 1.0,
@@ -257,6 +259,12 @@ export default function StoryboardView() {
           </div>
         </div>
 
+        {projectId && (
+          <div className="px-4 pt-3">
+            <CharactersPanel projectId={projectId} />
+          </div>
+        )}
+
         {/* Inline create form */}
         {showForm && (
           <div className="border-b border-border bg-bg-surface p-4">
@@ -314,27 +322,24 @@ export default function StoryboardView() {
                   className="w-full px-3 py-2 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
                 />
               </div>
-              <div className="flex gap-3">
-                <div className="flex-1">
-                  <label className="text-xs text-text-secondary block mb-1">Width</label>
-                  <input
-                    type="number"
-                    step="64"
-                    value={form.width}
-                    onChange={(e) => setForm({ ...form, width: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
-                  />
-                </div>
-                <div className="flex-1">
-                  <label className="text-xs text-text-secondary block mb-1">Height</label>
-                  <input
-                    type="number"
-                    step="64"
-                    value={form.height}
-                    onChange={(e) => setForm({ ...form, height: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
-                  />
-                </div>
+              <div>
+                <label className="text-xs text-text-secondary block mb-1">Size</label>
+                <select
+                  aria-label="Still size"
+                  value={form.width && form.height ? `${form.width}x${form.height}` : ''}
+                  onChange={(e) => {
+                    const [w, h] = e.target.value.split('x').map((n) => parseInt(n, 10))
+                    setForm({ ...form, width: w || 0, height: h || 0 })
+                  }}
+                  className="w-full px-3 py-2 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
+                >
+                  <option value="">Project canvas</option>
+                  {(imageDefaults?.project_resolutions || []).map((r: { width: number; height: number; label?: string; is_verified?: boolean }) => (
+                    <option key={`${r.width}x${r.height}`} value={`${r.width}x${r.height}`}>
+                      {r.label || `${r.width}×${r.height}`}{r.is_verified ? '' : ' (VRAM not measured)'}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* === Advanced ControlNet / LoRA Editors (#10) === */}
@@ -759,6 +764,10 @@ export default function StoryboardView() {
                     : '--'}
                 </p>
               </div>
+
+              {projectId && (
+                <KleinItemEdit projectId={projectId} keyframeId={selectedKeyframe.id} savedTrace={selectedKeyframe.route_trace} />
+              )}
 
               <button
                 onClick={() => setShowCanvas(true)}

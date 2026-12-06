@@ -56,8 +56,7 @@ class Settings(BaseSettings):
     # Reference labels follow the diffusers presentation (<Picture i>, <Video k>, <Audio j>). {prompt} is the shot's.
     H3_PROMPT_CONTINUE: str = "<Video 1> Continue this shot without a cut. {prompt}"
     H3_PROMPT_EDIT: str = "<Video 1> Keep the camera, timing and subjects of this shot and change it: {prompt}"
-    # Stage-1 previews (PREVIEW-01): three seeds a, a+1000, a+2000 at 0.2 to 0.4 MP (H3 needs multiples of 32).
-    H3_PREVIEW_SIZE: str = "768x448"
+    # v1.6 C13-01: the three-seed Stage-1 H3 preview is removed. Shots render at the project canvas.
     # CONT-04: continuations allowed before a quality reset or an acknowledgement (workflow convention, not measured).
     H3_DRIFT_LIMIT: int = 3
     # B5-06: keep the loaded partition between shots of the same project and variant.
@@ -137,6 +136,20 @@ class Settings(BaseSettings):
 
     # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
     IMAGE_MODEL_ROOT: str = ""
+    # FLUX.1 Dev (v1.6 C1). Local Diffusers layout (model_index.json, transformer, text encoders, VAE).
+    # The owner's copies live on A:\\AIModelsProd (HOT shortcut diffusion_models/HOT/FLUX1D). Set this to
+    # that folder. The app does not download the gated black-forest-labs/FLUX.1-dev repo.
+    FLUX1_DEV_DIR: str = ""
+    # Character LoRAs (v1.6 C2). A FLUX/FRIENDS-style folder. Relative LoRA file names resolve under it.
+    FLUX_LORA_ROOT: str = ""
+    # v1.6 C7 / C13-03: multi-character Ref2VA stays off until VRAM and identity are measured at 1344x768.
+    REF2VA_MULTI_CHARACTER_AVAILABLE: bool = False
+    # v1.6 C5-02: Krea 2 identity edit stays off until Diffusers PR #14370 is available and compared.
+    FACE_PASS_KREA_AVAILABLE: bool = False
+    # v1.6 C8: a foreign GPU process above this many GB fails the job before the mutex is taken.
+    GPU_FOREIGN_PROCESS_LIMIT_GB: float = 1.5
+    # Comma-separated path prefixes treated as slow disks (C8-02). A match warns; it does not fail the job.
+    GPU_SLOW_MOUNTS: str = ""
 
     # v1.4 IMG-GATE-01: true once MiniMax's written authorization for H3 and H3-Image is on file for this deployment.
     # The seed then registers the MiniMax rows as license "recorded"; otherwise "required_missing" (jobs refused 403).

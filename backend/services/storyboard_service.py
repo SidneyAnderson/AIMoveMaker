@@ -72,11 +72,48 @@ async def create_keyframe(
     from backend.image_registry import check_explicit_image_model, resolve_image_default
     from backend.models.project import Project
 
+    project = await db.get(Project, project_id)
+    width = data.pop("width", None)
+    height = data.pop("height", None)
+    allow_stack = data.pop("allow_lora_stack", False)
+    character_ids = data.get("character_ids") or []
     if data.get("model_id"):
         await check_explicit_image_model(db, data["model_id"])
     else:
-        project = await db.get(Project, project_id)
-        data["model_id"] = (await resolve_image_default(db, project, is_edit=False)).id
+        from backend.services.character_service import characters_for_ids
+        from backend.still_routing import FLUX_KEY, keeper_flux_lora
+
+        characters = await characters_for_ids(db, list(character_ids))
+        if any(keeper_flux_lora(c) for c in characters):
+            from backend.image_registry import _row, explicit_image_ok
+
+            flux = await _row(db, FLUX_KEY)
+            if not explicit_image_ok(flux):
+                from backend.api_errors import raise_api_error
+                raise_api_error(409, "image_default_unavailable",
+                                "This character needs FLUX.1 Dev, and that model is not active with its license recorded.")
+            data["model_id"] = flux.id
+        else:
+            is_edit = data.get("mode") in ("i2i", "inpaint", "outpaint")
+            data["model_id"] = (await resolve_image_default(db, project, is_edit=is_edit)).id
+    if width and height and data.get("model_id"):
+        from backend.api_errors import raise_api_error
+        from backend.models.model_registry import ModelRegistry
+        from backend.resolutions import resolve_requested_size
+
+        model = await db.get(ModelRegistry, data["model_id"])
+        key = model.machine_key if model and model.machine_key else ""
+        if key:
+            resolved = resolve_requested_size(key, int(width), int(height), project.resolution_w, project.resolution_h)
+            if resolved.get("error"):
+                raise_api_error(422, "resolution_not_supported",
+                                f"{key} does not render at {width}x{height}.",
+                                {"width": int(width), "height": int(height), "allowed": resolved["allowed"],
+                                 "model": key})
+            params = dict(data.get("params") or {})
+            params.update(width=resolved["generate_width"], height=resolved["generate_height"],
+                          resize=resolved.get("resize"), allow_lora_stack=bool(allow_stack))
+            data["params"] = params
 
     # Determine index — append to end or insert after
     insert_after = data.pop("insert_after", None)

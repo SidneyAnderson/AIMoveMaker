@@ -258,6 +258,109 @@ def _resolve_asset_paths(params: dict) -> None:
         logger.warning(f"Could not resolve asset IDs to paths: {e}")
 
 
+def _sync_session():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    sync_url = SETTINGS.DATABASE_URL.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg2")
+    return Session(create_engine(sync_url))
+
+
+def _prepare_klein_item_edit(params: dict) -> dict | None:
+    """A Klein item edit loads no character LoRA. It edits at Klein's size, with faces masked out."""
+    trace = dict((params.get("route_trace") or {}))
+    if trace.get("operation") != "item_edit":
+        return None
+    from PIL import Image
+
+    from backend.klein_edit import stage_item_edit_inputs
+    from backend.models.asset import Asset
+    from backend.models.model_registry import ModelRegistry
+
+    params["lora_stack"] = []
+    params["mode"] = "inpaint"
+    params["width"] = trace.get("width") or params.get("width")
+    params["height"] = trace.get("height") or params.get("height")
+    if trace.get("prompt"):
+        params["positive_prompt"] = trace["prompt"]
+    with _sync_session() as session:
+        model = session.query(ModelRegistry).filter(ModelRegistry.machine_key == trace.get("model")).one_or_none()
+        asset = session.get(Asset, trace.get("source_asset_id"))
+        storage = model.storage_path if model is not None else ""
+        source_path = asset.storage_path if asset is not None else ""
+        source_id = asset.id if asset is not None else ""
+    if not storage:
+        raise RuntimeError("FLUX 3 Image Klein weights are not configured.")
+    if not source_path or not os.path.isfile(source_path):
+        raise RuntimeError("The still to edit is not on disk.")
+    params["model_path"] = storage
+    before = Image.open(source_path).convert("RGB")
+    staged = stage_item_edit_inputs(
+        before, trace.get("resize"), trace.get("face_boxes"), bool(trace.get("protect_faces", True)),
+        os.path.join(_get_output_dir(params["project_id"], "image"), f"item-edit-{params.get('source_entity_id', 'still')}"))
+    params["source_image_path"] = staged["source_image_path"]
+    params["mask_image_path"] = staged["mask_image_path"]
+    resize = trace.get("resize") or {}
+    return {
+        "before": before,
+        "before_id": source_id,
+        "canvas": (int(resize.get("canvas_width") or before.width), int(resize.get("canvas_height") or before.height)),
+        "boxes": trace.get("face_boxes") or [],
+        "keyframe_id": params.get("source_entity_id"),
+        "trace": trace,
+    }
+
+
+def _finish_klein_item_edit(result, klein: dict):
+    """Crop the Klein result back to the canvas and decide whether the likeness still holds."""
+    import os
+
+    from backend.klein_edit import assess_likeness, fit_edited_still
+    from backend.models.keyframe import Keyframe
+
+    canvas_w, canvas_h = klein["canvas"]
+    fitted = fit_edited_still(result.output_path, canvas_w, canvas_h)
+    result.width, result.height = fitted.size
+    result.file_size_bytes = os.path.getsize(result.output_path)
+    decision = assess_likeness(klein["before"], fitted, klein["boxes"], klein["before_id"], result.output_path)
+    klein["decision"] = decision
+    trace = dict(klein["trace"])
+    trace.update({"auto_accept": decision["auto_accept"], "show_both_versions": decision["show_both_versions"],
+                  "likeness_reasons": decision["reasons"], "versions": decision["versions"]})
+    with _sync_session() as session:
+        keyframe = session.get(Keyframe, klein["keyframe_id"]) if klein.get("keyframe_id") else None
+        if keyframe is not None:
+            keyframe.route_trace = trace
+            if decision["show_both_versions"]:
+                keyframe.candidate_asset_ids = [klein["before_id"]]
+            session.commit()
+    return result
+
+
+def _attach_klein_asset(job_id: str, klein: dict, after_asset_id: str) -> None:
+    """Keep both versions when the likeness check fails. Auto-accept selects the edit."""
+    from backend.models.keyframe import Keyframe
+
+    decision = klein.get("decision") or {}
+    with _sync_session() as session:
+        keyframe = session.get(Keyframe, klein.get("keyframe_id")) if klein.get("keyframe_id") else None
+        if keyframe is None:
+            return
+        trace = dict(keyframe.route_trace or {})
+        versions = {"before": klein["before_id"], "after": after_asset_id}
+        trace["versions"] = versions
+        trace["auto_accept"] = bool(decision.get("auto_accept"))
+        trace["show_both_versions"] = bool(decision.get("show_both_versions"))
+        trace["likeness_reasons"] = list(decision.get("reasons") or [])
+        keyframe.route_trace = trace
+        if decision.get("show_both_versions"):
+            keyframe.candidate_asset_ids = [klein["before_id"], after_asset_id]
+        elif decision.get("auto_accept"):
+            keyframe.selected_asset_id = after_asset_id
+        session.commit()
+    _ = job_id
+
+
 # ---------------------------------------------------------------------------
 # Image Generation Task
 # ---------------------------------------------------------------------------
@@ -282,10 +385,17 @@ def image_generation_task(self, job_id: str, params: dict):
     _resolve_asset_paths(params)
 
     try:
+        from backend.gpu_preflight import check_gpu_preflight, slow_weight_warning
+
+        check_gpu_preflight()
+        warning = slow_weight_warning(params.get("model_path"))
+        if warning:
+            logger.warning(warning)
         from backend.pipelines.image import get_image_pipeline
 
         pipeline = get_image_pipeline()
         opt = _get_optimization_params()
+        klein = _prepare_klein_item_edit(params)
 
         project_id = params["project_id"]
         mode = params.get("mode", "t2i")
@@ -339,6 +449,8 @@ def image_generation_task(self, job_id: str, params: dict):
                 gen_kwargs["mask_image_path"] = params["mask_image_path"]
                 gen_kwargs["denoise_strength"] = params.get("denoise_strength", 1.0)
                 result = pipeline.generate_inpaint(**gen_kwargs)
+                if klein is not None:
+                    result = _finish_klein_item_edit(result, klein)
             elif mode == "outpaint":
                 gen_kwargs["source_image_path"] = params["source_image_path"]
                 gen_kwargs["expand_direction"] = params.get("expand_direction", "right")
@@ -363,6 +475,8 @@ def image_generation_task(self, job_id: str, params: dict):
                 height=result.height,
             )
             asset_ids.append(asset_id)
+            if klein is not None:
+                _attach_klein_asset(job_id, klein, asset_id)
 
         _update_job_status(job_id, "done", progress_pct=100)
         _publish_progress(job_id, 100, params.get("steps", 30), params.get("steps", 30), "done")
@@ -426,12 +540,18 @@ def image_generation_task(self, job_id: str, params: dict):
         return {"job_id": job_id, "status": "done", "asset_ids": asset_ids}
 
     except Exception as e:
+        from backend.gpu_preflight import GpuBusyExternal
+        from backend.pipelines.image import LoraLoadFailed
+
         error_msg = str(e)
         error_tb = traceback.format_exc()
         logger.error(f"Image generation job {job_id} failed: {error_msg}\n{error_tb}")
-
-        # Use centralized catalog for consistent user-facing errors (#11)
-        error_code = "image_generation_error"
+        if isinstance(e, LoraLoadFailed):
+            error_code = "lora_load_failed"
+        elif isinstance(e, GpuBusyExternal):
+            error_code = "gpu_busy_external"
+        else:
+            error_code = "image_generation_error"
         _update_job_status(
             job_id, "failed",
             error_code=error_code,
@@ -440,8 +560,8 @@ def image_generation_task(self, job_id: str, params: dict):
         )
         _publish_progress(job_id, 0, 0, 0, "failed")
 
-        # Retry if under max_retries
-        if self.request.retries < self.max_retries:
+        # A failed LoRA or a busy GPU is a hard stop. Retrying would repeat the same failure.
+        if error_code == "image_generation_error" and self.request.retries < self.max_retries:
             raise self.retry(exc=e, countdown=30)
         return {"job_id": job_id, "status": "failed", "error": error_msg}
 
