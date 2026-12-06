@@ -1,0 +1,267 @@
+PRODUCT REQUIREMENTS DOCUMENT ADDENDUM
+AI Movie Maker
+Movie Maker Layers: FLUX Character Stills, Identity Pass, and Resolution Whitelist
+
+| Field | Value |
+|---|---|
+| Version | 1.6. Amends Addendum v1.5, which amends Addendum v1.4 and PRD v1.0 |
+| Status | Approved by the owner December 6, 2026. Not built yet |
+| Date | December 6, 2026 |
+| Changelog | v1.6 (December 6, 2026): The owner approved FLUX.1 Dev as the text-to-image model for character stills, with H3 as the movie builder ("incorporate Flux as a text to image prompt while H3 as the movie maker builder"; "We are using flux loras to create the likeness for many characters"). He confirmed the FLUX license is fine for his use and asked for a Diffusers path for the Krea 2 identity edit that Producer used, and for a hard resolution limit per model ("a hard limit is resolution that the models can support as options in the app"). This amendment adds the `flux1_dev` row, a Character registry, per-job LoRA adapters, a face detail pass, per-model resolution whitelists, multi-character Ref2VA routing, and a GPU-process preflight. |
+| Classification | Independent Project. Confidential |
+| Intended Reader | AI Build Agent + Engineering Team |
+| Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md` |
+| Evidence | Producer's HH NaughtyList pipeline rundown (December 6, 2026) and the workflow review of the same day (outside the repo, on the owner's box); vendor model cards, Diffusers source, and reference code cited in each section |
+
+---
+
+# Section C0: How to Read This Amendment
+
+This amendment is a delta on v1.5. Where a requirement below changes, removes, or adds to a v1.5 or v1.4 requirement, this amendment wins for that requirement only. Precedence: v1.6 > v1.5 > v1.4 > v1.3 > v1.2 > v1.1 > PRD v1.0, for the rows each one changes.
+
+Conventions (MUST, MUST NOT, SHOULD, MAY, TBD, estimate) are unchanged from v1.4 Section A0.1. Items marked **Owner decision pending** are defaults chosen by the spec author; the build MUST keep them easy to change (one enum, one setting, or one seed row).
+
+Nothing here adds ComfyUI to the app. Producer's ComfyUI graphs are evidence of settings that worked, not code to port.
+
+---
+
+# Section C1: FLUX.1 Dev Registry Row
+
+C1-01. Add `flux1_dev` to the shipped image-model pack (amends v1.4 IMG-01, which listed it as optional one-click registration). Seed row: `machine_key=flux1_dev`, `display_name="FLUX.1 Dev"`, `image_role=t2i` (inpaint is used by the face pass, Section C5), `base_model="FLUX.1 Dev"`, `layout=standard_diffusers`, `hf_repo_id=black-forest-labs/FLUX.1-dev`, `license_spdx_or_name="FLUX.1 [dev] Non-Commercial License"`, `gate=acknowledge`. The row is inactive until its weights exist.
+
+C1-02. Weights MUST be in Diffusers format (`model_index.json` with `transformer/`, `text_encoder/` (CLIP-L), `text_encoder_2/` (T5-XXL), `vae/`, tokenizers, scheduler). The Hugging Face repository is gated: the owner accepts the license with his own account and the download uses his own token from the environment. No mirrors, re-uploads, or shared tokens. The owner's hash-verified single-file copies on the A: drive (transformer, T5, CLIP-L, VAE) MAY be brought in through Import Model (v1.4 Section A6) and converted to the Diffusers layout. The converted folder MUST pass the A6 test-load before the row is active.
+
+C1-03. Runtime: `FluxPipeline` for text-to-image and `FluxInpaintPipeline` for masked fixes, from the Diffusers release pinned for the image worker (v1.4 IMG-13, currently 0.43.0). The FLUX "guidance" is the distilled guidance embedding; true CFG stays off (Producer's ComfyUI `cfg 1.0` plus `FluxGuidance 3.5`). No negative prompt is sent.
+
+C1-04. License gate. The Admin MUST record the FLUX.1 Dev license acknowledgement (v1.4 IMG-10 pattern) before the row can be used. The owner confirmed on December 6, 2026 that the license is acceptable for his use; that statement is recorded here, and the Admin acknowledgement in the app is still required per deployment.
+
+C1-05. `flux1_dev` is **not** a global default. IMG-02 (`krea_2_turbo`), IMG-03 (`z_image_turbo`) and IMG-04 (`flux_3_image_klein`) are unchanged. A keyframe resolves to `flux1_dev` only when it names a Character whose keeper LoRA has `base_model="FLUX.1 Dev"` (Section C2), or when the Creative picks it explicitly (IMG-06).
+
+C1-06. Phase 0 gate for `flux1_dev` before `fits_target_vram` can be true: load time, peak VRAM, and wall time at 1344x768, 28 steps, with zero and one LoRA. Producer's ComfyUI figures (about 16 s per still warm at 1344x768, 28 steps) are a comparison point, not a measurement of this app.
+
+---
+
+# Section C2: Character Registry
+
+C2-01. New entity `Character` (project-level when `project_id` is set, library-level when it is null):
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | uuid | |
+| `project_id` | uuid nullable | Null = library character, usable in any project of its owner |
+| `owner_id` | uuid | |
+| `name` | string | Display name, e.g. "Deb (captain)" |
+| `description` | text | Wardrobe-free look text. It is the `<Subject i>` text H3 receives (Section C7) |
+| `portrait_asset_id` | uuid nullable | Approved clean portrait. It is the `<Picture i>` reference H3 receives |
+| `identity_notes` | text nullable | Eye tell, known issues, reveal notes |
+| `created_at`, `updated_at` | timestamp | |
+
+C2-02. New link `CharacterLoRA` (many per character):
+
+| Field | Type | Notes |
+|---|---|---|
+| `character_id` | uuid | |
+| `lora_id` | uuid | `LoRARegistry` row. Its `base_model` names the image model it runs on |
+| `trigger` | string | Stored explicitly. File names are not triggers (Producer's SIERRA2 drew a mountain from the word "SIERRA"; the TARA file uses `T4R4`) |
+| `strength` | float | Default 1.0 |
+| `seed` | int nullable | The seed of the approved test render |
+| `is_keeper` | bool | At most one keeper per character per `base_model` (unique partial index) |
+| `verified_sample_asset_id` | uuid nullable | The approved test render |
+| `known_issues` | text nullable | |
+
+C2-03. A character with no LoRA is allowed. Its stills come from description only, and its identity in H3 comes from its portrait (Section C7).
+
+C2-04. H3 mapping is assigned per shot, not stored on the character: the characters a shot names are numbered in order, `<Subject i>` gets the character's `description`, and `<Picture i>` gets its portrait (Section C7). The mapping used is saved in the shot's `route_trace`.
+
+C2-05. Example seed rows (from Producer's NaughtyList records; the build MUST NOT ship these as data, they are test fixtures):
+
+| Character | LoRA file | Trigger | Strength | Seed | Keeper |
+|---|---|---|---|---|---|
+| Sid | `SID` | `SID` | 1.0 | 202 (pick, iter 02) | yes |
+| Deb | `DEB` | `DEB` | 1.0 | 1101 | yes |
+| Lance | `LANCE` | `LANCE` | 1.0 | 1102 | yes, weak likeness |
+| Kristen | `KRISTEN` | `KRISTEN` | 1.0 | 1103 | yes |
+| Nick | `NICK`, `NICK2` | `NICK` | 1.0 | 1104 | `NICK2` |
+| Sierra | `SIERRA`, `SIERRA2` | `SIERRA` | 1.0 | 1105 | `SIERRA` |
+| Tara | `TARA` (trigger `T4R4`), `TARA_BL` (trigger `TARA`) | see file | 1.0 | 1106 | `TARA_BL`, low confidence |
+
+C2-06. API: `GET/POST /characters`, `GET/PATCH/DELETE /characters/{id}`, `POST /characters/{id}/loras`, `PATCH /characters/{id}/loras/{link_id}` (set keeper, strength, seed, trigger). Creative may create project characters; library characters follow the LoRA visibility rules of v1.4 Section A7.
+
+C2-07. UI: a Characters panel lists each character with its portrait, description, LoRA links (keeper marked), and a "test render" action that runs one still with the stored trigger, strength, and seed.
+
+---
+
+# Section C3: Per-Job LoRA Adapters
+
+C3-01. `ImagePipeline._load_loras` (`backend/pipelines/image.py`) MUST NOT call `fuse_lora` on a pipeline that is kept warm between jobs. Today it loads and fuses each LoRA and never unfuses or unloads, so a later job on the same pipeline inherits earlier characters.
+
+C3-02. Each job MUST load its LoRAs as named adapters (`load_lora_weights(path, adapter_name=...)` with a name unique to the job), activate them with `set_adapters(names, adapter_weights=...)`, and remove them in a `finally` block (`delete_adapters` or `unload_lora_weights`) whether the job succeeds or fails.
+
+C3-03. A LoRA that fails to load MUST fail the job with `lora_load_failed` and the LoRA's name. Today the failure is logged as a warning and the still is rendered without the LoRA, which for a character still is a wrong result that looks plausible.
+
+C3-04. Acceptance: two jobs in a row on one warm pipeline (character A, then character B, same seed) MUST give the same B image as a cold pipeline running B alone (pixel-identical, or within a tolerance the test records), and the adapter list MUST be empty after each job.
+
+---
+
+# Section C4: One LoRA per Still
+
+C4-01. A still uses at most one character LoRA by default. A shot that names two or more characters uses this order: (1) a still from the descriptions, with the lead character's LoRA at most; (2) the face detail pass (Section C5) for each other named character that has a keeper LoRA or a portrait; (3) Ref2VA with each character's portrait in H3 (Section C7).
+
+C4-02. Stacking two or more character LoRAs in one still is allowed only as an explicit Creative override, with the warning `lora_stack_unverified`, until a Phase 0 stacked-LoRA test (two and three FLUX LoRAs, same prompt, same seed) records whether faces blend. Producer never stacked LoRAs, so there is no evidence either way.
+
+---
+
+# Section C5: Face Detail Pass (Identity Edit)
+
+C5-01. New keyframe operation `face_detail_pass`. Inputs: a keyframe, a face box (detected or drawn), and a Character. Steps: crop the face with a margin; resize the crop to a whitelisted size of the edit model (Section C6); edit; realign by facial landmarks; resize back; paste with a feathered mask; check the head size. A change of more than 5% in face height against the pre-edit face MUST block auto-accept and show both versions (Producer measured +7% to +32% head growth from tight identity crops). Producer's eye-only variant (crop the eyes, edit large, realign by iris landmarks, paste) is the same operation with an eye box.
+
+C5-02. Route A: Krea 2 identity edit (preferred when its gate passes).
+
+- What Producer used: Krea 2 Turbo (`krea2_turbo_bf16`), the Qwen3-VL-4B text encoder, the Qwen-Image VAE, and the community LoRA `krea2_identity_edit_v1_2.safetensors` at 1.0, through the `comfyui-krea2edit` nodes: 10 steps, euler, cfg 1.0, `ref_boost` 4.0, `grounding_px` 768, `ref_position` beside.
+- What it is: Krea 2 is Krea's own model family (a 12B-class single-stream MMDiT, Qwen3-VL text encoder, Qwen-Image VAE). It is not FLUX Kontext and not FLUX.2. The identity edit is an unofficial LoRA by Lars Bouaraba ([conradlocke/krea2-identity-edit](https://huggingface.co/conradlocke/krea2-identity-edit)), trained on Krea 2 Raw and applied on Turbo. It needs dual conditioning: the reference image as clean VAE tokens next to the target, and the same image seen by the Qwen3-VL encoder with the prompt.
+- Diffusers today: `Krea2Pipeline`, the Krea 2 modular pipelines, and `Krea2LoraLoaderMixin` are in Diffusers 0.43.0 (added by huggingface/diffusers PR #14045, merged June 22, 2026). Those are text-to-image only. The reference-image workflow the LoRA needs is in **huggingface/diffusers PR #14370** ("[Modular] Krea2 Img2Img, Inpaint and Reference Images modular pipeline", opened August 3, 2026, open and unreviewed as of December 6, 2026). Its own example loads `krea2_identity_edit_v1_2_r64.safetensors` with `load_lora_weights` and runs `reference_image=[...]`, `reference_attention_scale=4.0`, `reference_image_encoder_resolution=768`, `num_inference_steps=10`, which are Producer's settings.
+- Placement: the PR places references aligned with the target (same token grid, its own frame index) and requires the reference and target to have the same token count. The LoRA card says the LoRAs were trained with `aligned` only; `beside` is a node-pack option. The app MUST use aligned placement, so the reference portrait is resized to the crop's whitelisted size.
+- Build rule: the route MAY be built from PR #14370's blocks, either from a Diffusers release that contains them or vendored into the app from the PR head commit (`e67bd2caf337868c70259ad6e4edda5101af2864`, Apache-2.0, with the notice kept). It MUST stay disabled (`face_pass_krea_available=false`) until (1) the owner reviews a side-by-side against Producer's ComfyUI outputs for at least two characters and approves it, and (2) Phase 0 records its peak VRAM (Producer's ComfyUI Krea session peaked at 30,413 MiB).
+- Licenses: Krea 2 Turbo is under the Krea 2 Community License (gated on Hugging Face; commercial use only below USD 1,000,000 trailing-twelve-month revenue, content moderation and AI disclosure duties). The identity-edit v1.2 LoRA stays under the Krea 2 Community License. The V2 LoRAs (`krea2_identity_edit_v2*`) are free for personal and non-commercial use only and need a commercial license from the author for ads, client work, or company use; the app MUST NOT register V2 unless the Admin records that license. The v1.4 IMG-10 Krea acknowledgement covers Turbo; the LoRA row records its own license name.
+
+C5-03. Route B: FLUX inpaint (the default until Route A passes). `FluxInpaintPipeline` on `flux1_dev` with the character's keeper LoRA at its stored strength, a face mask on the crop, 28 steps, guidance 3.5, strength 0.45 to 0.8 (Producer's recorded range; default 0.6). The crop is resized to 1024x1024 (inside the FLUX whitelist). This needs a keeper FLUX LoRA; a character without one can use Route A (portrait reference) only.
+
+C5-04. Not chosen, with reasons: `FluxFillPipeline` (FLUX.1 Fill dev) is a separate checkpoint, and the owner's character LoRAs were trained on FLUX.1 Dev, so they are unverified on Fill. `FluxKontextPipeline` (FLUX.1 Kontext dev) is an instruction editor with the same LoRA question. `flux_3_image_klein` (IMG-04) is a different base and cannot load the FLUX.1 Dev LoRAs. Any of these MAY be added later after a measured identity test.
+
+---
+
+# Section C6: Resolution Whitelist per Model (owner rule, December 6, 2026)
+
+C6-01. Owner rule: each model is offered only at resolutions its vendor documents or trained it on. The app MUST NOT send a model a size outside its whitelist, and the UI MUST offer sizes only from a list (no free-form width and height).
+
+C6-02. Data: new `ModelRegistry.allowed_resolutions` JSON (list of `{width, height, aspect, source}`) for image rows, seeded from the table in C6-04. For H3, `WorkflowProfile.legal_resolutions` for `h3_default` is replaced by the H3 list in C6-03.
+
+C6-03. MiniMax H3 (FL2VA and Ref2VA, every base variant). Sources: the [MiniMax-H3 model card](https://huggingface.co/MiniMaxAI/MiniMax-H3) (768p base output, "the shorter side is set to 768 pixels by default", aspect ratios "including but not limited to 21:9, 16:9, 4:3, 1:1, 3:4, and 9:16", 24 fps, 4 to 15 s); the Diffusers MiniMax-H3 docs ("the trained 1344x768"); and `resolve_canvas_size` in `diffusers/modular_pipelines/minimax_h3/modular_pipeline.py` (short edge 768, area cap 768 x 1344, multiples of 32, aspect 1:4 to 4:1). MiniMax's turbo LoRA merged into `turbo4` is the `..._768p_...` file. Whitelist, from that function:
+
+| Aspect | Canvas (W x H) |
+|---|---|
+| 16:9 | 1344x768 (project default) |
+| 9:16 | 768x1344 |
+| 4:3 | 1024x768 |
+| 3:4 | 768x1024 |
+| 1:1 | 768x768 |
+| 21:9 | 1536x672 |
+
+Frame rule (unchanged from v1.5 B3-03): 24 fps; `num_frames` of the form 17n+5; 124 to 345 frames (Diffusers enforces 5 to 15 s after rounding up). Legal counts: 124, 141, 158, 175, 192, 209, 226, 243, 260, 277, 294, 311, 328, 345. Producer's 121-frame requests are not of that form; Diffusers rounds 121 up to 124.
+
+C6-04. Image models:
+
+| Model | Whitelist | Source |
+|---|---|---|
+| `flux1_dev` | 1344x768, 768x1344, 1024x768, 768x1024, 768x768, 1024x1024. All within FLUX's documented range: width and height 256 to 1440, multiples of 32 | BFL API schema for FLUX.1 [dev] (`/v1/flux-dev`); BFL reference CLI default 1360x768 (`black-forest-labs/flux`, `src/flux/cli.py`); Producer's 1344x768 renders |
+| `krea_2_turbo` | 1024x1024, 1536x864, 864x1536, 1344x1008, 1008x1344, 2048x1152, 1152x2048, 2048x2048, 1792x784 (21:9). Rule: area between 1024x1024 and 2048x2048, multiples of 16 | Krea's reference README ("from 1k ~ 2k resolution"; `--width/--height 1024 ~ 2048`, padded to multiples of 16); Diffusers `Krea2Pipeline` default 1024x1024 |
+| `krea_2_raw` | Not a generator. Training only, at most 1024x1024 | Krea's README ("trained to generate up to 1k resolution") |
+| `z_image_turbo` | The official Space list: 1024 tier (1024x1024, 1152x896, 896x1152, 1152x864, 864x1152, 1248x832, 832x1248, 1280x720, 720x1280, 1344x576, 576x1344), 1280 tier (1280x1280, 1440x1120, 1120x1440, 1472x1104, 1104x1472, 1536x1024, 1024x1536, 1536x864, 864x1536, 1680x720, 720x1680), 1536 tier (1536x1536, 1728x1344, 1344x1728, 1728x1296, 1296x1728, 1872x1248, 1248x1872, 2048x1152, 1152x2048, 2016x864, 864x2016) | `Tongyi-MAI/Z-Image-Turbo` Space `app.py` `RES_CHOICES`; Z-Image README (512x512 to 2048x2048 total area) |
+| `flux_3_image_klein` (and `_base` for training) | 1024x1024, 1184x880, 880x1184, 1248x832, 832x1248, 1360x768, 768x1360 | BFL reference demo `scripts/app.py` `SIZES` ("~1 MP, multiples of 16"); README "up to 4K" (larger sizes TBD until measured) |
+| `minimax_h3_image` | 4096x4096, 4736x3552, 3552x4736, 5024x3360, 3360x5024, 5472x3072, 3072x5472, 6272x2688 (working range about 4 to 20 MP) | MiniMax-H3-Image model card, Sizes table. Still license- and VRAM-gated (v1.4 A18.2) |
+| `relayvsr_x2` (upscaler) | Input: any H3 canvas above. Output: exactly 2x per pass | `lightx2v/RelayVSR_X2` card ("native, fixed 2x"; "768 x 1344 can be upscaled by 2x to 1536 x 2688"); v1.5 B11 |
+
+Phase 0 measured every image model at 1024x1024 only (`phase0/results/*.json`, `output_resolution`), and MiniMax-H3-Image at 1920x1088, which is below its documented working range. Other sizes in the table are allowed by the vendor but unmeasured: preflight warns `profile_unverified` for them until measured.
+
+C6-05. Still-to-clip mapping (the only way an image size meets an H3 canvas):
+
+- Exact match first. When the keyframe model's whitelist contains the project canvas, the keyframe is generated at that size. For `flux1_dev` this covers 16:9, 9:16, 4:3, 3:4 and 1:1.
+- Otherwise, a documented crop-and-downscale step: take the smallest whitelisted size of the same aspect ratio (within 3%) that is at least the canvas in both dimensions, center cover-crop to the canvas aspect, then LANCZOS-downscale to the canvas. Example: `flux_3_image_klein` 1360x768 to 1344x768 is a center crop of 8 pixels a side with no resize; `z_image_turbo` uses 1536x864 for a 1344x768 project.
+- Never upscale a still into an H3 canvas. If no whitelisted size qualifies, the UI MUST NOT offer that model for that project's keyframes. `flux1_dev` has no size of 1536 or more wide, so it is not offered for 21:9 projects.
+- The step and the source size are recorded on the keyframe (`route_trace.resize`). The H3 pipeline then receives an image already at its canvas, so its own keyframe stretch does nothing.
+
+C6-06. Changes to v1.5 sizes:
+
+- v1.5 B3-02 is replaced. 1024x576 is not an H3 trained canvas and MUST NOT be offered for new shots. Its Phase 0 numbers stay as history.
+- The Stage-1 preview size `768x448` (`H3_PREVIEW_SIZE`) is not a trained canvas. Previews render at the project canvas with 124 frames on the project's base variant. **Owner decision pending:** keep previews at that cost, or drop the three-seed preview.
+- Stage-2 and exports are resize steps, not model sizes. RelayVSR takes the project canvas and doubles it per pass. The final resize to the export size is the documented resize step of v1.5 B11-04. The export list stays.
+- Existing projects at 1024x576 keep their rendered clips. New shots are refused with `resolution_not_supported` until an Admin moves the project to a whitelisted canvas. Mixed sizes inside one project's timeline are scaled at export, as today. **Owner decision pending.**
+
+C6-07. VRAM at 1344x768 is unmeasured in this app (v1.5 measured 1024x576 only; 1344x768 has 1.75 times the pixels). Before 1344x768 is `is_verified=true`, Phase 0 MUST measure FL2VA, Ref2VA with one, four and six reference images, a continuation with a 22-frame overlap, and Ref2VA with three user LoRAs, all at 124 frames on `turbo4`. A combination that does not fit under the 28.8 GB line is blocked locally with `insufficient_vram` and MAY be offered on the Vast.ai burst (v1.5 B12).
+
+C6-08. API: an image job or video clip with a size outside the model's whitelist returns 422 `resolution_not_supported` with the allowed list. A project create or change with a size outside the profile list returns 422 `profile_limit_violation` (existing code). The UI MUST hide sizes that are not allowed.
+
+---
+
+# Section C7: Multi-Character Shots in H3
+
+C7-01. A shot that names two or more Characters MUST route `keep_consistent` (Ref2VA) by default. `<Picture 1>` is the approved keyframe for the shot (the scene). `<Picture 2>` onward are the named characters' portraits in order, and `subject_definitions` lists `<Subject i>` with each character's `description`. At most 9 images (MiniMax-H3 card; `MAX_REFS` in `backend/engines/h3_worker.py`), so at most 8 characters per shot.
+
+C7-02. A shot with one named character keeps FL2VA from the approved still as its first frame (Producer's proven path).
+
+C7-03. An exact first frame and reference images are not combined in one call; no route does that today, and MiniMax's hosted API forbids it. The fallback when Ref2VA is unavailable or over budget is FL2VA from the approved still, with the warning `references_dropped`.
+
+C7-04. Acceptance needs a measured identity test: Ref2VA with two, four and six portraits at the project canvas, reviewed by the owner. Producer never ran Ref2VA, so the default in C7-01 is **Owner decision pending** until that test is reviewed.
+
+---
+
+# Section C8: GPU-Process Preflight
+
+C8-01. Before a GPU job takes the Redis GPU mutex, the worker MUST list compute processes on the card (`nvidia-smi --query-compute-apps=pid,process_name,used_memory`). Processes that are not this app's workers and hold more than `GPU_FOREIGN_PROCESS_LIMIT_GB` (default 1.5) fail the job with `gpu_busy_external`, naming each process and its memory. An Ollama model left on the GPU forced Producer's FLUX run to stream from disk and crash WSL.
+
+C8-02. The preflight SHOULD warn when a model's weights resolve to a rotational disk (Producer: FLUX streamed from the D: hard drive took 27 minutes and crashed WSL; from the A: NVMe it took 84 s). Under WSL the check MAY be a configured list of slow mount points.
+
+---
+
+# Section C9: Defaults for FLUX Character Stills
+
+| Setting | Default | Range |
+|---|---|---|
+| Size | 1344x768 (16:9) | `flux1_dev` whitelist (C6-04) |
+| Steps | 28 | 20 to 50 |
+| Guidance (distilled embedding) | 3.5 | 1.5 to 5.0 (BFL API range) |
+| LoRA strength | 1.0 | 0.0 to 2.0 (UI range; only 1.0 has been used) |
+| Candidates per request | 4 | 4 to 8. Seeds `s`, `s+1`, … from the character's stored seed when set |
+| Scheduler | Diffusers FLUX default (flow-match Euler) | Not exposed |
+| Negative prompt | none | Not exposed for FLUX |
+
+The prompt is the character's trigger, then pose, wardrobe and setting (Producer's pattern).
+
+---
+
+# Section C10: Acceptance Criteria Added
+
+- GIVEN `flux1_dev` weights in Diffusers layout and the Admin acknowledgement WHEN an Engineer renders a still for a Character with a FLUX keeper LoRA THEN the job uses `FluxPipeline` at 1344x768, 28 steps, guidance 3.5, LoRA 1.0, four candidates AND `route_trace` names the LoRA, trigger and seeds.
+- GIVEN two still jobs in a row for different characters on a warm pipeline THEN the second matches a cold run of it AND no adapter is left loaded (C3-04).
+- GIVEN a LoRA file that fails to load WHEN a still job runs THEN the job fails with `lora_load_failed`.
+- GIVEN an image job at 1360x768 on `flux1_dev` THEN the API returns 422 `resolution_not_supported` with the allowed list.
+- GIVEN an H3 project WHEN an Admin creates it at 1024x576 THEN the API returns 422 `profile_limit_violation`.
+- GIVEN a `z_image_turbo` keyframe for a 1344x768 project THEN it is generated at 1536x864, cropped and downscaled to 1344x768 AND `route_trace.resize` records it.
+- GIVEN a shot naming three Characters with portraits THEN it routes Ref2VA with four pictures AND `<Subject 1..3>` match the characters in order.
+- GIVEN a non-app process holding 6 GB of GPU memory WHEN a GPU job starts THEN it fails with `gpu_busy_external` naming the process.
+- GIVEN `face_pass_krea_available=false` WHEN a Creative runs a face detail pass for a Character with a FLUX keeper LoRA THEN Route B runs AND a head-size change above 5% blocks auto-accept.
+
+---
+
+# Section C11: Build Order
+
+1. Phase 0 for `flux1_dev` (C1-06) and H3 at 1344x768 (C6-07). These decide `is_verified` and the budget lines.
+2. Per-job adapters and `lora_load_failed` (C3), then the `flux1_dev` row and FLUX pipelines (C1).
+3. Resolution whitelists in the registry, API and UI, the mapping step, and the 1024x576 and preview changes (C6).
+4. Character and CharacterLoRA, API and panel (C2), one-LoRA default (C4).
+5. Face detail pass, Route B first, then Route A behind its gate (C5).
+6. Multi-character Ref2VA routing and its identity test (C7).
+7. GPU-process preflight (C8).
+
+Estimate: 9 to 14 working days (estimate), excluding the owner's review time for C5-02 and C7-04.
+
+---
+
+# Section C12: Open Items
+
+| Item | Status |
+|---|---|
+| Previews at the project canvas, or drop them (C6-06) | Owner decision pending |
+| Existing 1024x576 projects (C6-06) | Owner decision pending |
+| Multi-character Ref2VA as the default (C7-04) | Owner decision pending until the identity test |
+| Krea route enablement (C5-02) | Waits for the owner's side-by-side review and a VRAM measurement |
+| Krea 2 Community License revenue threshold and V2 LoRA license (C5-02) | The Admin records the Krea acknowledgement; V2 stays unregistered |
+| Training size of the owner's FLUX character LoRAs | Unknown (BasedLabs/fal files carry no metadata). 1344x768 worked for Producer |
+
+---
+
+End of Amendment
+
+AI Movie Maker PRD Addendum v1.6. FLUX Character Stills, Identity Pass, and Resolution Whitelist. December 6, 2026
+
+This amendment changes Addendum v1.5 only where stated. All other v1.5, v1.4 and PRD v1.0 requirements remain in force.

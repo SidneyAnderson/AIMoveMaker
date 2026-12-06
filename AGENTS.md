@@ -1,6 +1,6 @@
 # Agent Instructions: AIMoveMaker Movie Maker Implementation
 
-**Last Updated:** December 2, 2026 (v1.5 with the upscaler, B11, and paid cloud connections, B12; all phases merged)  
+**Last Updated:** December 6, 2026 (v1.6: FLUX character stills, Character registry, face detail pass, per-model resolution whitelist; approved, not built yet)  
 **Target:** Coding agents implementing Movie Maker layers on AI Movie Maker v1
 
 ---
@@ -11,11 +11,13 @@ You are implementing the Movie Maker layers on top of the existing AI Movie Make
 
 **Runtime environment: WSL only.** The solution runs in WSL 2 (Ubuntu 22.04) on the owner's Windows 11 PC by design, and addendum v1.4 (INSTALL-03, amended November 27, 2026) makes WSL 2 the only Windows path. `setup.sh` and `start.sh` are bash scripts on purpose, so run them from the WSL shell. Do not build a native Windows installer, a PowerShell launcher, or a Memurai setup.
 
-**Your role:** Build the features specified in the PRD addendum v1.4, as amended by v1.5, using the existing codebase as the framework. You will extend, not replace, the working v1 application.
+**Your role:** Build the features specified in the PRD addendum v1.4, as amended by v1.5 and v1.6, using the existing codebase as the framework. You will extend, not replace, the working v1 application.
 
 **Build status (December 2, 2026):** Phases 0 to 5 are built and merged, with the follow-up work (pull requests #3 to #14). The phase list below is a record, not a to-do list. New work extends this code: do not rebuild a phase, and read the v1.5 amendment for what was measured and decided along the way.
 
 **H3 only (v1.5, December 2, 2026):** MiniMax H3 is the only core video family. LTX-2.5 and Wan / Wan Animate 2 / Bernini-R were dropped by the owner. Do not build LTX or Wan profiles, queues, venvs, adapters, or gates. Where this file or v1.4 still mentions them, v1.5 wins.
+
+**FLUX stills and resolution whitelist (v1.6, December 6, 2026):** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs; H3 stays the only video model. Every model is offered only at the resolutions its vendor documents (v1.6 Section C6). For H3 that is the 768-short-edge canvas set (1344x768 for 16:9); 1024x576 and the 768x448 preview size are no longer offered. Do not add ComfyUI.
 
 ---
 
@@ -31,6 +33,9 @@ Before writing any code, read these documents in this exact order:
 2a. **`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md`** — **H3-only amendment to v1.4**
    - A delta: it wins over v1.4 for every requirement it names (B-numbered sections)
    - Removes LTX-2.5 and Wan / Bernini; records the Phase 0 H3 runtime, base variants (`turbo4`, `turbo8`, `quality`), Ref2VA gate pass, and the run-time LoRA budget
+2b. **`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.6.md`** — **FLUX character stills amendment to v1.5**
+   - A delta: it wins over v1.5 and v1.4 for every requirement it names (C-numbered sections)
+   - Adds `flux1_dev`, the Character registry, per-job LoRA adapters, the face detail pass (Krea 2 identity edit behind a gate, FLUX inpaint fallback), per-model resolution whitelists, multi-character Ref2VA routing, and the GPU-process preflight
 3. **`PRD/BUILD_GUIDE.md`** — Implementation guide with:
    - Repo map and existing patterns to copy
    - Hard rules (never break these)
@@ -47,7 +52,7 @@ Before writing any code, read these documents in this exact order:
 - `PRD/prd_text.txt` and `PRD/ai_movie_maker_prd_v1.docx` — Original v1 baseline (implemented)
 - `PRD/history/AIMoveMaker_PRD_Addendum_MovieMaker_v1.1.md`, `v1.2.md`, and `v1.3.md` — Previous versions
 
-**Where conflicts exist:** v1.5 amendment > v1.4 addendum > v1.3 addendum > v1.2 addendum > v1.1 addendum > original PRD for the specific rows changed.
+**Where conflicts exist:** v1.6 amendment > v1.5 amendment > v1.4 addendum > v1.3 addendum > v1.2 addendum > v1.1 addendum > original PRD for the specific rows changed.
 
 ---
 
