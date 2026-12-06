@@ -1,6 +1,6 @@
 /**
  * Shot panel for a selected video clip: Seed Hunter review and continuity (PRD addendum v1.4 A9.7).
- * - Preview tray: three Stage-1 takes (seeds a, a+1000, a+2000), playable with audio, and Promote.
+ * - Historical preview takes can still be promoted. The three-seed Stage-1 preview is no longer offered (v1.6).
  * - Stage-2 and Upscale (1080p to 8K): RelayVSR X2 when installed, otherwise the labeled plain resize (v1.5 B11).
  * - Continue: overlap 22 / 39 / 56 frames; at the drift limit, acknowledge or run a quality reset.
  * - Stale descendants show a badge.
@@ -9,7 +9,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, Captions, Check, Cloud, Dices, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
+import { AlertTriangle, Captions, Check, Cloud, FastForward, Maximize2, Play, RotateCcw, X } from 'lucide-react'
 import PromptIDE from '@/components/prompt/PromptIDE'
 import LoraSlots from '@/components/timeline/LoraSlots'
 import SeamPanel from '@/components/timeline/SeamPanel'
@@ -18,7 +18,7 @@ import { apiProblems, transcribe } from '@/api/promptIde'
 import { fetchAssetAsBlob, listAssets } from '@/api/assets'
 import {
   CORE_OPERATION_LABELS, DRIFT_LIMIT, H3_FRAME_CHOICES, OVERLAP_CHOICES, continueClip, promotePreview,
-  UPSCALE_TARGETS, getUpscaler, qualityReset, renderClip, spatialUpscale, startPreviews, upscaleLatent,
+  UPSCALE_TARGETS, getUpscaler, qualityReset, renderClip, spatialUpscale, upscaleLatent,
 } from '@/api/shots'
 
 function errorText(err: any, fallback: string): string {
@@ -65,6 +65,11 @@ export function LineageBadges({ clip }: { clip: any }) {
           stale
         </span>
       )}
+      {clip?.needs_rerender && (
+        <span className="text-[9px] px-1 rounded bg-amber-500 text-black flex-shrink-0" title="Rendered at a withdrawn size. Render again at the project canvas. The file is not upscaled.">
+          re-render
+        </span>
+      )}
     </>
   )
 }
@@ -98,11 +103,6 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
     mutationFn: () => renderClip(projectId, clip.id),
     onSuccess: () => { toast.success('Render queued'); refresh() },
     onError: onError('Could not queue the render'),
-  })
-  const previews = useMutation({
-    mutationFn: () => startPreviews(projectId, clip.id, clip.seed >= 0 ? { seed: clip.seed } : {}),
-    onSuccess: () => { toast.success('Three preview takes queued'); refresh() },
-    onError: onError('Could not queue the previews'),
   })
   const promote = useMutation({
     mutationFn: (index: number) => promotePreview(projectId, clip.id, index),
@@ -153,9 +153,6 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
         <div className="ml-auto flex items-center gap-2">
           <button onClick={() => render.mutate()} disabled={busy || render.isPending} className={btn} title="Single pass at the project size">
             <Play className="w-3 h-3" /> Render
-          </button>
-          <button onClick={() => previews.mutate()} disabled={busy || previews.isPending} className={btn} title="Three small takes: seeds a, a+1000, a+2000">
-            <Dices className="w-3 h-3" /> Previews
           </button>
           <button
             onClick={() => stage2.mutate()}

@@ -45,6 +45,9 @@ class Keyframe(Base):
     structured_prompt_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     structured_prompt_draft_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     refmods_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # v1.6 C2: characters this still names, in order. route_trace records the LoRA, trigger, seeds and resize.
+    character_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    route_trace: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # ControlNet fields
     cn_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

@@ -229,6 +229,11 @@ async def list_loras(
 
 
 async def register_lora(db: AsyncSession, user_id: str, data: dict, user: User | None = None) -> LoRARegistry:
+    from backend.face_detail import is_excluded_identity_lora
+
+    if is_excluded_identity_lora(data.get("name"), data.get("display_name"), data.get("storage_path")):
+        raise_api_error(422, "profile_limit_violation",
+                        "The Krea 2 identity-edit V2 LoRA is excluded (v1.6 C13-04).")
     sha = data.get("sha256_hash")
     if sha:
         dup = await db.execute(

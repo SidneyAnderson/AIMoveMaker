@@ -3,6 +3,10 @@
 Uses HuggingFace Diffusers for all image inference.
 No ComfyUI dependency.
 
+v1.6 C3: LoRAs are named adapters for one job and are removed in a finally block. A failed
+load fails the job (lora_load_failed) instead of rendering a still that looks plausible without it.
+FLUX.1 Dev uses FluxPipeline / FluxInpaintPipeline (C1-03): distilled guidance, no negative prompt.
+
 PRD Section 10.1 Open Items:
   - Real-ESRGAN upscaling: Canvas Resize tool references Real-ESRGAN
     "if model registered". This is DEFERRED to v2 — the outpaint method uses
@@ -10,9 +14,11 @@ PRD Section 10.1 Open Items:
     To add in v2: register Real-ESRGAN in ModelRegistry, add upscale() method
     that loads the model and processes images. See PRD Section 10.1 Item 2.
 """
+import json
 import os
 import random
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -40,6 +46,35 @@ def _resolve_seed(seed: int, seed_mode: str, index: int = 0) -> int:
     return seed  # fixed
 
 
+class LoraLoadFailed(Exception):
+    """A requested LoRA did not load. The still must not be rendered without it (C3-03)."""
+
+    error_code = "lora_load_failed"
+
+    def __init__(self, name: str, cause: Exception):
+        self.lora_name = name
+        self.cause = cause
+        super().__init__(f"lora_load_failed: {name}")
+
+
+def _flux_layout(model_path: str) -> bool:
+    index = Path(model_path) / "model_index.json"
+    if not index.is_file():
+        return False
+    try:
+        data = json.loads(index.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return "Flux" in str(data.get("_class_name") or "")
+
+
+def _adapter_name(lora: dict, index: int) -> str:
+    job = str(lora.get("job_id") or uuid.uuid4().hex)
+    raw = str(lora.get("name") or lora.get("lora_id") or index)
+    slug = "".join(ch if ch.isalnum() else "_" for ch in raw)[:40] or "lora"
+    return f"{slug}_{job[:8]}_{index}"
+
+
 def _get_torch_dtype(precision: str):
     """Get torch dtype from precision string."""
     import torch
@@ -57,6 +92,8 @@ class ImagePipeline:
         self._pipe = None
         self._current_model_path: str | None = None
         self._controlnet_pipe = None
+        self._active_adapters: list[str] = []
+        self._is_flux = False
 
     def _load_pipeline(
         self,
@@ -77,6 +114,7 @@ class ImagePipeline:
         )
 
         dtype = _get_torch_dtype(precision)
+        flux = _flux_layout(model_path)
 
         # Reuse if same model already loaded for same mode
         if self._pipe is not None and self._current_model_path == f"{model_path}:{mode}":
@@ -84,7 +122,14 @@ class ImagePipeline:
 
         logger.info(f"Loading image pipeline: model={model_path}, mode={mode}, precision={precision}")
 
-        if controlnet_path and mode == "t2i":
+        if flux and not controlnet_path:
+            from diffusers import FluxInpaintPipeline, FluxPipeline
+
+            cls = FluxInpaintPipeline if mode in ("inpaint", "outpaint") else FluxPipeline
+            self._pipe = cls.from_pretrained(model_path, torch_dtype=dtype)
+            self._is_flux = True
+        elif controlnet_path and mode == "t2i":
+            self._is_flux = False
             # ControlNet pipeline
             controlnet = ControlNetModel.from_pretrained(
                 controlnet_path, torch_dtype=dtype
@@ -116,20 +161,62 @@ class ImagePipeline:
                 except Exception:
                     logger.debug("xformers not available, skipping")
             self._current_model_path = f"{model_path}:{mode}"
+            if not flux:
+                self._is_flux = False
 
     def _load_loras(self, lora_stack: list[dict]):
-        """Load LoRA weights onto the pipeline."""
+        """Load this job's LoRAs as named adapters. Never fuse them onto a warm pipeline (C3-01).
+
+        A load failure unloads anything this call already attached and raises LoraLoadFailed.
+        """
+        self._unload_adapters()
         if not lora_stack or self._pipe is None:
             return
-        for lora in lora_stack:
-            lora_path = lora.get("storage_path") or lora.get("lora_id", "")
-            weight = lora.get("weight", 1.0)
-            try:
-                self._pipe.load_lora_weights(lora_path)
-                self._pipe.fuse_lora(lora_scale=weight)
-                logger.info(f"Loaded LoRA: {lora_path} (weight={weight})")
-            except Exception as e:
-                logger.warning(f"Failed to load LoRA {lora_path}: {e}")
+        loaded: list[tuple[str, float]] = []
+        try:
+            for index, lora in enumerate(lora_stack):
+                lora_path = lora.get("storage_path") or lora.get("lora_id", "")
+                name = _adapter_name(lora, index)
+                label = lora.get("name") or lora.get("display_name") or name
+                weight = float(lora.get("weight", 1.0))
+                try:
+                    self._pipe.load_lora_weights(lora_path, adapter_name=name)
+                except Exception as exc:
+                    raise LoraLoadFailed(str(label), exc) from exc
+                loaded.append((name, weight))
+                logger.info(f"Loaded LoRA adapter {name} (weight={weight})")
+            if loaded and hasattr(self._pipe, "set_adapters"):
+                self._pipe.set_adapters([n for n, _ in loaded], adapter_weights=[w for _, w in loaded])
+            self._active_adapters = [n for n, _ in loaded]
+        except Exception:
+            self._unload_adapters(extra=[n for n, _ in loaded])
+            raise
+
+    def _unload_adapters(self, extra: list[str] | None = None):
+        """Remove adapters whether the job succeeded or failed (C3-02)."""
+        names = list(dict.fromkeys([*(extra or []), *self._active_adapters]))
+        self._active_adapters = []
+        pipe = self._pipe
+        if pipe is None or not names:
+            return
+        try:
+            if hasattr(pipe, "delete_adapters"):
+                pipe.delete_adapters(names)
+            elif hasattr(pipe, "unload_lora_weights"):
+                pipe.unload_lora_weights()
+        except Exception as exc:  # a missing adapter must not hide the original job error
+            logger.warning(f"Could not unload LoRA adapters {names}: {exc}")
+
+    def loaded_adapter_names(self) -> list[str]:
+        return list(self._active_adapters)
+
+    @contextmanager
+    def _bound_loras(self, lora_stack: list[dict] | None):
+        self._load_loras(lora_stack or [])
+        try:
+            yield
+        finally:
+            self._unload_adapters()
 
     def generate_t2i(
         self,
@@ -161,24 +248,38 @@ class ImagePipeline:
             model_path, "t2i", precision, use_xformers,
             controlnet_path=controlnet_path
         )
-        if lora_stack:
-            self._load_loras(lora_stack)
+        with self._bound_loras(lora_stack):
+            return self._generate_t2i_body(
+                positive_prompt, negative_prompt, width, height, steps, cfg_scale, seed, seed_mode,
+                scheduler, output_dir, progress_callback, controlnet_image, controlnet_strength, **kwargs)
+
+    def _generate_t2i_body(
+        self, positive_prompt, negative_prompt, width, height, steps, cfg_scale, seed, seed_mode,
+        scheduler, output_dir, progress_callback, controlnet_image, controlnet_strength, **kwargs,
+    ) -> ImageGenResult:
+        import torch
 
         actual_seed = _resolve_seed(seed, seed_mode)
         generator = torch.Generator(device="cuda").manual_seed(actual_seed)
 
-        if scheduler:
+        # FLUX keeps the pipeline's flow-match Euler scheduler (euler/simple). Do not swap it.
+        if scheduler and not self._is_flux:
             self._set_scheduler(scheduler)
 
+        guidance = kwargs.pop("guidance_scale", None)
         gen_kwargs: dict[str, Any] = {
             "prompt": positive_prompt,
-            "negative_prompt": negative_prompt or None,
             "width": width,
             "height": height,
             "num_inference_steps": steps,
-            "guidance_scale": cfg_scale,
             "generator": generator,
         }
+        if self._is_flux:
+            # Distilled guidance embedding. True CFG stays off and no negative prompt is sent (C1-03).
+            gen_kwargs["guidance_scale"] = cfg_scale if guidance is None else guidance
+        else:
+            gen_kwargs["negative_prompt"] = negative_prompt or None
+            gen_kwargs["guidance_scale"] = cfg_scale
 
         if controlnet_image is not None:
             gen_kwargs["image"] = controlnet_image
@@ -232,8 +333,20 @@ class ImagePipeline:
         from PIL import Image
 
         self._load_pipeline(model_path, "i2i", precision, use_xformers)
-        if lora_stack:
-            self._load_loras(lora_stack)
+        self._load_loras(lora_stack or [])
+        try:
+            return self._generate_i2i_loaded(
+                positive_prompt, source_image_path, negative_prompt, denoise_strength, steps, cfg_scale,
+                seed, seed_mode, output_dir, progress_callback, **kwargs)
+        finally:
+            self._unload_adapters()
+
+    def _generate_i2i_loaded(
+        self, positive_prompt, source_image_path, negative_prompt, denoise_strength, steps, cfg_scale,
+        seed, seed_mode, output_dir, progress_callback, **kwargs,
+    ) -> ImageGenResult:
+        import torch
+        from PIL import Image
 
         source = Image.open(source_image_path).convert("RGB")
         actual_seed = _resolve_seed(seed, seed_mode)
@@ -298,24 +411,38 @@ class ImagePipeline:
         from PIL import Image
 
         self._load_pipeline(model_path, "inpaint", precision, use_xformers)
-        if lora_stack:
-            self._load_loras(lora_stack)
+        self._load_loras(lora_stack or [])
+        try:
+            return self._generate_inpaint_loaded(
+                positive_prompt, source_image_path, mask_image_path, negative_prompt, denoise_strength,
+                steps, cfg_scale, seed, seed_mode, output_dir, progress_callback, **kwargs)
+        finally:
+            self._unload_adapters()
+
+    def _generate_inpaint_loaded(
+        self, positive_prompt, source_image_path, mask_image_path, negative_prompt, denoise_strength,
+        steps, cfg_scale, seed, seed_mode, output_dir, progress_callback, **kwargs,
+    ) -> ImageGenResult:
+        import torch
+        from PIL import Image
 
         source = Image.open(source_image_path).convert("RGB")
         mask = Image.open(mask_image_path).convert("L")
         actual_seed = _resolve_seed(seed, seed_mode)
         generator = torch.Generator(device="cuda").manual_seed(actual_seed)
 
+        guidance = kwargs.pop("guidance_scale", None)
         gen_kwargs: dict[str, Any] = {
             "prompt": positive_prompt,
-            "negative_prompt": negative_prompt or None,
             "image": source,
             "mask_image": mask,
             "strength": denoise_strength,
             "num_inference_steps": steps,
-            "guidance_scale": cfg_scale,
+            "guidance_scale": (cfg_scale if guidance is None else guidance) if self._is_flux else cfg_scale,
             "generator": generator,
         }
+        if not self._is_flux:
+            gen_kwargs["negative_prompt"] = negative_prompt or None
 
         if progress_callback:
             def callback_on_step_end(pipe, step_index, timestep, callback_kwargs):
@@ -364,8 +491,20 @@ class ImagePipeline:
         from PIL import Image
 
         self._load_pipeline(model_path, "inpaint", precision, use_xformers)
-        if lora_stack:
-            self._load_loras(lora_stack)
+        self._load_loras(lora_stack or [])
+        try:
+            return self._generate_outpaint_loaded(
+                positive_prompt, source_image_path, expand_direction, expand_amount, negative_prompt,
+                steps, cfg_scale, seed, seed_mode, output_dir, progress_callback)
+        finally:
+            self._unload_adapters()
+
+    def _generate_outpaint_loaded(
+        self, positive_prompt, source_image_path, expand_direction, expand_amount, negative_prompt,
+        steps, cfg_scale, seed, seed_mode, output_dir, progress_callback,
+    ) -> ImageGenResult:
+        import torch
+        from PIL import Image
 
         source = Image.open(source_image_path).convert("RGB")
         w, h = source.size

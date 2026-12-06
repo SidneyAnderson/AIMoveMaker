@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.dependencies import get_current_active_user
 from backend.models.user import User
 from backend.schemas.storyboard import (
+    ItemEditRequest,
     KeyframeCreate,
     KeyframeListResponse,
     KeyframeResponse,
@@ -89,6 +90,20 @@ async def commit_keyframe_prompt_endpoint(
     await db.flush()
     await db.refresh(keyframe)
     return keyframe
+
+
+@router.post("/{keyframe_id}/item-edit", status_code=status.HTTP_202_ACCEPTED)
+async def item_edit_endpoint(
+    project_id: str,
+    keyframe_id: str,
+    body: ItemEditRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Add or remove items with FLUX 3 Image Klein (v1.6 C5-05). Does not run the face detail pass."""
+    from backend.services.job_service import start_item_edit
+
+    return await start_item_edit(db, current_user.id, project_id, keyframe_id, body.model_dump())
 
 
 @router.delete("/{keyframe_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -63,7 +63,9 @@ def test_phase1_migration_backfill_and_roundtrip(tmp_path):
         key, family, rule, resolutions, hides_cfg, audio_hz = prof[0]
         assert (key, family, rule, hides_cfg, audio_hz) == ("h3_default", "minimax_h3", "series_17n_plus_5", 1,
                                                             32000)
-        assert json.loads(resolutions)[0]["width"] == 1024
+        loaded = json.loads(resolutions)
+        assert loaded[0]["width"] == 1344 and loaded[0]["is_verified"] is False
+        assert not any(r["width"] == 1024 and r["height"] == 576 for r in loaded)
         assert {"celery_queue", "core_operation", "route_trace"} <= _columns(conn, "jobs")
         assert {"core_operation", "reference_asset_ids", "edit_in_ms"} <= _columns(conn, "video_clips")
 

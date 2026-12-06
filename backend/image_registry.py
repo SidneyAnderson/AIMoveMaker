@@ -1,12 +1,13 @@
-"""Keyframe image-model pack and default resolution (PRD addendum v1.4 Section A18; unchanged by v1.5 B8).
+"""Keyframe image-model pack and default resolution (PRD addendum v1.4 Section A18; v1.6 Section C1).
 
 Pack (IMG-01): krea_2_turbo, krea_2_raw, z_image_turbo, flux_3_image_klein, flux_3_image_klein_base,
-minimax_h3_image. Rows are inactive until their weights exist. Phase 0 measurements are copied only from
-pass/fail_vram results (AGENTS.md); MiniMax-H3-Image stays fits_target_vram=false until a measured 32 GB pass
-(IMG-GATE-02; Phase 0 recorded fail_vram at 30.71 GB).
+minimax_h3_image, and flux1_dev (v1.6, not a global default). Rows are inactive until their weights exist.
+flux1_dev reads a configured local Diffusers folder (FLUX1_DEV_DIR). The gated Hugging Face repo is not
+downloaded here. Phase 0 measurements are copied only from pass/fail_vram results (AGENTS.md).
 
 Gates: a row can be a live default only when it is active, its license gate is not `required_missing`
-(IMG-GATE-01 for MiniMax, IMG-10 acknowledgement for Krea 2 and FLUX Klein) and it fits the 32 GB budget.
+and it fits the 32 GB budget. An explicit pick of an unmeasured row is allowed and marked unverified.
+A measured fail_vram row stays blocked.
 """
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from backend.h3_registry import minimax_license_status, phase0_measurement
 from backend.models.model_registry import ModelRegistry
 from backend.models.project import Project
 from backend.models.workflow_profile import WorkflowProfile
+from backend.resolutions import allowed_resolutions, model_offered_for_canvas
 
 T2I_FALLBACK = "z_image_turbo"                   # IMG-03
 GLOBAL_T2I_DEFAULT = "krea_2_turbo"              # IMG-02
@@ -48,7 +50,31 @@ IMAGE_MODEL_PACK = [
     {"machine_key": H3_IMAGE, "display_name": "MiniMax-H3-Image", "image_role": "both", "folder": "MiniMax-H3-Image",
      "hf_repo_id": "MiniMaxAI/MiniMax-H3-Image", "license": "MiniMax-H3-Image Community License",
      "gate": "minimax", "phase0": "minimax_h3_image__nvfp4.json", "base_model": "MiniMax H3 Image"},
+    # v1.6 C1. Not a global default. Inactive until a local Diffusers folder is configured. License is
+    # Admin-acknowledged per deployment (the owner accepted it on December 6, 2026; the row still starts
+    # required_missing until that acknowledgement is recorded in this install).
+    {"machine_key": "flux1_dev", "display_name": "FLUX.1 Dev", "image_role": "t2i", "folder": "FLUX.1-dev",
+     "hf_repo_id": "black-forest-labs/FLUX.1-dev", "license": "FLUX.1 [dev] Non-Commercial License",
+     "gate": "acknowledge", "phase0": None, "base_model": "FLUX.1 Dev", "local": "flux",
+     "pipeline": "FluxPipeline"},
 ]
+
+
+def flux_storage_dir(settings=None) -> str:
+    settings = settings or get_settings()
+    if settings.FLUX1_DEV_DIR:
+        return settings.FLUX1_DEV_DIR
+    if settings.IMAGE_MODEL_ROOT:
+        return str(Path(settings.IMAGE_MODEL_ROOT) / "FLUX.1-dev")
+    return ""
+
+
+def _weights_present(path: str, *, diffusers_index: bool) -> bool:
+    if not path or not Path(path).exists():
+        return False
+    if diffusers_index:
+        return (Path(path) / "model_index.json").is_file()
+    return True
 
 
 async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
@@ -57,8 +83,12 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
     settings = get_settings()
     counts = {"created": 0, "updated": 0, "active": 0}
     for spec in IMAGE_MODEL_PACK:
-        storage = str(Path(settings.IMAGE_MODEL_ROOT) / spec["folder"]) if settings.IMAGE_MODEL_ROOT else ""
-        exists = bool(storage) and Path(storage).exists()
+        if spec.get("local") == "flux":
+            storage = flux_storage_dir(settings)
+            exists = _weights_present(storage, diffusers_index=True)
+        else:
+            storage = str(Path(settings.IMAGE_MODEL_ROOT) / spec["folder"]) if settings.IMAGE_MODEL_ROOT else ""
+            exists = _weights_present(storage, diffusers_index=False)
         measured = phase0_measurement(spec["phase0"]) if spec["phase0"] else None
         license_status = {"acknowledge": "required_missing", "minimax": minimax_license_status(),
                           None: "not_required"}[spec["gate"]]
@@ -69,6 +99,7 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
             "owner_id": admin_id, "base_model": spec["base_model"], "role": "generator", "layout":
             "standard_diffusers", "image_role": spec["image_role"], "license_spdx_or_name": spec["license"],
             "is_active": exists, "original_disposition": "not_applicable",
+            "allowed_resolutions": allowed_resolutions(spec["machine_key"]),
         }
         if measured:
             mb = int(round((measured.get("peak_vram_gb") or 0) * 1024))
@@ -99,6 +130,17 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
 def gates_pass(row: ModelRegistry | None) -> bool:
     return bool(row) and row.is_active and row.type == "image" and row.fits_target_vram \
         and row.license_authorization_status != "required_missing"
+
+
+def explicit_image_ok(row: ModelRegistry | None) -> bool:
+    """An explicit pick. Unmeasured rows are allowed (the job warns). A measured fail_vram row is not."""
+    if not row or not row.is_active or row.type != "image" or row.image_role == "training_base":
+        return False
+    if row.license_authorization_status == "required_missing":
+        return False
+    if row.phase0_result and not row.fits_target_vram:
+        return False
+    return True
 
 
 async def _row(db: AsyncSession, key: str | None) -> ModelRegistry | None:
@@ -135,9 +177,9 @@ async def check_explicit_image_model(db: AsyncSession, model_id: str) -> None:
     if row is not None and row.license_authorization_status == "required_missing":
         raise_api_error(status.HTTP_403_FORBIDDEN, "license_authorization_required",
                         f"{row.display_name} needs a recorded license authorization before it can be used.")
-    if not gates_pass(row):
+    if not explicit_image_ok(row):
         raise_api_error(422, "image_default_unavailable",
-                        "That image model is not registered, active and within the VRAM budget.")
+                        "That image model is not registered, active and available for a still.")
 
 
 async def live_image_defaults(db: AsyncSession, project: Project) -> dict:
@@ -154,4 +196,17 @@ async def live_image_defaults(db: AsyncSession, project: Project) -> dict:
         preferred = next((k for k in keys if k != H3_IMAGE), keys[0])
         out[label] = live
         out[f"{label}_is_fallback"] = bool(live) and live["machine_key"] not in (preferred, H3_IMAGE)
+    profile = await db.get(WorkflowProfile, project.workflow_profile_id) if project.workflow_profile_id else None
+    legal = list(profile.legal_resolutions or []) if profile is not None else []
+    out["project_resolutions"] = [
+        {"width": r.get("width"), "height": r.get("height"),
+         "label": r.get("label") or f"{r.get('width')}x{r.get('height')}",
+         "is_verified": bool(r.get("is_verified")), "aspect": r.get("aspect")}
+        for r in legal]
+    out["image_resolutions"] = {spec["machine_key"]: allowed_resolutions(spec["machine_key"])
+                                for spec in IMAGE_MODEL_PACK}
+    out["offered_for_project"] = [
+        spec["machine_key"] for spec in IMAGE_MODEL_PACK
+        if spec["image_role"] != "training_base"
+        and model_offered_for_canvas(spec["machine_key"], project.resolution_w, project.resolution_h)]
     return out

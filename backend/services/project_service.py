@@ -117,10 +117,12 @@ async def resolve_core_lock(
 
 
 def _profile_defaults(profile: WorkflowProfile) -> tuple[int, int, int]:
-    """fps, width, height defaults: first legal fps, first verified resolution, else the v1 1280x720."""
+    """fps, width, height: the profile's default canvas, else the first verified size, else the first legal size."""
     fps = (profile.legal_fps or [24])[0]
-    verified = [r for r in (profile.legal_resolutions or []) if r.get("is_verified")]
-    first = verified[0] if verified else None
+    legal = list(profile.legal_resolutions or [])
+    preferred = next((r for r in legal if r.get("is_default")), None)
+    verified = [r for r in legal if r.get("is_verified")]
+    first = preferred or (verified[0] if verified else (legal[0] if legal else None))
     return fps, (first or {}).get("width", 1280), (first or {}).get("height", 720)
 
 

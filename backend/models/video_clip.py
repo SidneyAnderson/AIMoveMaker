@@ -104,6 +104,10 @@ class VideoClip(Base):
     cadence_limit_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     spatial_upscale: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     seam_grade_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    # v1.6 C6-06: the rendered media is a withdrawn size and should be rendered again. The file is unchanged.
+    needs_rerender: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    # v1.6 C2-04: characters this shot names, in order. Subject/Picture mapping is stored on the job route_trace.
+    character_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     @property
     def stage1_cached(self) -> bool:

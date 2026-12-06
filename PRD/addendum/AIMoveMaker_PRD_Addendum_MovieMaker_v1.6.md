@@ -7,7 +7,7 @@ Movie Maker Layers: FLUX Character Stills, Identity Pass, and Resolution Whiteli
 | Version | 1.6. Amends Addendum v1.5, which amends Addendum v1.4 and PRD v1.0 |
 | Status | Approved by the owner December 6, 2026. Not built yet |
 | Date | December 6, 2026 |
-| Changelog | v1.6 (December 6, 2026): The owner approved FLUX.1 Dev as the text-to-image model for character stills, with H3 as the movie builder ("incorporate Flux as a text to image prompt while H3 as the movie maker builder"; "We are using flux loras to create the likeness for many characters"). He confirmed the FLUX license is fine for his use and asked for a Diffusers path for the Krea 2 identity edit that Producer used, and for a hard resolution limit per model ("a hard limit is resolution that the models can support as options in the app"). This amendment adds the `flux1_dev` row, a Character registry, per-job LoRA adapters, a face detail pass, per-model resolution whitelists, multi-character Ref2VA routing, and a GPU-process preflight. Later on December 6, 2026 the owner settled the four open build decisions (Section C13): drop the three-seed H3 preview; automatically migrate 1024x576 projects to 1344x768 and flag old renders for re-render without silently upscaling them; keep the current FL2VA default for multi-character shots until Ref2VA is measured at 1344x768; confirm the Krea 2 Community License fits and keep FLUX.1 Dev inpaint as the default face fix, with the V2 LoRA excluded. |
+| Changelog | v1.6 (December 6, 2026): The owner approved FLUX.1 Dev as the text-to-image model for character stills, with H3 as the movie builder ("incorporate Flux as a text to image prompt while H3 as the movie maker builder"; "We are using flux loras to create the likeness for many characters"). He confirmed the FLUX license is fine for his use and asked for a Diffusers path for the Krea 2 identity edit that Producer used, and for a hard resolution limit per model ("a hard limit is resolution that the models can support as options in the app"). This amendment adds the `flux1_dev` row, a Character registry, per-job LoRA adapters, a face detail pass, per-model resolution whitelists, multi-character Ref2VA routing, and a GPU-process preflight. Later on December 6, 2026 the owner settled the four open build decisions (Section C13): drop the three-seed H3 preview; automatically migrate 1024x576 projects to 1344x768 and flag old renders for re-render without silently upscaling them; keep the current FL2VA default for multi-character shots until Ref2VA is measured at 1344x768; confirm the Krea 2 Community License fits and keep FLUX.1 Dev inpaint as the default face fix, with the V2 LoRA excluded. The same day he clarified Klein item edits (Section C14): FLUX 3 Image Klein adds and removes items on a character still after FLUX.1 Dev and the character LoRA have made it; Klein does not load those LoRAs; the face detail pass stays a separate operation; a protect-faces mask is on by default; a failed head-size or face-similarity check blocks auto-accept and keeps both versions; Klein stills use the C6 crop onto the project canvas. |
 | Classification | Independent Project. Confidential |
 | Intended Reader | AI Build Agent + Engineering Team |
 | Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md` |
@@ -126,7 +126,16 @@ C5-02. Route A: Krea 2 identity edit (preferred when its gate passes).
 
 C5-03. Route B: FLUX inpaint (the default until Route A passes). `FluxInpaintPipeline` on `flux1_dev` with the character's keeper LoRA at its stored strength, a face mask on the crop, 28 steps, guidance 3.5, strength 0.45 to 0.8 (Producer's recorded range; default 0.6). The crop is resized to 1024x1024 (inside the FLUX whitelist). This needs a keeper FLUX LoRA; a character without one can use Route A (portrait reference) only.
 
-C5-04. Not chosen, with reasons: `FluxFillPipeline` (FLUX.1 Fill dev) is a separate checkpoint, and the owner's character LoRAs were trained on FLUX.1 Dev, so they are unverified on Fill. `FluxKontextPipeline` (FLUX.1 Kontext dev) is an instruction editor with the same LoRA question. `flux_3_image_klein` (IMG-04) is a different base and cannot load the FLUX.1 Dev LoRAs. Any of these MAY be added later after a measured identity test.
+C5-04. Not chosen for the face detail pass, with reasons: `FluxFillPipeline` (FLUX.1 Fill dev) is a separate checkpoint, and the owner's character LoRAs were trained on FLUX.1 Dev, so they are unverified on Fill. `FluxKontextPipeline` (FLUX.1 Kontext dev) is an instruction editor with the same LoRA question. `flux_3_image_klein` (IMG-04) is a different base and cannot load the FLUX.1 Dev LoRAs, so it is not a face fix. Fill and Kontext MAY be added later after a measured identity test. Klein's job is the item edit in C5-05.
+
+C5-05. Item edit (owner clarification, December 6, 2026; signed in Section C14). `flux_3_image_klein` (IMG-04) adds and removes items in a character still after `flux1_dev` and the character LoRA have generated it: props, objects, wardrobe items, and background elements. The LoRA provides the likeness at generation time. A Klein edit MUST NOT load character LoRAs and does not need them. This operation and `face_detail_pass` (C5-01) are separate. The user runs each one on its own. Neither operation starts the other. C4-01 still lists the face detail pass as a later step the user may take; the app does not run it inside this edit.
+
+When the still has Characters, each likeness stays intact:
+
+- Offer a protect-faces mask. It is on by default and MAY be turned off. On, it excludes the detected face boxes from the editable region.
+- After the edit, run the C5-01 head-size check and a face-similarity check against the pre-edit faces. If either check fails, block auto-accept and show both versions.
+
+Klein renders at its own whitelist (C6-04). The still is mapped onto the project canvas by the C6-05 rule: center cover-crop, then LANCZOS downscale, never upscale. Example: a 1344x768 project uses Klein at 1360x768, then center-crops 8 pixels from each side. No resize is required after that crop.
 
 ---
 
@@ -233,6 +242,9 @@ The prompt is the character's trigger, then pose, wardrobe and setting (Producer
 - GIVEN the Storyboard WHEN Stage-1 is opened THEN there is no three-seed H3 preview control.
 - GIVEN a non-app process holding 6 GB of GPU memory WHEN a GPU job starts THEN it fails with `gpu_busy_external` naming the process.
 - GIVEN `face_pass_krea_available=false` WHEN a Creative runs a face detail pass for a Character with a FLUX keeper LoRA THEN Route B runs AND a head-size change above 5% blocks auto-accept.
+- GIVEN a character still made by FLUX.1 Dev and a character LoRA WHEN a Creative runs an item edit THEN the job uses `flux_3_image_klein` at a whitelisted size mapped by C6-05 (1360x768 center-cropped 8 pixels a side onto 1344x768) AND no character LoRA is loaded AND `face_detail_pass` is not started.
+- GIVEN that item edit WHEN protect-faces is left at its default AND the still names characters THEN the edit mask excludes the detected face boxes.
+- GIVEN the edit changes face height by more than 5% OR the face-similarity check fails THEN auto-accept is blocked AND both versions are kept.
 
 ---
 
@@ -242,7 +254,7 @@ The prompt is the character's trigger, then pose, wardrobe and setting (Producer
 2. Per-job adapters and `lora_load_failed` (C3), then the `flux1_dev` row and FLUX pipelines (C1).
 3. Resolution whitelists in the registry, API and UI, the mapping step, the 1024x576-to-1344x768 migration with `needs_rerender` flags, and the removal of the three-seed Stage-1 preview (C6).
 4. Character and CharacterLoRA, API and panel (C2), one-LoRA default (C4).
-5. Face detail pass, Route B first, then Route A behind its gate (C5).
+5. Face detail pass, Route B first, then Route A behind its gate (C5). Klein item edit is separate (C5-05): no character LoRAs, protect-faces on by default, likeness checks after the edit.
 6. Multi-character Ref2VA as a gated route, plus the 1344x768 VRAM and identity measurements that open the gate (C7, C6-07).
 7. GPU-process preflight (C8).
 
@@ -273,6 +285,20 @@ C13-02. Automatically migrate existing 1024x576 projects to 1344x768. The migrat
 C13-03. Do not default multi-character shots to Ref2VA until VRAM and identity are measured at 1344x768. Keep the current default (FL2VA from the approved still). Gate the Ref2VA multi-character route behind that measurement (`ref2va_multi_character_available`, starts false). See C7.
 
 C13-04. The Krea 2 Community License fits: yearly revenue is under USD 1,000,000 or the output is not commercial. Krea 2 is allowed as an Admin-acknowledged option. Keep FLUX.1 Dev inpaint as the default face fix until the unmerged Diffusers reference-image path (huggingface/diffusers PR #14370) lands and is compared with Producer's results. The V2 non-commercial identity-edit LoRA stays excluded. See C5-02 and C5-03.
+
+---
+
+# Section C14: Owner Clarification, Klein Item Edits (December 6, 2026)
+
+Recorded the same day, after C13. This is the signed record of C5-05.
+
+C14-01. FLUX 3 Image Klein (`flux_3_image_klein`, IMG-04) is the tool for adding and removing items in a character still: props, objects, wardrobe items, and background elements. It runs after FLUX.1 Dev and the character LoRA have generated the still. The LoRA provides the likeness at generation time. Klein edits do not load character LoRAs and do not need them.
+
+C14-02. The face detail pass (C5, FLUX.1 Dev inpaint by default) is a separate operation that the user runs on its own. It is not part of a Klein item edit, and neither one triggers the other.
+
+C14-03. A Klein edit on a still that has Characters in it must keep each likeness intact. The protect-faces mask is optional and on by default. It excludes the detected face boxes from the editable region. After the edit, run the C5-01 head-size check and a face-similarity check against the pre-edit faces. If either check fails, block auto-accept and show both versions.
+
+C14-04. Klein runs at its own whitelisted sizes. Map them to the project canvas with the C6 crop rule. A 1344x768 project uses 1360x768, center-cropped 8 pixels from each side.
 
 ---
 

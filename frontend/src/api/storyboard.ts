@@ -23,3 +23,12 @@ export async function updateKeyframe(projectId: string, keyframeId: string, data
 export async function deleteKeyframe(projectId: string, keyframeId: string) {
   await api.delete(`/projects/${projectId}/keyframes/${keyframeId}`)
 }
+
+export async function itemEditKeyframe(
+  projectId: string,
+  keyframeId: string,
+  data: { prompt: string; protect_faces?: boolean; face_boxes?: Array<Record<string, number>>; source_asset_id?: string },
+) {
+  const res = await api.post(`/projects/${projectId}/keyframes/${keyframeId}/item-edit`, data)
+  return res.data
+}

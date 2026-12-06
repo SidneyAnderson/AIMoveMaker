@@ -154,12 +154,15 @@ def clip_options(clip: VideoClip) -> dict:
 
 
 def plan_for_clip(project: Project, clip: VideoClip,
-                  operation_override: str | None = None) -> tuple[CoreOperation, ShotRequest, RouteTrace]:
+                  operation_override: str | None = None,
+                  extra_options: dict | None = None) -> tuple[CoreOperation, ShotRequest, RouteTrace]:
     """Clips created before Phase 1 have no core_operation; they route as generate_shot. `operation_override`
     restore_refine runs finishing on the clip's own output (reroll-upscale)."""
     try:
         operation = parse_core_operation(operation_override or clip.core_operation or "generate_shot")
         request = shot_request_for_clip(project, clip)
+        if extra_options:
+            request.options.update(extra_options)
         if operation_override == "restore_refine":
             request.source_asset_id = clip.output_asset_id or request.source_asset_id
         return operation, request, get_adapter(project.core_video_model).plan(operation, request)

@@ -39,7 +39,7 @@ from backend.pipelines.adapters.base import (
 
 FPS = 24
 MIN_FRAMES, MAX_FRAMES = 124, 345          # v1.5 B3-03, measured 2026-12-02
-DEFAULT_SIZE = (1024, 576)                 # the measured resolution (Phase 0)
+DEFAULT_SIZE = (1344, 768)                # trained 16:9 canvas (v1.6 C6). VRAM at this size is unmeasured.
 MAX_REFS = {"image": 9, "video": 3, "audio": 3}   # diffusers MiniMaxH3*Reference limits
 _LABEL = {"image": "Picture", "video": "Video", "audio": "Audio"}
 

@@ -54,8 +54,8 @@ async def test_create_h3_project_defaults(client, db_session, h3_profile):
     assert body["core_video_model"] == "minimax_h3"
     assert body["workflow_profile_key"] == "h3_default"
     assert body["h3_base_variant"] == "turbo4"  # v1.5 B10
-    # Defaults come from the profile's measured tuple (v1.5 B3-02).
-    assert (body["fps"], body["resolution_w"], body["resolution_h"]) == (24, 1024, 576)
+    # v1.6 C6: the default canvas is the trained 1344x768. It is offered and not VRAM-verified.
+    assert (body["fps"], body["resolution_w"], body["resolution_h"]) == (24, 1344, 768)
 
 
 @pytest.mark.asyncio
@@ -93,7 +93,7 @@ async def test_core_model_and_profile_are_immutable(client, db_session, h3_profi
 @pytest.mark.asyncio
 async def test_legacy_project_assign_once(client, db_session, h3_profile):
     admin = await make_user(db_session)
-    legacy = Project(title="Before Phase 1", created_by=admin.id, fps=24, resolution_w=1280, resolution_h=720)
+    legacy = Project(title="Before Phase 1", created_by=admin.id, fps=24, resolution_w=1344, resolution_h=768)
     db_session.add(legacy)
     await db_session.commit()
     act_as(admin)

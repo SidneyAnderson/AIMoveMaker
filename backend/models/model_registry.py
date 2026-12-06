@@ -109,3 +109,5 @@ class ModelRegistry(Base):
     image_role: Mapped[str | None] = mapped_column(
         Enum("t2i", "edit", "both", "training_base", name="image_role_enum"), nullable=True
     )
+    # v1.6 C6: sizes this checkpoint may be asked to render. Empty means the row has no whitelist yet.
+    allowed_resolutions: Mapped[list | None] = mapped_column(JSON, nullable=True)

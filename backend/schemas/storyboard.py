@@ -52,6 +52,18 @@ class KeyframeCreate(BaseModel):
     structured_prompt_json: dict | None = None
     structured_prompt_draft_json: dict | None = None
     refmods_json: list | None = None
+    character_ids: list[str] | None = None
+    width: int | None = None
+    height: int | None = None
+    allow_lora_stack: bool = False
+
+
+class ItemEditRequest(BaseModel):
+    """Klein item edit (v1.6 C5-05). protect_faces defaults on."""
+    prompt: str
+    protect_faces: bool = True
+    face_boxes: list[dict] | None = None
+    source_asset_id: str | None = None
 
 
 class KeyframeUpdate(BaseModel):
@@ -109,6 +121,8 @@ class KeyframeResponse(BaseModel):
     structured_prompt_json: dict | None = None
     structured_prompt_draft_json: dict | None = None
     refmods_json: list | None = None
+    character_ids: list | None = None
+    route_trace: dict | None = None
 
     @model_validator(mode="after")
     def populate_prompt_alias(self):

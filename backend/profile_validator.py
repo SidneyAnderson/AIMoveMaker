@@ -85,7 +85,14 @@ def validate_against_profile(
         else:
             legal = list(_get(profile, "legal_resolutions") or [])
             verified = [r for r in legal if r.get("is_verified")]
-            if legal and not any(r.get("width") == width and r.get("height") == height for r in verified):
+            offered = any(r.get("width") == width and r.get("height") == height for r in legal)
+            if legal and not offered:
+                allowed = [f"{r.get('width')}x{r.get('height')}" for r in legal]
+                issues.append(ProfileIssue(
+                    "error", "profile_limit_violation",
+                    f"{width}x{height} is not a resolution this profile offers.",
+                    {"limit": "resolution", "width": width, "height": height, "allowed": allowed}))
+            elif legal and not any(r.get("width") == width and r.get("height") == height for r in verified):
                 issues.append(ProfileIssue(
                     "warning", "profile_unverified",
                     f"{width}x{height} has not been measured on this hardware; VRAM fit is unverified.",

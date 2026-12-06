@@ -1,6 +1,6 @@
 """Seed Hunter review and continuity on H3 clips (PRD addendum v1.4 Section A9; v1.5 B4, B5-04).
 
-- start_previews: Stage-1, three takes for seeds a, a+1000, a+2000 at 0.2 to 0.4 MP (PREVIEW-01, 02).
+- start_previews: removed in v1.6 C13-01. The endpoint answers 409 capability_unavailable.
 - promote_preview: one take becomes the clip's output; the others stay (PREVIEW-04). Descendants go stale (CONT-06).
 - upscale_latent: Stage-2 on the promoted take. The H3 3D latent upscaler is not ported (PREVIEW-08, TBD), so the
   Engineer must choose the labeled spatial fallback (PREVIEW-05); first/last stills are exported (PREVIEW-06).
@@ -11,8 +11,6 @@
 
 All of these are Engineer + EngActive, or Admin (A9.6).
 """
-import math
-
 from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,17 +54,6 @@ async def _load(db: AsyncSession, user: User, project_id: str, clip_id: str) -> 
     return project, clip
 
 
-def preview_size(megapixels: float | None) -> str | None:
-    """16:9 size in multiples of 32 (an H3 pipeline rule) closest to the requested megapixels."""
-    if megapixels is None:
-        return None
-    if not 0.2 <= megapixels <= 2.0:
-        raise_api_error(422, "profile_limit_violation", "Preview megapixels must be between 0.2 and 2.0.",
-                        {"limit": "megapixels", "value": megapixels})
-    w = max(32, round(math.sqrt(megapixels * 1e6 * 16 / 9) / 32) * 32)
-    return f"{w}x{max(32, round(w * 9 / 16 / 32) * 32)}"
-
-
 async def _check_frames(db: AsyncSession, project: Project, frames: int | None) -> None:
     if frames is not None:
         from backend.services.routing_service import validate_clip
@@ -76,15 +63,11 @@ async def _check_frames(db: AsyncSession, project: Project, frames: int | None) 
 
 async def start_previews(db: AsyncSession, user: User, project_id: str, clip_id: str, seed: int | None,
                          frames: int | None, megapixels: float | None, priority: str = "normal"):
-    project, clip = await _load(db, user, project_id, clip_id)
-    await _check_frames(db, project, frames)
-    options: dict = {"seed": seed, "frames": frames}
-    size = preview_size(megapixels)
-    if size:
-        options["width"], options["height"] = (int(v) for v in size.split("x"))
-    return await create_job(db, user.id, {
-        "project_id": project_id, "type": "video_preview", "source_entity_type": "videoclip",
-        "source_entity_id": clip.id, "priority": priority, "options": options})
+    """v1.6 C13-01: there is no three-seed Stage-1 preview. Render at the project canvas instead."""
+    await _load(db, user, project_id, clip_id)
+    raise_api_error(status.HTTP_409_CONFLICT, "capability_unavailable",
+                    "The three-seed H3 preview was removed. New shots render at the project canvas.",
+                    {"removed": "h3_three_seed_preview"})
 
 
 async def _mark_descendants_stale(db: AsyncSession, clip_id: str) -> None:
