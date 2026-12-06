@@ -49,6 +49,14 @@ The build-contract addendum extending AI Movie Maker v1 with the Movie Maker lay
 
 v1.5 is a delta: it wins over v1.4 for every requirement it names, and v1.4 stays the base contract for everything else.
 
+### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.6.md**
+**Version:** 1.6. Amends Addendum v1.5  
+**Status:** Approved by the owner December 6, 2026. Not built yet  
+**Date:** December 6, 2026  
+**Changelog:** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs while H3 builds the movie. Adds a Character registry (trigger, LoRA, strength, seed, keeper, portrait, description, H3 Subject/Picture mapping), per-job named LoRA adapters (fixes the never-unfused LoRAs in `ImagePipeline._load_loras`), one LoRA per still by default, a face detail pass (FLUX.1 Dev inpaint as the default; Krea 2 identity edit behind a gate once the unmerged Diffusers path is compared with Producer's results), per-model resolution whitelists enforced in the API and UI (H3: the 768-short-edge canvases, 1344x768 for 16:9), automatic migration of 1024x576 projects to 1344x768 with old renders flagged for re-render (never silently upscaled), the three-seed Stage-1 H3 preview dropped, a gated Ref2VA route for multi-character shots (FL2VA remains the default until 1344x768 VRAM and identity are measured), and a GPU-process preflight. Owner decisions of December 6, 2026 are in Section C13.
+
+v1.6 is a delta: it wins over v1.5 and v1.4 for every requirement it names.
+
 ### **addendum/AIMoveMaker_PRD_Phase4_Note_v1.0.md**
 **Version:** 1.0. Follow-on note to v1.4 and v1.5 for Phase 4  
 **Status:** Implemented  
@@ -61,6 +69,9 @@ Word format version of the v1.4 addendum.
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.docx**
 Word format version of the v1.5 amendment.
+
+### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.6.docx**
+Word format version of the v1.6 amendment.
 
 ---
 
