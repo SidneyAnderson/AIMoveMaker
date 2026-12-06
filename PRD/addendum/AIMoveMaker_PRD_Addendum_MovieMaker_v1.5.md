@@ -7,7 +7,7 @@ Movie Maker Layers: H3-Only Amendment
 | Version | 1.5. Amends Addendum v1.4, which amends PRD v1.0 |
 | Status | In force. Phases 0 to 5 are built and merged (December 2, 2026) |
 | Date | December 2, 2026 |
-| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. Section B12 (added December 2, 2026): the owner's rule for paid cloud connections and what the first live Vast.ai runs showed. |
+| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. Section B12 (added December 2, 2026): the owner's rule for paid cloud connections and what the first live Vast.ai runs showed. December 6, 2026: Section B9 records delivery. The v1.4 and v1.5 estimate columns stay as history, an Actual column lists each phase as done with its merge date and pull request, and no phases remain. |
 | Classification | Independent Project. Confidential |
 | Intended Reader | AI Build Agent + Engineering Team |
 | Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md` |
@@ -175,17 +175,18 @@ B8-01. The keyframe image layer (v1.4 Section A18) is unchanged by this amendmen
 
 # Section B9: Delivery Plan (amends v1.4 Section A16)
 
-Phase 0 is complete (November 28 to December 1, 2026). Removing two families shortens Phases 2, 3, and 5. Figures are engineering estimates, not commitments.
+Phases 0 to 5 are built and merged. The v1.4 and v1.5 columns are the planning estimates, kept as history. They were engineering estimates, not commitments. Removing two families shortened the v1.5 estimates for Phases 2, 3, and 5; those columns for Phases 1 to 5 summed to 33 to 47 days (estimate). The Actual column is the merge on `main` (`git log --first-parent main`). Phase 0 was measured on the owner's RTX 5090 from November 28 to December 1, 2026.
 
-| Phase | v1.4 estimate | v1.5 estimate | Change |
-|---|---|---|---|
-| 0 | 6 to 9 days | done | Measured on the owner's RTX 5090 |
-| 1 | 6 to 8 days | 5 to 7 days | One family, one profile, two fewer queues |
-| 2 | 7 to 10 days | 6 to 9 days | Converter for H3 only; ModelOpt path proven |
-| 3 | 14 to 18 days | 8 to 11 days | One adapter instead of three |
-| 4 | 6 to 9 days | 6 to 9 days | Unchanged |
-| 5 | 10 to 13 days | 8 to 11 days | No Bernini venv, no LTX/Wan workers |
-| **Remaining (1 to 5)** | | **33 to 47 days (estimate)** | |
+| Phase | v1.4 estimate | v1.5 estimate | Change | Actual |
+|---|---|---|---|---|
+| 0 | 6 to 9 days | done | Measured on the owner's RTX 5090 | Done. Merged December 1, 2026 (pull request #3) |
+| 1 | 6 to 8 days | 5 to 7 days | One family, one profile, two fewer queues | Done. Merged December 1, 2026 (pull request #4) |
+| 2 | 7 to 10 days | 6 to 9 days | Converter for H3 only; ModelOpt path proven | Done. Merged December 2, 2026 (pull request #5) |
+| 3 | 14 to 18 days | 8 to 11 days | One adapter instead of three | Done. Merged December 2, 2026 (pull request #6) |
+| 4 | 6 to 9 days | 6 to 9 days | Unchanged | Done. Merged December 2, 2026 (pull requests #7 and #9) |
+| 5 | 10 to 13 days | 8 to 11 days | No Bernini venv, no LTX/Wan workers | Done. Merged December 2, 2026 (pull request #8) |
+
+No phases remain. Follow-on work after the phase merges is in pull requests #10 to #20 (#10 to #16 merged December 2, 2026; #17 to #20 merged December 4, 2026).
 
 # Section B10: Acceptance Criteria Added or Changed
 

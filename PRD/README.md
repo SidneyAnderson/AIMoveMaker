@@ -45,7 +45,7 @@ The build-contract addendum extending AI Movie Maker v1 with the Movie Maker lay
 **Version:** 1.5. Amends Addendum v1.4  
 **Status:** In force. Phases 0 to 5 are built and merged (December 2, 2026)  
 **Date:** December 2, 2026  
-**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Remaining delivery estimate 33 to 47 days (estimate). Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results, and offers it at timeline export (B11-09). Section B12 (added December 2, 2026) sets the owner's rule for paid cloud connections (visible, terminable, never left behind), how Vast.ai bills, and the record of the live runs up to the first completed render. The owner confirmed B2-04: projects created before the model lock are not assigned a model automatically.
+**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Section B9 (December 6, 2026) keeps the v1.4 and v1.5 estimates as history, records each phase as done with its merge date and pull request, and states that no phases remain. Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results, and offers it at timeline export (B11-09). Section B12 (added December 2, 2026) sets the owner's rule for paid cloud connections (visible, terminable, never left behind), how Vast.ai bills, and the record of the live runs up to the first completed render. The owner confirmed B2-04: projects created before the model lock are not assigned a model automatically.
 
 v1.5 is a delta: it wins over v1.4 for every requirement it names, and v1.4 stays the base contract for everything else.
 
@@ -58,6 +58,9 @@ Pins down what v1.4 left open for Phase 4: the structured H3 prompt and RefMods,
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.docx**
 Word format version of the v1.4 addendum.
+
+### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.docx**
+Word format version of the v1.5 amendment.
 
 ---
 
@@ -224,7 +227,7 @@ All PRD documents follow the build-contract convention system:
 
 ## Effort Estimate Summary
 
-These were the planning estimates. The build itself is complete: Phases 0 to 5 and the follow-up work were merged between November 28 and December 2, 2026 (pull requests #3 to #14).
+These were the planning estimates. The build itself is complete: Phases 0 to 5 were merged December 1 to December 2, 2026 (pull requests #3 to #9), and follow-on work through pull request #20 was merged by December 4, 2026.
 
 | Phase | Estimate | Focus |
 |-------|----------|-------|
@@ -252,4 +255,4 @@ These were the planning estimates. The build itself is complete: Phases 0 to 5 a
 
 ---
 
-*Last Updated: December 2, 2026*
+*Last Updated: December 6, 2026*
