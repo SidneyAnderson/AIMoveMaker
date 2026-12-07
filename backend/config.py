@@ -142,8 +142,9 @@ class Settings(BaseSettings):
     FLUX1_DEV_DIR: str = ""
     # Character LoRAs (v1.6 C2). A FLUX/FRIENDS-style folder. Relative LoRA file names resolve under it.
     FLUX_LORA_ROOT: str = ""
-    # v1.6 C7 / C13-03: multi-character Ref2VA stays off until VRAM and identity are measured at 1344x768.
-    REF2VA_MULTI_CHARACTER_AVAILABLE: bool = False
+    # v1.6 C7-03 / C13-03: shots that name two or more Characters route to Ref2VA keep_consistent. The owner turned
+    # this on December 7, 2026 after the 1344x768 C6-07 measurements. Set false to route them to FL2VA again.
+    REF2VA_MULTI_CHARACTER_AVAILABLE: bool = True
     # v1.6 C5-02: Krea 2 identity edit stays off until Diffusers PR #14370 is available and compared.
     FACE_PASS_KREA_AVAILABLE: bool = False
     # v1.6 C8: a foreign GPU process above this many GB fails the job before the mutex is taken.

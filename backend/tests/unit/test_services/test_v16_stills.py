@@ -163,24 +163,73 @@ def test_two_loras_warn_and_three_are_refused():
         raise AssertionError("three character LoRAs are not a measured stack")
 
 
-def test_multi_character_stays_on_fl2va_until_the_gate_opens(monkeypatch):
+def _multi_request(n=3, **options):
+    chars = [_character(name, 1100 + i) for i, name in enumerate(["Deb", "Sid", "Nick", "Anna", "Lance", "Kristen"][:n])]
+    return ShotRequest(project_id="p", first_frame_asset_id="still",
+                       options={"characters": chars, "approved_still_asset_id": "still", **options},
+                       reference_asset_ids=["ref"])
+
+
+def test_multi_character_routes_to_ref2va_by_default():
+    """Owner decision December 7, 2026 ("Yes, turn it on"): C7-03 / C13-03."""
     from backend.config import get_settings
 
-    chars = [_character("Deb", 1101), _character("Sid", 202), _character("Nick", 1104)]
-    request = ShotRequest(project_id="p", first_frame_asset_id="still",
-                          options={"characters": chars, "approved_still_asset_id": "still"},
-                          reference_asset_ids=["ref"])
-    adapter = MiniMaxH3Adapter()
-    monkeypatch.setattr(get_settings(), "REF2VA_MULTI_CHARACTER_AVAILABLE", False)
-    held = adapter.plan(CoreOperation.generate_shot, request)
-    assert held.partition == "fl2va" and held.extra["references_dropped"] is True
-    assert [s["name"] for s in held.extra["subjects"]] == ["Deb", "Sid", "Nick"]
-
-    monkeypatch.setattr(get_settings(), "REF2VA_MULTI_CHARACTER_AVAILABLE", True)
-    opened = adapter.plan(CoreOperation.generate_shot, request)
+    assert get_settings().REF2VA_MULTI_CHARACTER_AVAILABLE is True
+    opened = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request())
     assert opened.partition == "ref2va" and opened.tool_id == "h3.ref2va.multi_character"
     assert opened.extra["pictures"] == ["still", "portrait-Deb", "portrait-Sid", "portrait-Nick"]
     assert [s["index"] for s in opened.extra["subjects"]] == [1, 2, 3]
+    assert opened.extra["suggested_route_on_failure"] == "fl2va" and not opened.extra["profile_unverified"]
+
+
+def test_multi_character_can_still_be_rendered_on_fl2va():
+    held = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(multi_character_route="fl2va"))
+    assert held.partition == "fl2va" and held.tool_id == "h3.fl2va"
+    assert held.extra["references_dropped"] is True and held.extra["route_chosen"] == "fl2va"
+    assert [s["name"] for s in held.extra["subjects"]] == ["Deb", "Sid", "Nick"]
+
+
+def test_multi_character_returns_to_fl2va_when_the_gate_is_turned_off(monkeypatch):
+    from backend.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "REF2VA_MULTI_CHARACTER_AVAILABLE", False)
+    held = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request())
+    assert held.partition == "fl2va" and held.extra["route_chosen"] == "gate_off"
+    override = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(ref2va_multi_override=True))
+    assert override.partition == "ref2va" and override.extra["profile_unverified"] is True
+
+
+def test_multi_character_refuses_more_pictures_than_were_measured():
+    from backend.pipelines.adapters.base import RoutingError
+
+    assert MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(5)).partition == "ref2va"  # 6 pictures
+    try:
+        MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(6))  # 7 pictures
+    except RoutingError as exc:
+        assert exc.error_code == "reference_limit" and exc.detail["suggested_route"] == "fl2va"
+    else:
+        raise AssertionError("seven pictures were never measured")
+
+
+def test_multi_character_memory_failure_suggests_fl2va_and_does_not_fall_back():
+    import types
+
+    from backend.tasks import h3_tasks
+
+    class _Session:
+        def commit(self):
+            pass
+
+    job = types.SimpleNamespace(route_trace={"tool_id": "h3.ref2va.multi_character"}, status="running",
+                                error_code=None, error_msg=None, completed_at=None)
+    result = h3_tasks._fail(_Session(), job, None, "insufficient_memory", "insufficient_memory: stage x needs 30 GB")
+    assert result == {"status": "failed", "error_code": "insufficient_memory"}
+    assert job.status == "failed" and "multi_character_route=fl2va" in job.error_msg
+    assert job.route_trace["suggested_route"] == "fl2va" and job.route_trace["tool_id"] == "h3.ref2va.multi_character"
+    plain = types.SimpleNamespace(route_trace={"tool_id": "h3.fl2va"}, status="running", error_code=None,
+                                  error_msg=None, completed_at=None)
+    h3_tasks._fail(_Session(), plain, None, "insufficient_vram", "oom")
+    assert plain.error_msg == "oom" and "suggested_route" not in plain.route_trace
 
 
 def test_face_pass_defaults_to_flux_inpaint_and_blocks_a_grown_head():

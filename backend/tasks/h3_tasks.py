@@ -36,7 +36,17 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+MULTI_CHARACTER_TOOL = "h3.ref2va.multi_character"
+FL2VA_SUGGESTION = (" This shot names several characters and ran on Ref2VA. Nothing was re-routed: to render it on "
+                    "FL2VA from the approved still instead, submit it again with options multi_character_route=fl2va.")
+
+
 def _fail(session: Session, job, clip, code: str, msg: str) -> dict:
+    if code in ("insufficient_memory", "insufficient_vram") \
+            and (job.route_trace or {}).get("tool_id") == MULTI_CHARACTER_TOOL:
+        # C13-03 / C16-03: a multi-character shot that does not fit fails cleanly and says what to do. No silent fallback.
+        job.route_trace = {**job.route_trace, "suggested_route": "fl2va", "silent_fallback": False}
+        msg = msg.rstrip()[:1000 - len(FL2VA_SUGGESTION)] + FL2VA_SUGGESTION
     job.status, job.error_code, job.error_msg, job.completed_at = "failed", code, msg[:1000], _now()
     if clip is not None:
         clip.render_state = "error"

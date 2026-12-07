@@ -11,7 +11,7 @@ ModelOpt NVFP4 runtime (Phase 3, v1.5 B5).
 from backend.config import get_settings
 from backend.core_video import H3_DEFAULT_BASE_VARIANT, H3_VARIANT_DEFAULT_STEPS
 from backend.pipelines.adapters.base import (
-    CoreOperation, EngineNotReady, RouteResult, RouteTrace, ShotRequest, require_inputs,
+    CoreOperation, EngineNotReady, RouteResult, RouteTrace, RoutingError, ShotRequest, require_inputs,
 )
 from backend.pipelines.adapters.gates import gate_passed
 
@@ -19,33 +19,51 @@ REF2VA_GATE = "h3_ref2va"
 MULTI_GATE = "ref2va_multi_character"
 
 
-def _multi_character_trace(request, trace):
-    """C7 / C13-03. Two or more named characters stay on FL2VA until the 1344x768 gate is opened.
+# Pictures a Ref2VA multi-character shot may carry: the approved still plus five portraits is the largest case measured
+# at 1344x768 (6 references, 28.18 GB, PRD/results/v1.6_GPU_Test_Run_2026-12-07.md).
+MAX_MULTI_PICTURES = 6
 
-    When the gate is on, Picture 1 is the approved still and Pictures 2.. are portraits in order.
-    An Engineer override while the gate is off is marked profile_unverified. It is not the default.
+
+def _multi_character_trace(request, trace):
+    """C7-03 / C13-03 (owner decision December 7, 2026: "Yes, turn it on"). Two or more named characters route to
+    Ref2VA keep_consistent by default: Picture 1 is the approved still and Pictures 2.. are the portraits in order.
+
+    FL2VA stays available: options["multi_character_route"] = "fl2va" (the suggestion a memory failure gives) renders
+    the shot from the approved still on FL2VA, and the dropped references are recorded. If
+    REF2VA_MULTI_CHARACTER_AVAILABLE is turned off an Engineer can still ask for Ref2VA with ref2va_multi_override
+    (marked profile_unverified). A Ref2VA shot that does not fit fails insufficient_memory or insufficient_vram; it
+    is never re-routed to FL2VA silently.
     """
-    characters = list((request.options or {}).get("characters") or [])
+    options = request.options or {}
+    characters = list(options.get("characters") or [])
     if len(characters) < 2:
         return None
     from backend.still_routing import h3_subject_map
 
-    approved = (request.options or {}).get("approved_still_asset_id") or request.first_frame_asset_id
+    approved = options.get("approved_still_asset_id") or request.first_frame_asset_id
     mapping = h3_subject_map(characters, approved)
     gate = bool(get_settings().REF2VA_MULTI_CHARACTER_AVAILABLE)
-    override = bool((request.options or {}).get("ref2va_multi_override"))
-    if gate or override:
+    want_fl2va = str(options.get("multi_character_route") or "").lower() == "fl2va"
+    override = bool(options.get("ref2va_multi_override"))
+    if (gate and not want_fl2va) or (override and not gate):
         pictures = [p for p in [approved, *[c.get("portrait_asset_id") for c in characters]] if p]
+        if len(pictures) > MAX_MULTI_PICTURES:
+            raise RoutingError(
+                "reference_limit",
+                f"{len(pictures)} pictures is more than the {MAX_MULTI_PICTURES} measured for Ref2VA at 1344x768. "
+                "Name fewer characters, or render this shot on FL2VA (options multi_character_route=fl2va).",
+                {"pictures": len(pictures), "limit": MAX_MULTI_PICTURES, "suggested_route": "fl2va"})
         built = trace("h3.ref2va.multi_character", True, "ref2va", "ref2va", gate=MULTI_GATE)
         built.extra = {**mapping, "pictures": pictures, "ref2va_multi_character_available": gate,
-                       "profile_unverified": not gate}
+                       "profile_unverified": not gate, "suggested_route_on_failure": "fl2va"}
         if not gate:
             built.fallback_reason = "profile_unverified"
         return built
     built = trace("h3.fl2va", True, "fl2va", "fl2va")
     dropped = bool(request.reference_asset_ids)
     built.extra = {**mapping, "pictures": [approved] if approved else [],
-                   "ref2va_multi_character_available": False, "references_dropped": dropped}
+                   "ref2va_multi_character_available": gate, "references_dropped": dropped,
+                   "route_chosen": "fl2va" if want_fl2va else "gate_off"}
     if dropped:
         built.fallback_reason = "references_dropped"
     return built
