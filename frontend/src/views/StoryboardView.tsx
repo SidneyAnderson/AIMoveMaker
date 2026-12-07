@@ -11,6 +11,9 @@ import { ImagePlus, Wand2, Send, Plus, Trash2, X, Save, History, Search, Sliders
 import CanvasEditor from '@/components/canvas/CanvasEditor'
 import CharactersPanel from '@/components/characters/CharactersPanel'
 import KleinItemEdit from '@/components/storyboard/KleinItemEdit'
+import CharacterPicker from '@/components/characters/CharacterPicker'
+import JobProgress from '@/components/jobs/JobProgress'
+import { generateKeyframeStill } from '@/api/jobs'
 import PromptIDE from '@/components/prompt/PromptIDE'
 import { getAssetDownloadUrl } from '@/api/assets'
 import { createTemplate, listHistory, listTemplates, applyTemplate, createHistory } from '@/api/prompts'
@@ -30,6 +33,7 @@ interface KeyframeFormData {
   cn_strength: number
   cn_control_asset_id: string
   lora_stack: Array<{ lora_id: string; weight: number }>
+  character_ids: string[]
 }
 
 const defaultForm: KeyframeFormData = {
@@ -45,6 +49,12 @@ const defaultForm: KeyframeFormData = {
   cn_strength: 1.0,
   cn_control_asset_id: '',
   lora_stack: [],
+  character_ids: [],
+}
+
+function apiError(err: any, fallback: string): string {
+  const d = err?.response?.data?.detail
+  return (typeof d === 'object' ? d?.message : d) || fallback
 }
 
 export default function StoryboardView() {
@@ -155,6 +165,7 @@ export default function StoryboardView() {
       if (formData.lora_stack.length > 0) {
         payload.lora_stack = formData.lora_stack
       }
+      if (formData.character_ids.length > 0) payload.character_ids = formData.character_ids
       return createKeyframe(projectId!, payload)
     },
     onSuccess: (newKf: any) => {
@@ -191,6 +202,43 @@ export default function StoryboardView() {
     },
     onError: () => toast.error('Failed to delete keyframe'),
   })
+
+  // Audit P0 item 1: generate stills. The server routes each one (FLUX + keeper LoRA for a named character,
+  // otherwise the C15 plain-T2I default); the job id per keyframe drives the live status and Cancel.
+  const [stillJobs, setStillJobs] = useState<Record<string, string>>({})
+  const [generatingAll, setGeneratingAll] = useState(false)
+  const generateStill = async (keyframeId: string, quiet = false) => {
+    try {
+      const job = await generateKeyframeStill(projectId!, keyframeId)
+      setStillJobs((m) => ({ ...m, [keyframeId]: job.id }))
+      if (!quiet) toast.success('Still queued')
+      return true
+    } catch (err: any) {
+      toast.error(apiError(err, 'Could not queue the still'))
+      return false
+    }
+  }
+  const generateAll = async () => {
+    if (!keyframes.length) {
+      toast.error('Add a keyframe first')
+      return
+    }
+    setGeneratingAll(true)
+    let ok = 0
+    for (const kf of keyframes) {
+      if (await generateStill(kf.id, true)) ok += 1
+    }
+    setGeneratingAll(false)
+    if (ok) toast.success(`Queued ${ok} of ${keyframes.length} stills`)
+  }
+  const saveCharacters = async (keyframeId: string, ids: string[]) => {
+    try {
+      await updateKeyframe(projectId!, keyframeId, { character_ids: ids })
+      queryClient.invalidateQueries({ queryKey: ['keyframes', projectId] })
+    } catch (err: any) {
+      toast.error(apiError(err, 'Could not save the characters'))
+    }
+  }
 
   const handleSubmit = () => {
     if (!form.prompt.trim()) {
@@ -245,10 +293,12 @@ export default function StoryboardView() {
               <Plus className="w-3 h-3" /> Add Keyframe
             </button>
             <button
-              disabled={!canEditStoryboard}
+              onClick={generateAll}
+              disabled={!canEditStoryboard || generatingAll || keyframes.length === 0}
+              title="Queue a still for every keyframe"
               className="flex items-center gap-1 px-3 py-1.5 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
             >
-              <Wand2 className="w-3 h-3" /> Generate All
+              <Wand2 className="w-3 h-3" /> {generatingAll ? 'Queueing...' : 'Generate All'}
             </button>
             <button
               disabled={!canSubmitHandoff}
@@ -294,6 +344,16 @@ export default function StoryboardView() {
                   className="w-full px-3 py-2 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
                 />
               </div>
+              {projectId && (
+                <div className="col-span-2">
+                  <label className="text-xs text-text-secondary block mb-1">Characters</label>
+                  <CharacterPicker
+                    projectId={projectId}
+                    value={form.character_ids}
+                    onChange={(ids) => setForm({ ...form, character_ids: ids })}
+                  />
+                </div>
+              )}
               <div>
                 <label className="text-xs text-text-secondary block mb-1">Model ID</label>
                 <input
@@ -666,6 +726,33 @@ export default function StoryboardView() {
               <div>
                 <label className="text-xs text-text-muted block mb-1">Negative Prompt</label>
                 <p className="text-sm text-text-secondary">{selectedKeyframe.negative_prompt || 'None'}</p>
+              </div>
+              {projectId && (
+                <div>
+                  <label className="text-xs text-text-muted block mb-1">Characters</label>
+                  <CharacterPicker
+                    projectId={projectId}
+                    value={selectedKeyframe.character_ids || []}
+                    disabled={!canEditStoryboard}
+                    onChange={(ids) => saveCharacters(selectedKeyframe.id, ids)}
+                  />
+                </div>
+              )}
+              <div className="flex flex-col gap-1.5">
+                <button
+                  onClick={() => generateStill(selectedKeyframe.id)}
+                  disabled={!canEditStoryboard}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-accent text-accent-fg rounded-btn text-sm hover:bg-accent-hover disabled:opacity-50"
+                >
+                  <Wand2 className="w-4 h-4" /> Generate Still
+                </button>
+                {stillJobs[selectedKeyframe.id] && (
+                  <JobProgress
+                    jobId={stillJobs[selectedKeyframe.id]}
+                    label="Still:"
+                    onFinished={() => queryClient.invalidateQueries({ queryKey: ['keyframes', projectId] })}
+                  />
+                )}
               </div>
 
               {/* Global Negative Prompt + Scope Toggle (PRD 4.4.3) */}
