@@ -149,10 +149,48 @@ class RenderAudio:
     path: str
     start_ms: int
     volume: float = 1.0
+    end_ms: int | None = None      # trailer feature 1: the clip stops here on the timeline (None: play to its end)
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    trim_in_ms: int = 0            # skip this much of the source file
+    duck_windows: list | None = None  # [(start_ms, end_ms)] where this clip is lowered by duck_db (music under VO)
+    duck_db: float = 0.0
+    kind: str | None = None        # vo / music / sfx (informational)
+
+
+def audio_clip_filter(a: "RenderAudio") -> str:
+    """ffmpeg chain for one extra audio clip: trim, fades, gain, ducking and the timeline offset (trailer feature 1).
+
+    Fades are on the clip's own clock, before the delay, so a fade-out lands at the clip's end on the timeline."""
+    parts = ["aresample=48000", "aformat=channel_layouts=stereo"]
+    dur_ms = (int(a.end_ms) - int(a.start_ms)) if a.end_ms is not None else None
+    trim_in = max(0, int(a.trim_in_ms or 0))
+    if trim_in or dur_ms:
+        args = [f"start={trim_in / 1000:.3f}"]
+        if dur_ms and dur_ms > 0:
+            args.append(f"duration={dur_ms / 1000:.3f}")
+        parts += [f"atrim={':'.join(args)}", "asetpts=PTS-STARTPTS"]
+    if a.fade_in_ms and a.fade_in_ms > 0:
+        parts.append(f"afade=t=in:st=0:d={a.fade_in_ms / 1000:.3f}")
+    if a.fade_out_ms and a.fade_out_ms > 0 and dur_ms and dur_ms > 0:
+        st = max(0.0, (dur_ms - a.fade_out_ms) / 1000)
+        parts.append(f"afade=t=out:st={st:.3f}:d={a.fade_out_ms / 1000:.3f}")
+    parts.append(f"volume={float(a.volume):.3f}")
+    if a.duck_db and a.duck_windows:
+        gain = 10 ** (-abs(float(a.duck_db)) / 20)
+        for ws, we in a.duck_windows:
+            # Windows are timeline times; the clip's own clock starts at start_ms.
+            ls, le = (int(ws) - int(a.start_ms)) / 1000, (int(we) - int(a.start_ms)) / 1000
+            if le <= 0:
+                continue
+            parts.append(f"volume={gain:.4f}:enable='between(t,{max(0.0, ls):.3f},{le:.3f})'")
+    d = max(0, int(a.start_ms))
+    parts.append(f"adelay={d}|{d}")
+    return ",".join(parts)
 
 
 def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str, size=(1920, 1080), fps=24,
-                    native_audio_rate: bool = False) -> dict:
+                    native_audio_rate: bool = False, clip_audio_gain: float = 1.0) -> dict:
     """EDIT-01 to EDIT-08: grade and transition each clip, join them, mix extra audio, 48 kHz stereo AAC."""
     if not clips:
         raise ValueError("No rendered video clips on the timeline.")
@@ -190,15 +228,17 @@ def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str,
             labels = []
             graph = []
             for j, a in enumerate(audio, start=1):
-                graph.append(f"[{j}:a]aresample=48000,aformat=channel_layouts=stereo,volume={a.volume:.3f},"
-                             f"adelay={int(a.start_ms)}|{int(a.start_ms)}[x{j}]")
+                graph.append(f"[{j}:a]{audio_clip_filter(a)}[x{j}]")
                 labels.append(f"[x{j}]")
-            graph.append(f"[0:a]{''.join(labels)}amix=inputs={len(audio) + 1}:duration=first:normalize=0[aout]")
+            # clip_audio_gain scales the H3 clips' own sound (0 mutes it under a VO-and-music trailer mix).
+            graph.append(f"[0:a]volume={float(clip_audio_gain):.3f}[base]")
+            graph.append(f"[base]{''.join(labels)}amix=inputs={len(audio) + 1}:duration=first:normalize=0[aout]")
             subprocess.run([*args, "-filter_complex", ";".join(graph), "-map", "0:v", "-map", "[aout]",
                             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", rate, "-ac", "2", out],
                            check=True, capture_output=True)
         else:
-            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", joined, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                            "-ar", rate, "-ac", "2", out], check=True, capture_output=True)
+            gain = [] if float(clip_audio_gain) == 1.0 else ["-af", f"volume={float(clip_audio_gain):.3f}"]
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", joined, "-c:v", "copy", *gain, "-c:a", "aac",
+                            "-b:a", "192k", "-ar", rate, "-ac", "2", out], check=True, capture_output=True)
     p = media.probe(out)
     return {"width": p.width, "height": p.height, "duration_s": round(p.duration_s, 3), "frames": p.frames}
