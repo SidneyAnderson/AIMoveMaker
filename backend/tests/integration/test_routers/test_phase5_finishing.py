@@ -153,3 +153,19 @@ async def test_timeline_render_with_seam(client, db_session, test_engine, h3_pro
     job = (await db_session.execute(__import__("sqlalchemy").select(Job).where(Job.id == sent["args"][0]))).scalar_one()
     await db_session.refresh(job)
     assert job.route_trace["audio_clips"] == 1 and job.route_trace["clips"] == 2
+
+
+@pytest.mark.asyncio
+async def test_export_at_the_h3_canvas_size(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                            dispatched):
+    """1344x768 is the v1.6 H3 project canvas; exporting at it keeps the shots' own pixels (NaughtyList run)."""
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    await _two_clips(client, db_session, env, tmp_path)
+    resp = await client.post(f"/api/projects/{env.pid}/render", json={"resolution": "1344x768"})
+    assert resp.status_code == 202, resp.text
+    sent = dispatched[-1]
+    with Session(create_engine(str(test_engine.url).replace("+aiosqlite", ""))) as s:
+        out = execute_render(s, *sent["args"])
+    assert out["status"] == "done" and (out["width"], out["height"]) == (1344, 768)
+    dry = await client.post(f"/api/projects/{env.pid}/rerender", json={"resolution": "1344x768", "dry_run": True})
+    assert dry.status_code == 202, dry.text
