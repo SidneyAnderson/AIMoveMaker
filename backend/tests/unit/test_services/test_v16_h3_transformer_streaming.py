@@ -80,9 +80,9 @@ def test_streamed_blocks_fall_back_to_mmap_without_room_in_the_budget(monkeypatc
 
 
 def test_pinned_part_is_sized_to_leave_the_denoise_reserve(monkeypatch):
-    rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=24.7, remaining_gb=14.2)
+    rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=24.7, remaining_gb=10.0)
     rt._reload_transformer(headroom_gb=16.5)
-    want = (14.2 - hr.DENOISE_RAM_RESERVE_GB) / hr.PINNED_RAM_FACTOR
+    want = (10.0 - hr.DENOISE_RAM_RESERVE_GB) / hr.PINNED_RAM_FACTOR
     assert placed["pinned"] == pytest.approx(want) and placed["pinned"] < placed["excess"]
     assert "pinned RAM" in rt.tr_placement and "from mmap" in rt.tr_placement
 
