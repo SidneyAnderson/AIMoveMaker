@@ -311,3 +311,25 @@ def test_gpu_preflight_blocks_a_foreign_process_and_ignores_a_missing_smi():
         raise AssertionError("6 GB held by another process must block the job")
     assert check_gpu_preflight(runner=lambda: "", own_pids=set()) == []
     assert len(apps) == 2
+
+
+def test_worker_renders_a_multi_character_shot_from_the_scene_and_portraits():
+    import types
+
+    from backend.engines import h3_worker
+
+    calls = {}
+    stub = types.SimpleNamespace(
+        metrics={}, asset_path=lambda a: f"/assets/{a}", _voice=lambda r: [],
+        _refs=lambda items: (list(items), [k for k, _ in items]),
+        _render=lambda trace, request, prompt, **kw: calls.update(prompt=prompt, refs=kw["refs"], frames=kw["frames"])
+        or ("/out/multi.mp4", None),
+        _many=lambda request, one: [one(7)])
+    request = _multi_request()
+    request.prompt, request.frames = "They toast.", 124
+    trace = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, request)
+    files = h3_worker.H3Worker._multi_character(stub, request, trace)
+    assert files == ["/out/multi.mp4"]
+    assert [p for _, p in calls["refs"]] == ["/assets/still", "/assets/portrait-Deb", "/assets/portrait-Sid",
+                                            "/assets/portrait-Nick", "/assets/ref"]
+    assert stub.metrics["multi_character_pictures"] == 5
