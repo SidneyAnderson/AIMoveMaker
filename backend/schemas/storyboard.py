@@ -66,6 +66,16 @@ class ItemEditRequest(BaseModel):
     source_asset_id: str | None = None
 
 
+class FacePassRequest(BaseModel):
+    """Face detail pass, route B (v1.6 C5): FLUX.1 Dev inpaint of one face with the character's keeper LoRA."""
+    character_id: str
+    face_box: list[float]
+    source_asset_id: str | None = None
+    strength: float | None = None
+    seed: int | None = None
+    prompt: str | None = None
+
+
 class KeyframeUpdate(BaseModel):
     positive_prompt: str | None = None
     negative_prompt: str | None = None
