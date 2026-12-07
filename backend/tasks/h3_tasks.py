@@ -84,8 +84,12 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
     req = ShotRequest(**request)
     clip = session.get(VideoClip, req.clip_id) if req.clip_id else None
     job.status, job.started_at, job.progress_pct = "running", _now(), 0
+    captured = None
     if clip is not None:
         clip.render_state = "rendering"
+        from backend.services.incremental_render import capture_before_render
+
+        captured = capture_before_render(session, clip)  # save/load: the inputs this render is made from
     session.commit()
 
     def progress(pct: int, note: str) -> None:
@@ -151,6 +155,9 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
         clip.render_state = "done"
         clip.stale = False
         mark_descendants_stale(session, clip.id)
+        from backend.services.incremental_render import on_shot_rendered
+
+        on_shot_rendered(session, clip, job, assets, captured)  # input hash + asset versions and lineage
     job.status, job.progress_pct, job.completed_at = "done", 100, _now()
     job.route_trace = trace
     job.vram_actual_mb = int(peak * 1000) if peak else None

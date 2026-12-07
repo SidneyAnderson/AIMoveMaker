@@ -31,6 +31,8 @@ import { getAssetDownloadUrl } from '@/api/assets'
 import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
 import ShotEditor from '@/components/timeline/ShotEditor'
 import ExportsPanel from '@/components/timeline/ExportsPanel'
+import { getShotStatus } from '@/api/projectFiles'
+import { ShotStateBadge } from '@/views/ProjectFilesView'
 import JobProgress from '@/components/jobs/JobProgress'
 import { getUpscaler } from '@/api/shots'
 import { exportCaptions, listCues } from '@/api/promptIde'
@@ -246,6 +248,14 @@ export default function TimelineView() {
   const { projectId } = useParams<{ projectId: string }>()
   const queryClient = useQueryClient()
   const setCurrentProject = useProjectStore((s) => s.setCurrentProject)
+  // Save/load: which shots are stale (inputs changed since their clip was rendered), shown on each clip.
+  const { data: shotStatus } = useQuery({
+    queryKey: ['shot-status', projectId],
+    queryFn: () => getShotStatus(projectId!),
+    enabled: !!projectId,
+    refetchInterval: 10000,
+  })
+  const shotStateById = new Map((shotStatus?.shots || []).map((s) => [s.clip_id, s]))
   // Drag sensors are hooks, so they are created once here. Creating them inside the JSX below (only when tracks had
   // loaded, and once per track) changed the number of hooks between renders and blanked the page on a direct load.
   const trackSensors = useSensors(
@@ -708,6 +718,9 @@ export default function TimelineView() {
           >
             <Download className="w-3 h-3" /> {renderMutation.isPending ? 'Submitting...' : 'Render'}
           </button>
+          <Link to={`/projects/${projectId}/files`} className="mr-4 text-xs text-accent hover:underline"
+            title="Asset library, stale shots and re-render, save and export">
+            Files and versions{shotStatus?.counts?.stale ? ` (${shotStatus.counts.stale} stale)` : ''}</Link>
           <Link to={`/projects/${projectId}/trailer`} className="mr-4 text-xs text-accent hover:underline"
             title="Script import, audio tracks, voiceover and callouts">Trailer tools</Link>
 
@@ -1146,6 +1159,10 @@ export default function TimelineView() {
                                   {clip.name || (track.type === 'audio' ? 'audio' : 'clip')}
                                 </span>
                                 {track.type === 'video' && <LineageBadges clip={clip} />}
+                                {track.type === 'video' && shotStateById.get(clip.id) &&
+                                  shotStateById.get(clip.id)!.state !== 'fresh' && (
+                                  <ShotStateBadge shot={shotStateById.get(clip.id)!} />
+                                )}
 
                                 {/* Real waveform visualization for audio clips */}
                                 {track.type === 'audio' && (

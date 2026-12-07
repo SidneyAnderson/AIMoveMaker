@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
@@ -42,6 +42,16 @@ class Asset(Base):
     file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     # v1.6 C6-06: set when the file was rendered at a withdrawn size. The file itself is not rewritten.
     needs_rerender: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    # Asset library (save/load, December 7, 2026): version and lineage of every generated or uploaded file.
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    parent_asset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lineage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    thumbnail_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    origin: Mapped[str] = mapped_column(String(20), default="generated", server_default="generated", nullable=False)
+    entity_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    entity_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

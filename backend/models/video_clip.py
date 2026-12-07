@@ -108,6 +108,9 @@ class VideoClip(Base):
     needs_rerender: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
     # v1.6 C2-04: characters this shot names, in order. Subject/Picture mapping is stored on the job route_trace.
     character_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Incremental re-render: the input hash and inputs the current output was rendered from (stale detection).
+    rendered_input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rendered_inputs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     @property
     def stage1_cached(self) -> bool:
