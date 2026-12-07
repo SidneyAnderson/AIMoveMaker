@@ -229,17 +229,23 @@ class BlockStreamer:
     The buffer is pinned in place with cudaHostRegister (exact size; the caching host allocator would round each
     pin up to a power of two)."""
 
-    def __init__(self, layers):
+    def __init__(self, layers, copy=None):
+        """`copy`: the layers whose weights go into the pinned buffer (default all). The other layers stream straight
+        from their own CPU tensors (the mmap'd checkpoint pages), costing no extra RAM but copying more slowly."""
         import torch
 
+        copy_ids = None if copy is None else {id(m) for m in copy}
         seen, plan, total = set(), [], 0
         for layer in layers:
-            entries = []
+            entries, own = [], copy_ids is not None and id(layer) not in copy_ids
             for mod in layer.modules():
                 for t in list(mod._parameters.values()) + list(mod._buffers.values()):
                     if t is None or id(t) in seen:
                         continue
                     seen.add(id(t))
+                    if own:
+                        entries.append((t, None, 0))
+                        continue
                     off = (total + 511) // 512 * 512
                     nbytes = t.numel() * t.element_size()
                     entries.append((t, off, nbytes))
@@ -247,11 +253,14 @@ class BlockStreamer:
             plan.append((layer, entries))
         self.nbytes = total
         self.buf = torch.empty(max(total, 1), dtype=torch.uint8)
-        self.pinned = _host_register(self.buf)
+        self.pinned = _host_register(self.buf) if total else False
         self.hooks = []
         for layer, entries in plan:
             views = []
             for t, off, nbytes in entries:
+                if off is None:
+                    views.append((t, t.data))
+                    continue
                 v = self.buf[off:off + nbytes].view(t.dtype).view(t.shape)
                 v.copy_(t.data)
                 t.data = v
@@ -290,13 +299,9 @@ class BlockStreamer:
 
 
 def _place_split(model, excess_gb: float, pinned: bool | float = False):
-    """Put `model` on the GPU except the last layers holding about `excess_gb`, which stream from RAM: from their
-    mmap'd pages through leaf-level group offload (no extra RAM), or from one pinned buffer (BlockStreamer, much
-    faster, costs RAM). `pinned` True pins every streamed layer; a number pins only layers up to that many GB and
+    """Put `model` on the GPU except the last layers holding about `excess_gb`, which stream from RAM a whole layer at
+    a time (BlockStreamer): from one pinned buffer (fast, costs RAM) or from their mmap'd pages (no extra RAM). `pinned` True pins every streamed layer; a number pins only layers up to that many GB and
     streams the rest from mmap, so the pinned copy stays inside the RAM budget. Returns (layers, streamer or None)."""
-    import torch
-    from diffusers.hooks import apply_group_offloading
-
     if excess_gb <= 0:
         model.to("cuda")
         return 0, None
@@ -310,12 +315,9 @@ def _place_split(model, excess_gb: float, pinned: bool | float = False):
             break
         to_pin.append(layer)
         total += size
-    pin_ids = {id(m) for m in to_pin}
-    streamer = BlockStreamer(to_pin) if to_pin else None
-    for layer in [m for m in chosen if id(m) not in pin_ids]:
-        layer._mm_mmap_streamed = True  # leaf-level onload per call: row chunking would re-copy weights per chunk
-        apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                               offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+    # Every streamed layer is a whole block moved by one hook pair (so row chunking runs inside it); the pinned ones
+    # come from the exact-size pinned buffer, the rest straight from their mmap'd pages.
+    streamer = BlockStreamer(chosen, copy=to_pin)
     for name, child in model.named_children():
         _to_cuda_except(child, ids)
     return len(chosen), streamer
@@ -418,8 +420,9 @@ class ChunkedH3AttnProcessor:
 
 
 def install_row_chunking(transformer, rows: int = ROW_CHUNK) -> int:
-    """Row-chunk the feed-forward and attention projections of every H3 block that is not streamed through leaf-level
-    group offload. Returns the number of blocks chunked; 0 when disabled (`MM_H3_ROW_CHUNK=0`)."""
+    """Row-chunk the feed-forward and attention projections of every H3 block (streamed blocks are moved whole by
+    BlockStreamer, so chunks do not re-copy weights; a block under leaf-level group offload is skipped). Returns the
+    number of blocks chunked; 0 when disabled (`MM_H3_ROW_CHUNK=0`)."""
     if rows <= 0:
         return 0
     blocks = getattr(transformer, "transformer_blocks", None) or []
