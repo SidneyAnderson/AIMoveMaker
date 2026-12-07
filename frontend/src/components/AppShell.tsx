@@ -1,5 +1,6 @@
 import { ReactNode, useState, useEffect } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { rememberProjectPath, resumePathOnStart } from '@/lib/lastProject'
 import { useAuthStore } from '@/stores/authStore'
 import { useProjectStore } from '@/stores/projectStore'
 import {
@@ -106,6 +107,12 @@ function ProjectStateBanner() {
 export default function AppShell({ children }: AppShellProps) {
   const location = useLocation()
   const navigate = useNavigate()
+  // Save/load: reopen the project page that was open last time, and remember the current one.
+  useEffect(() => {
+    const resume = resumePathOnStart(location.pathname)
+    if (resume && resume !== location.pathname) navigate(resume, { replace: true })
+  }, [])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { rememberProjectPath(location.pathname) }, [location.pathname])
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
   const singleUser = useAuthStore((s) => s.singleUser)
@@ -213,8 +220,10 @@ export default function AppShell({ children }: AppShellProps) {
     navigate('/login')
   }
 
+  const projectInPath = location.pathname.match(/^\/projects\/([^/]+)\//)?.[1] || currentProjectId
   const navItems = [
     { to: '/projects', icon: FolderKanban, label: 'Projects' },
+    ...(projectInPath ? [{ to: `/projects/${projectInPath}/files`, icon: Boxes, label: 'Files and versions' }] : []),
     { to: '/library', icon: Boxes, label: 'Library' },
     { to: '/admin', icon: Users, label: 'Admin', adminOnly: true },
     { to: '/settings', icon: Settings, label: 'Settings' },
