@@ -160,7 +160,8 @@ def backfill_lineage(session: Session, asset: Asset) -> None:
         row = session.get({"keyframe": Keyframe, "videoclip": VideoClip, "audioclip": AudioClip}[entity_type],
                           entity_id)
         if row is not None:
-            prompt = getattr(row, "positive_prompt", None) or getattr(row, "prompt", None)
+            prompt = getattr(row, "positive_prompt", None) or getattr(row, "prompt", None) \
+                or (getattr(row, "params", None) or {}).get("script")  # a VO line's text
             negative = getattr(row, "negative_prompt", None)
             seed = getattr(row, "seed", None)
             for role, attr in (("first_frame", "first_frame_asset_id"), ("last_frame", "last_frame_asset_id"),
@@ -170,12 +171,33 @@ def backfill_lineage(session: Session, asset: Asset) -> None:
     elif asset.subtype == "export" or (job is not None and job.source_entity_type == "project"):
         entity_type = "project"
     elif job is None:
-        entity_type = "upload"
+        # A file added straight onto an audio clip (music, SFX, a recorded or imported VO) is a version of it.
+        owner = _audio_clip_owning(session, asset)
+        if owner is not None:
+            entity_type, entity_id = "audioclip", owner.id
+            prompt = owner.prompt or (owner.params or {}).get("script")
+        else:
+            entity_type = "upload"
     trace = job.route_trace if job is not None else None
     record_lineage(session, asset, job=job, entity_type=entity_type, entity_id=entity_id, inputs=inputs,
                    model=_trace_model(trace), seed=(trace or {}).get("seed", seed), prompt=prompt,
-                   negative_prompt=negative, origin="uploaded" if entity_type == "upload" else asset.origin,
+                   negative_prompt=negative, origin="uploaded" if job is None else asset.origin,
                    reconstructed=True)
+
+
+def _audio_clip_owning(session: Session, asset: Asset):
+    from backend.models.audio_clip import AudioClip
+    from backend.models.timeline import Timeline
+    from backend.models.track import Track
+
+    if asset.type != "audio":
+        return None
+    q = (select(AudioClip).join(Track, AudioClip.track_id == Track.id).join(Timeline, Track.timeline_id == Timeline.id)
+         .where(Timeline.project_id == asset.project_id))
+    for clip in session.execute(q).scalars():
+        if clip.output_asset_id == asset.id or asset.id in ((clip.params or {}).get("takes") or []):
+            return clip
+    return None
 
 
 # --------------------------------------------------------------------------- listing and lineage

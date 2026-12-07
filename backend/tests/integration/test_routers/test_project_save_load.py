@@ -243,7 +243,25 @@ async def _rich_project(client, db_session, h3_profile, tmp_path, monkeypatch):
     use = await client.post(f"/api/projects/{env.pid}/asset-library/{vo.id}/use",
                             json={"slot": "audio_clip", "target_id": ac.json()["id"]})
     assert use.status_code == 200, use.text
-    return env, {"still": still.id, "kf": kf.id, "s1": s1, "s2": s2, "vo": vo.id, "deb": deb, "lance": lance}
+    # Trailer features (PR #29): a callout, the project mix and a TTS VO line with two takes.
+    base = f"/api/projects/{env.pid}/trailer"
+    ov = await client.post(f"{base}/overlays", json={"text": "HIS EXCELLENCY, THE ENVOY", "start_ms": 500,
+                                                     "duration_ms": 2500})
+    assert ov.status_code == 201, ov.text
+    mix = await client.patch(f"{base}/mix", json={"music_duck_db": 7, "clip_audio_gain_db": -12})
+    assert mix.status_code == 200, mix.text
+    take1 = await _asset(db_session, env.pid, _file(tmp_path, "take1.wav", b"RIFF-take-1"), "audio", "tts")
+    take2 = await _asset(db_session, env.pid, _file(tmp_path, "take2.wav", b"RIFF-take-2"), "audio", "tts")
+    from backend.models.audio_clip import AudioClip
+
+    line = AudioClip(track_id=audio_track.json()["id"], start_ms=4000, end_ms=8000, order=2, subtype="tts",
+                     render_state="done", output_asset_id=take2.id, params={
+                         "script": "And at the helm... Captain Cordelia Nemo Dakkar.", "line_id": "B0-1",
+                         "takes": [take1.id, take2.id]})
+    db_session.add(line)
+    await db_session.commit()
+    return env, {"still": still.id, "kf": kf.id, "s1": s1, "s2": s2, "vo": vo.id, "deb": deb, "lance": lance,
+                 "overlay": ov.json()["id"], "take1": take1.id, "take2": take2.id, "line": line.id}
 
 
 def _manifest(zip_bytes: bytes) -> dict:
@@ -260,9 +278,9 @@ async def test_bundle_round_trip_is_lossless(client, db_session, h3_profile, tmp
     assert "NaughtyList.aimm.zip" in resp.headers["content-disposition"]
     m1 = _manifest(resp.content)
     assert m1["format"] == "aimm-project-bundle" and m1["schema_version"] == 1
-    assert len(m1["files"]) == 4 and not m1["missing_files"]
+    assert len(m1["files"]) == 6 and not m1["missing_files"]
     for name in ("projects", "storyboards", "keyframes", "timelines", "tracks", "video_clips", "audio_clips",
-                 "assets", "jobs", "characters"):
+                 "assets", "jobs", "characters", "text_overlays", "project_mix"):
         assert m1["tables"][name], name
     assert all("storage_path" not in a for a in m1["tables"]["assets"])
 
@@ -270,7 +288,7 @@ async def test_bundle_round_trip_is_lossless(client, db_session, h3_profile, tmp
     imp = await client.post("/api/projects/import", files={"file": ("p.aimm.zip", resp.content, "application/zip")})
     assert imp.status_code == 201, imp.text
     new_pid = imp.json()["project_id"]
-    assert new_pid != env.pid and imp.json()["counts"]["assets"] == 4 and imp.json()["warnings"] == []
+    assert new_pid != env.pid and imp.json()["counts"]["assets"] == 6 and imp.json()["warnings"] == []
 
     # Import the same bundle once more through the service to get the id map, then export it again.
     zpath = tmp_path / "b.zip"
@@ -312,7 +330,25 @@ async def test_bundle_round_trip_is_lossless(client, db_session, h3_profile, tmp
     assert first["keyframe_id"] not in (None, ids["kf"]) and len(first["character_ids"]) == 2
     assert not set(first["character_ids"]) & {ids["deb"], ids["lance"]}
     lib_items = (await client.get(f"/api/projects/{new_pid}/asset-library", params={"type": "audio"})).json()
-    assert lib_items["items"][0]["used_in"][0]["slot"] == "audio_clip"
+    assert all(i["used_in"][0]["slot"] == "audio_clip" for i in lib_items["items"] if i["used_in"])
+
+    # Callouts, the mix and VO lines (with their takes) come back pointing at the new project's assets.
+    from backend.models.audio_clip import AudioClip
+    from backend.models.text_overlay import ProjectMix, TextOverlay
+
+    ovs = (await db_session.execute(select(TextOverlay).where(TextOverlay.project_id == new_pid))).scalars().all()
+    assert [o.text for o in ovs] == ["HIS EXCELLENCY, THE ENVOY"] and ovs[0].id != ids["overlay"]
+    mix = await db_session.get(ProjectMix, new_pid)
+    assert mix is not None and mix.music_duck_db == 7
+    new_ids = {a.id for a in new_assets}
+    vo_lines = [c for c in (await db_session.execute(select(AudioClip))).scalars().all()
+                if (c.params or {}).get("line_id") == "B0-1" and c.output_asset_id in new_ids]
+    assert len(vo_lines) == 1
+    takes = vo_lines[0].params["takes"]
+    assert len(takes) == 2 and set(takes) <= new_ids and vo_lines[0].output_asset_id == takes[1]
+    tts = (await client.get(f"/api/projects/{new_pid}/asset-library", params={"subtype": "tts"})).json()["items"]
+    line_versions = [i for i in tts if i["entity_id"] == vo_lines[0].id]
+    assert len(line_versions) == 2 and line_versions[0]["lineage"]["prompt"].startswith("And at the helm")
 
     # Save As inside the app makes a full copy under a new title.
     copy = await client.post(f"/api/projects/{env.pid}/save-as", json={"title": "NaughtyList v2"})

@@ -6,7 +6,7 @@ video_clips: rendered_input_hash and rendered_inputs, the shot inputs its curren
 app can tell which shots are stale and re-render only those.
 
 Revision ID: f6c2a8d4e1b7
-Revises: d7a2e4c9f610
+Revises: e5b9c3d1a7f2
 """
 from typing import Sequence, Union
 
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "f6c2a8d4e1b7"
-down_revision: Union[str, None] = "d7a2e4c9f610"
+down_revision: Union[str, None] = "e5b9c3d1a7f2"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
