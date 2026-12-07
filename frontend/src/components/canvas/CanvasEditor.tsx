@@ -7,6 +7,7 @@ import { createJob } from '@/api/jobs'
 import { useJobStore } from '@/stores/jobStore'
 import { toast } from 'sonner'
 import { createTemplate } from '@/api/prompts'
+import AssetLibraryPanel from '@/components/assets/AssetLibraryPanel'
 
 interface CanvasEditorProps {
   projectId: string
@@ -20,11 +21,15 @@ interface CanvasEditorProps {
 export default function CanvasEditor({
   projectId,
   keyframeId,
-  assetId,
+  assetId: initialAssetId,
   initialPrompt = '',
   onClose,
   onAssetUpdated,
 }: CanvasEditorProps) {
+  // The base image of the inpaint/outpaint: the keyframe's still, or any image picked from the asset library.
+  const [assetId, setAssetId] = useState<string | null>(initialAssetId)
+  const [pickBase, setPickBase] = useState(false)
+  useEffect(() => { setAssetId(initialAssetId) }, [initialAssetId])
   const [baseImage, setBaseImage] = useState<HTMLImageElement | null>(null)
   const [brushSize, setBrushSize] = useState(28)
   const [maskDataUrl, setMaskDataUrl] = useState<string | null>(null)
@@ -356,13 +361,27 @@ export default function CanvasEditor({
   }
 
   return (
-    <div className="flex flex-col h-[85vh] max-h-[820px]">
+    <div className="flex flex-col h-[85vh] max-h-[820px] relative">
+      {pickBase && (
+        <div className="absolute inset-0 z-50 bg-bg-base/95 p-4 overflow-auto">
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-sm font-semibold">Pick a base image</div>
+            <button onClick={() => setPickBase(false)} className="text-text-muted hover:text-text-primary"><X className="w-5 h-5" /></button>
+          </div>
+          <AssetLibraryPanel projectId={projectId} types={['image']} compact
+            onPick={(a) => { setAssetId(a.id); setPickBase(false); toast.success(`Base image: ${a.label || a.subtype} v${a.version}`) }} />
+        </div>
+      )}
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-bg-surface flex-shrink-0">
         <div>
           <div className="text-sm font-semibold text-text-primary">Canvas Editor</div>
           <div className="text-[11px] text-text-muted">Inpaint / Outpaint • Non-destructive edits</div>
         </div>
+        <button onClick={() => setPickBase(true)} className="ml-auto mr-3 text-xs text-accent hover:underline"
+          title="Use any still, earlier version or inpaint result from the asset library as the base image">
+          Pick base from library
+        </button>
         <button onClick={handleClose} className="text-text-muted hover:text-text-primary">
           <X className="w-5 h-5" />
         </button>

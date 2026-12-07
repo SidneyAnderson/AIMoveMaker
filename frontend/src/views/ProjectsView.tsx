@@ -13,6 +13,8 @@ import { useEffect, useState } from 'react'
 import { Plus, Trash2, FolderKanban, Lock, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/authStore'
+import { importBundle } from '@/api/projectFiles'
+import { forgetProjectPath, lastProjectPath } from '@/lib/lastProject'
 
 const CORE_VIDEO_MODEL = 'minimax_h3' // v1.5: the only core video family
 
@@ -108,8 +110,19 @@ export default function ProjectsView() {
     onError: (err) => toast.error(apiMessage(err, 'Failed to clone project')),
   })
 
+  // Load / Import Project: a .aimm.zip bundle (manifest + every asset file) becomes a new project.
+  const importMutation = useMutation({
+    mutationFn: (file: File) => importBundle(file),
+    onSuccess: (r) => {
+      refresh()
+      toast.success(r.warnings.length ? `Project imported with ${r.warnings.length} note(s): ${r.warnings[0]}` : 'Project imported')
+      navigate(`/projects/${r.project_id}/files`)
+    },
+    onError: (err) => toast.error(apiMessage(err, 'Import failed')),
+  })
+
   const deleteMutation = useMutation({
-    mutationFn: deleteProject,
+    mutationFn: (id: string) => { forgetProjectPath(id); return deleteProject(id) },
     onSuccess: () => {
       refresh()
       toast.success('Project deleted')
@@ -117,11 +130,21 @@ export default function ProjectsView() {
   })
 
   const projects = data?.items || []
+  const resumePath = lastProjectPath()
+  const resumeId = resumePath?.split('/')[2]
+  const resumeProject = projects.find((p: any) => p.id === resumeId)
 
   return (
     <div className="p-6">
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-lg font-semibold text-text-primary">Projects</h1>
+        <div className="flex-1" />
+        <label className="mr-2 flex items-center gap-2 px-3 py-2 border border-border rounded-btn text-sm cursor-pointer hover:bg-bg-subtle"
+          title="Load a project bundle (.aimm.zip) saved with Export project">
+          {importMutation.isPending ? 'Importing...' : 'Import project'}
+          <input type="file" accept=".zip,application/zip" className="hidden" disabled={importMutation.isPending}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) importMutation.mutate(f); e.target.value = '' }} />
+        </label>
         {isAdmin && (
           <button
             onClick={() => setShowCreate(true)}
@@ -131,6 +154,13 @@ export default function ProjectsView() {
           </button>
         )}
       </div>
+
+      {resumeProject && resumePath && (
+        <div className="mb-4 flex items-center gap-3 p-3 bg-accent-subtle border border-border rounded-card text-sm">
+          <span>Pick up where you left off: <span className="font-medium">{resumeProject.title}</span></span>
+          <button onClick={() => navigate(resumePath)} className="px-3 py-1 bg-accent text-accent-fg rounded-btn text-xs">Resume</button>
+        </div>
+      )}
 
       {showCreate && (
         <div className="mb-6 p-4 bg-bg-surface border border-border rounded-card">
