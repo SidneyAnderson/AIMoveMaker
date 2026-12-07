@@ -59,14 +59,61 @@ def build_render_plan(session: Session, project_id: str) -> tuple[list[RenderCli
             clips[i].transition_in = tr
             clips[i - 1].transition_out = tr
     audio = []
+    rows = []
     for t in tracks:
         if t.type != "audio" or t.muted:
             continue
         for a in session.execute(select(AudioClip).where(AudioClip.track_id == t.id)).scalars().all():
             if a.output_asset_id:
-                audio.append(RenderAudio(path=session.get(Asset, a.output_asset_id).storage_path,
-                                         start_ms=a.start_ms, volume=float(a.volume or 1.0)))
+                rows.append(a)
+    # Trailer feature 1: fades, trim and music ducking under VO (ProjectMix.music_duck_db).
+    from backend.models.text_overlay import ProjectMix
+
+    mix = session.get(ProjectMix, project_id)
+    duck_db = float(mix.music_duck_db) if mix else 0.0
+    vo_windows = [(a.start_ms, a.end_ms) for a in rows if audio_kind(a) == "vo" and a.end_ms > a.start_ms]
+    for a in rows:
+        p = a.params or {}
+        kind = audio_kind(a)
+        audio.append(RenderAudio(path=session.get(Asset, a.output_asset_id).storage_path,
+                                 start_ms=a.start_ms, volume=float(a.volume if a.volume is not None else 1.0),
+                                 end_ms=a.end_ms if a.end_ms and a.end_ms > a.start_ms else None,
+                                 fade_in_ms=int(a.fade_in_ms or 0), fade_out_ms=int(a.fade_out_ms or 0),
+                                 trim_in_ms=int(p.get("trim_in_ms") or 0), kind=kind,
+                                 duck_windows=vo_windows if kind == "music" and duck_db else None,
+                                 duck_db=duck_db if kind == "music" else 0.0))
     return clips, audio, notes
+
+
+def audio_kind(a) -> str:
+    """vo / music / sfx. Uploaded or generated VO is stored as subtype tts with params.kind = 'vo'."""
+    kind = (a.params or {}).get("kind")
+    if kind in ("vo", "music", "sfx"):
+        return kind
+    return {"tts": "vo", "lipsync": "vo", "music": "music", "sfx": "sfx"}.get(a.subtype, "sfx")
+
+
+def load_overlays(session: Session, project_id: str) -> list:
+    """Trailer feature 2: enabled text overlays in time order."""
+    from backend.models.text_overlay import TextOverlay
+    from backend.overlays import Overlay
+
+    rows = session.execute(select(TextOverlay).where(TextOverlay.project_id == project_id)
+                           .order_by(TextOverlay.start_ms)).scalars().all()
+    return [Overlay(text=r.text, start_ms=r.start_ms, duration_ms=r.duration_ms, position=r.position, x=r.x, y=r.y,
+                    style=r.style or {}, fade_in_ms=r.fade_in_ms, fade_out_ms=r.fade_out_ms)
+            for r in rows if r.enabled and r.duration_ms > 0]
+
+
+def clip_audio_gain(session: Session, project_id: str) -> float:
+    from backend.models.text_overlay import ProjectMix
+
+    mix = session.get(ProjectMix, project_id)
+    if mix is None:
+        return 1.0
+    if mix.clip_audio_muted:
+        return 0.0
+    return float(10 ** (float(mix.clip_audio_gain_db or 0.0) / 20))
 
 
 def native_size_for(target: tuple[int, int], native_h: int) -> tuple[int, int]:
@@ -96,6 +143,8 @@ def execute_render(session: Session, job_id: str, params: dict, *, upscale_runne
     upscale_info = None
     try:
         clips, audio, notes = build_render_plan(session, params["project_id"])
+        overlays = load_overlays(session, params["project_id"])
+        base_gain = clip_audio_gain(session, params["project_id"])
         w, h = (int(v) for v in str(params.get("resolution") or "1920x1080").split("x"))
         out = Path(get_settings().STORAGE_BASE_PATH) / "outputs" / params["project_id"] / "exports" / \
             f"render_{job_id[:12]}.mp4"
@@ -109,7 +158,7 @@ def execute_render(session: Session, job_id: str, params: dict, *, upscale_runne
             if progress:
                 progress(5, "render at the project size")
             base = render_timeline(clips, audio, str(native), size=native_size_for((w, h), native_h), fps=fps,
-                                   native_audio_rate=bool(params.get("native_audio_rate")))
+                                   native_audio_rate=bool(params.get("native_audio_rate")), clip_audio_gain=base_gain)
             with gpu_section():
                 upscale_info = relayvsr.upscale(str(native), str(video), final_size=(w, h), progress=progress,
                                                 runner=upscale_runner)
@@ -125,9 +174,17 @@ def execute_render(session: Session, job_id: str, params: dict, *, upscale_runne
             upscale_info = {**upscale_info, "rendered_at": f"{base['width']}x{base['height']}"}
         else:
             info = render_timeline(clips, audio, str(out), size=(w, h), fps=fps,
-                                   native_audio_rate=bool(params.get("native_audio_rate")))
+                                   native_audio_rate=bool(params.get("native_audio_rate")), clip_audio_gain=base_gain)
             if params.get("upscale") == "relayvsr":
                 notes.append("the export size is not larger than the project size, so nothing was upscaled")
+        overlay_info = None
+        if overlays:
+            # Burned after any upscale so the text is drawn at the export size, not upscaled.
+            from backend.overlays import burn_overlays
+
+            titled = out.with_name(f"render_{job_id[:12]}_titled.mp4")
+            overlay_info = burn_overlays(str(out), str(titled), overlays, (info["width"], info["height"]), fps=fps)
+            os.replace(titled, out)
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"Render {job_id} failed")
         code = getattr(exc, "error_code", None) or "render_error"
@@ -143,7 +200,9 @@ def execute_render(session: Session, job_id: str, params: dict, *, upscale_runne
     job.status, job.progress_pct, job.completed_at = "done", 100, _now()
     job.route_trace = {"tool_id": "finishing.render_timeline", "clips": len(clips), "audio_clips": len(audio),
                        "notes": notes, **info, "asset_id": asset.id,
-                       **({"upscale": upscale_info} if upscale_info else {})}
+                       **({"upscale": upscale_info} if upscale_info else {}),
+                       **({"text_overlays": overlay_info} if overlay_info else {}),
+                       **({"clip_audio_gain": round(base_gain, 4)} if base_gain != 1.0 else {})}
     session.commit()
     return {"status": "done", "asset_id": asset.id, **info}
 
