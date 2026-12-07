@@ -113,7 +113,7 @@ function ShotsPanel({ projectId }: { projectId: string }) {
           ))}
           <div className="flex-1" />
           <select className={inputCls} value={resolution} onChange={(e) => setResolution(e.target.value)} aria-label="Export size">
-            {['1280x720', '1920x1080', '2560x1440', '3840x2160'].map((r) => <option key={r}>{r}</option>)}
+            {['1280x720', '1344x768', '1920x1080', '2560x1440', '3840x2160'].map((r) => <option key={r}>{r}</option>)}
           </select>
           <Button size="sm" variant="outline" onClick={() => preview.mutate()} disabled={!shots.length}>Preview plan</Button>
           <Button size="sm" onClick={() => run.mutate()} disabled={!shots.length || run.isPending}>

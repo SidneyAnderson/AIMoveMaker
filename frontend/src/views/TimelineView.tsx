@@ -64,9 +64,10 @@ async function listAudioClips(projectId: string) {
 const FRAME_PX = 5 // pixels per frame on ruler
 const TIMELINE_FPS = 24 // H3 renders at 24 fps; clip positions, the timecode and the ruler all use it
 // Export sizes the render endpoint accepts (v1.4 A10.3), smallest first.
-const EXPORT_SIZES = ['1024x576', '1280x720', '1920x1080', '2560x1440', '3840x2160']
+// 1344x768 is the H3 project canvas (v1.6 C6): export at it to keep the shots' own pixels (no resize).
+const EXPORT_SIZES = ['1024x576', '1280x720', '1344x768', '1920x1080', '2560x1440', '3840x2160']
 const EXPORT_SIZE_LABELS: Record<string, string> = {
-  '1280x720': '720p', '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K',
+  '1280x720': '720p', '1344x768': 'H3 native', '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K',
 }
 const TRACK_H = 40 // track row height
 
