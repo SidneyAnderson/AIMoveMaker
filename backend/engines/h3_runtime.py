@@ -107,6 +107,70 @@ def denoise_headroom_gb(partition: str, width: int, height: int, frames: int, n_
     return round(base * scale + per_ref, 2)
 
 
+class _StopAfterLayer(Exception):
+    pass
+
+
+def lean_qwen3vl_prompt_embeds(text_encoder, processor, token_ids, vision_inputs=None, text_encoder_layer: int = 50,
+                               device=None, dtype=None):
+    """Drop-in for diffusers' `get_qwen3vl_prompt_embeds` (v1.6 C16-08). MiniMax-H3 conditions on
+    `hidden_states[text_encoder_layer]`, the output of decoder layer `text_encoder_layer - 1`. The stock helper runs
+    every decoder layer with `output_hidden_states=True`, so it keeps all 65 hidden states (about 5 GiB per image
+    reference at the 2048-pixel reference size) and runs 14 layers whose output is thrown away. This captures that
+    one layer's output and stops the forward there. The result is the same tensor (checked on MesaAI, 2026-12-07)."""
+    import torch
+
+    num_layers = text_encoder.config.text_config.num_hidden_layers
+    if num_layers <= text_encoder_layer:
+        raise ValueError(f"text encoder has {num_layers} layers; MiniMax-H3 needs more than {text_encoder_layer}")
+    input_ids = torch.tensor([token_ids], dtype=torch.long, device=device)
+    mm_token_type_ids = torch.tensor(processor.create_mm_token_type_ids([token_ids]), dtype=torch.long, device=device)
+    vision_kwargs = {}
+    for name, value in (vision_inputs or {}).items():
+        vision_kwargs[name] = value.to(device, text_encoder.dtype) if name.startswith("pixel_") else value.to(device)
+    hook = getattr(text_encoder, "_hf_hook", None)
+    if hook is not None and hasattr(hook, "pre_forward"):
+        hook.pre_forward(text_encoder)
+    layer = text_encoder.model.language_model.layers[text_encoder_layer - 1]
+    captured = {}
+
+    def grab(module, args, output):
+        captured["h"] = output[0] if isinstance(output, (tuple, list)) else output
+        raise _StopAfterLayer
+
+    handle = layer.register_forward_hook(grab)
+    try:
+        text_encoder.model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids),
+                           mm_token_type_ids=mm_token_type_ids, use_cache=False, output_hidden_states=False,
+                           **vision_kwargs)
+    except _StopAfterLayer:
+        pass
+    finally:
+        handle.remove()
+    if "h" not in captured:
+        raise RuntimeError(f"decoder layer {text_encoder_layer - 1} of the text encoder did not run")
+    return captured["h"].to(device=device, dtype=dtype)
+
+
+def install_lean_prompt_embeds() -> bool:
+    """Route the H3 encode blocks through lean_qwen3vl_prompt_embeds (MM_H3_LEAN_ENCODE=0 turns it off)."""
+    if os.environ.get("MM_H3_LEAN_ENCODE", "1").lower() in ("0", "false", "no"):
+        return False
+    from diffusers.modular_pipelines.minimax_h3 import encoders
+
+    if getattr(encoders, "_aimm_lean", False):
+        return True
+    encoders._aimm_stock_prompt_embeds = encoders.get_qwen3vl_prompt_embeds
+    encoders.get_qwen3vl_prompt_embeds = lean_qwen3vl_prompt_embeds
+    encoders._aimm_lean = True
+    return True
+
+
+def text_encoder_layers_needed(model, text_encoder_layer: int = 50) -> list:
+    """The decoder layers past `text_encoder_layer - 1` never run under the lean encode; they need no VRAM."""
+    return list(model.model.language_model.layers[text_encoder_layer:])
+
+
 def _release_module(module) -> None:
     import torch
 
@@ -278,6 +342,7 @@ class H3Runtime:
         tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
         self.workflow = workflow or WORKFLOW_FOR_PARTITION[c.partition]
         pipe = ModularPipeline.from_pretrained(c.model_dir, workflow=self.workflow)
+        self.lean_encode = install_lean_prompt_embeds()
         names = [n for n in pipe.pretrained_component_names if n not in ("text_encoder", tr_name)]
         pipe.load_components(names=names, dtype=torch.bfloat16)
         # v1.6 C16: neither the text encoder nor the transformer is loaded here. render() stages them: text encoder
@@ -378,13 +443,23 @@ class H3Runtime:
         te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
         free_gb = usable_vram_gb()
         budget = get_model_manager().ram_budget_gb()
-        excess = te_gb if stream_all else max(0.0, te_gb - (free_gb - headroom_gb))
-        if excess > budget:
-            raise InsufficientMemory("h3_text_encoder", te_gb, free_gb, budget)
         te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
                                      self.ckpts.text_encoder_ckpt)
+        # C16-08: under the lean encode the decoder layers past the conditioning layer never run. They are the tail
+        # that _place_split streams first, so they stay in their mmap'd pages and cost neither VRAM nor RAM.
+        unused_gb = 0.0
+        if getattr(self, "lean_encode", False):
+            unused_gb = sum(p.numel() * p.element_size() for layer in text_encoder_layers_needed(te)
+                            for p in layer.parameters()) / GIB
+        needed = te_gb - unused_gb if stream_all else max(0.0, te_gb - unused_gb - (free_gb - headroom_gb))
+        if needed > budget:
+            raise InsufficientMemory("h3_text_encoder", te_gb - unused_gb, free_gb, budget)
+        excess = min(te_gb, needed + unused_gb)
         offloaded, _ = _place_split(te, excess)
-        self.te_placement = "gpu" if not offloaded else f"split ({offloaded} layers streamed, {excess:.1f} GB)"
+        self.te_placement = "gpu" if not offloaded else (
+            f"split ({offloaded} layers off the card, {excess:.1f} GB: {unused_gb:.1f} GB unused past the "
+            f"conditioning layer, {needed:.1f} GB streamed)" if unused_gb else
+            f"split ({offloaded} layers streamed, {excess:.1f} GB)")
         self.pipe.update_components(text_encoder=te)
         self.loaded_text_encoder = True
 
