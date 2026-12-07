@@ -84,3 +84,33 @@ def test_unwired_image_runtime_is_never_offered():
                         license_authorization_status="recorded", image_role="t2i")
     assert "minimax_h3_image" in RUNTIME_NOT_WIRED
     assert explicit_image_ok(row) is False and gates_pass(row) is False
+
+
+@pytest.mark.asyncio
+async def test_a_shot_imported_before_its_still_starts_from_the_still_picked_later(client, db_session, h3_profile,
+                                                                                   tmp_path, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from backend.models.video_clip import VideoClip
+    from backend.services.job_service import _sync_linked_still
+
+    pid, _ = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    base = f"/api/projects/{pid}/trailer"
+    plan = (await client.post(f"{base}/script/preview", json={"sources": [{"name": "s.md", "text": BEATS}]})).json()
+    created = (await client.post(f"{base}/script/import", json={"plan": plan, "create_vo": False})).json()["created"]
+    kf_id, clip_id = created["keyframes"][0], created["shots"][0]
+    buf = io.BytesIO()
+    Image.new("RGB", (1344, 768)).save(buf, format="PNG")
+    still = (await client.post(f"/api/projects/{pid}/assets/", files={"file": ("p.png", buf.getvalue(), "image/png")})).json()["id"]
+    assert (await client.patch(f"/api/projects/{pid}/keyframes/{kf_id}", json={"selected_asset_id": still})).status_code == 200
+    clip = await db_session.get(VideoClip, clip_id)
+    await db_session.refresh(clip)
+    assert clip.first_frame_asset_id is None
+    await _sync_linked_still(db_session, clip)
+    assert clip.first_frame_asset_id == still
+    # a first frame set on the shot itself is kept
+    clip.first_frame_asset_id = "other"
+    await _sync_linked_still(db_session, clip)
+    assert clip.first_frame_asset_id == "other"

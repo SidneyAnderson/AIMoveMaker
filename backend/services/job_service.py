@@ -46,6 +46,22 @@ async def list_jobs(
 VIDEO_JOB_TYPES = {"video_generation", "video_preview", "video_continuation", "latent_upscale", "video_upscale"}
 
 
+async def _sync_linked_still(db: AsyncSession, clip) -> None:
+    """A shot linked to a keyframe starts from that keyframe's selected still. The script importer links shots
+    before any still exists, so a shot rendered after the still was picked had no first frame and ran
+    text-to-video (NaughtyList run, December 7, 2026). Fill an empty first frame from the linked keyframe; a first
+    frame the user set on the shot is left alone (re-render keeps them in sync after that)."""
+    from backend.models.keyframe import Keyframe
+
+    if clip.first_frame_asset_id:
+        return
+    keyframe_id = (clip.params or {}).get("keyframe_id")
+    keyframe = await db.get(Keyframe, keyframe_id) if keyframe_id else None
+    if keyframe is not None and keyframe.selected_asset_id:
+        clip.first_frame_asset_id = keyframe.selected_asset_id
+        await db.flush()
+
+
 async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     """Route a video job through the project's family adapter (v1.4 A19; v1.5 B4, B7).
 
@@ -79,6 +95,7 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
                         "The three-seed H3 preview was removed. Render the shot at the project canvas.")
     override = data.pop("operation_override", None)
     extra = data.pop("options", None) or {}
+    await _sync_linked_still(db, clip)
     if clip.character_ids:
         from backend.services.character_service import characters_for_ids
 
