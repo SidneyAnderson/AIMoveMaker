@@ -1,8 +1,13 @@
 # Optional: Kokoro-82M narration for the gpu_audio worker (trailer feature 5). Install into the audio venv after
-# audio.txt:  .venvs/audio/bin/pip install --no-deps -r requirements/tts-kokoro.txt
-# --no-deps keeps audio.txt's torch / transformers pins (Kokoro runs on the torch already there). Not yet measured on
-# MesaAI. Weights: hexgrad/Kokoro-82M (Apache-2.0, not gated) placed in $AUDIO_MODEL_ROOT/Kokoro-82M with
-# config.json, kokoro-v1_0.pth and voices/*.pt. The English G2P (misaki) needs the spaCy model en_core_web_sm in the
-# same venv; the worker runs with HF_HUB_OFFLINE=1 so nothing is fetched at render time.
+# audio.txt, in two steps:
+#   .venvs/audio/bin/pip install --no-deps -r requirements/tts-kokoro.txt
+#   .venvs/audio/bin/pip freeze | grep -iE '^(numpy|torch|torchaudio|transformers|huggingface.hub|tokenizers|safetensors)==' > /tmp/kokoro-pins.txt
+#   .venvs/audio/bin/pip install -c /tmp/kokoro-pins.txt -r requirements/tts-kokoro-deps.txt
+# --no-deps keeps audio.txt's torch / transformers pins (Kokoro runs on the torch already there); the second step adds
+# the runtime dependencies --no-deps skips (MesaAI, December 7, 2026: without them `import kokoro` fails on num2words,
+# then spacy), with the existing numpy / torch / transformers pinned as constraints so nothing is upgraded.
+# Weights: hexgrad/Kokoro-82M (Apache-2.0, not gated) placed in $AUDIO_MODEL_ROOT/Kokoro-82M with config.json,
+# kokoro-v1_0.pth and voices/*.pt. Re-run `python -m backend.seed` afterwards so the kokoro_82m row turns active.
+# The worker runs with HF_HUB_OFFLINE=1 so nothing is fetched at render time.
 kokoro==0.9.4
 misaki[en]==0.9.4
