@@ -276,7 +276,8 @@ def run_safety_gate(session: Session, import_id: str, publish: Publish | None = 
         log.append(f"test-load ok in {load_s:.0f} s ({partition})")
         if is_lora:
             layers = rt.set_loras([(str(artifact), 1.0)])
-            log.append(f"LoRA attached to {sum(layers.values())} layers")
+            if layers:  # v1.6 C16: the real runtime attaches when render() loads the transformer
+                log.append(f"LoRA attached to {sum(layers.values())} layers")
         frames, w, h = s.IMPORT_GATE_FRAMES, 1024, 576
         refs = None
         if partition == "ref2va":
@@ -286,6 +287,8 @@ def run_safety_gate(session: Session, import_id: str, publish: Publish | None = 
         prompt = ("<Picture 1> " if refs else "") + GATE_PROMPT
         out = rt.render(prompt, frames=frames, width=w, height=h, steps=s.IMPORT_GATE_STEPS, references=refs)
         log.append(f"render {out.seconds:.0f} s, peak reserved {out.peak_reserved_gb} GB")
+        if is_lora and not layers and getattr(rt, "lora_layers", None):
+            log.append(f"LoRA attached to {sum(rt.lora_layers.values())} layers")
         sample = Path(s.STORAGE_BASE_PATH) / "imports" / imp.id / "gate_sample.mp4"
         try:
             rt.save_mp4(out, str(sample))

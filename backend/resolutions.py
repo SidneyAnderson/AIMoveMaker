@@ -1,8 +1,9 @@
 """Per-model resolution whitelists (PRD addendum v1.6 Section C6).
 
 A model is offered only at sizes its vendor documents or trained it on. 1344x768 is H3's trained 16:9
-canvas. It is offered and it is not marked verified: Phase 0 measured 1024x576, which v1.6 withdraws.
-VRAM at 1344x768 stays unmeasured until the owner runs that pass (C6-07).
+canvas. It was measured on the RTX 5090 on December 7, 2026 for every C6-07 case (FL2VA; Ref2VA with one,
+two, four and six references; a 22-frame-overlap continuation; Ref2VA with three LoRAs), all under the 28.8 GB
+line with C16-07 transformer block streaming, so it is the one verified size. The other sizes are unmeasured.
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ from typing import Iterable
 # Withdrawn by v1.6 C6-06 / C13. Not offered. Existing media at these sizes is flagged, not rewritten.
 WITHDRAWN_SIZES = ((1024, 576), (768, 448))
 H3_TRAINED_SIZE = (1344, 768)
+# C6-07 measured on MesaAI (RTX 5090), December 7, 2026: PRD/results/v1.6_GPU_Test_Run_2026-12-07.md
+H3_VERIFIED_SIZES = ((1344, 768),)
 
 # (width, height, aspect, source)
 _H3_ROWS = (
@@ -72,7 +75,7 @@ ASPECT_TOLERANCE = 0.03
 
 
 def h3_legal_resolutions() -> list[dict]:
-    """WorkflowProfile.legal_resolutions for h3_default. None of these is VRAM-verified (C6-07)."""
+    """WorkflowProfile.legal_resolutions for h3_default. Only 1344x768 is VRAM-verified (C6-07)."""
     rows = []
     for width, height, aspect, source in _H3_ROWS:
         rows.append({
@@ -80,7 +83,7 @@ def h3_legal_resolutions() -> list[dict]:
             "megapixels": round(width * height / 1e6, 2),
             "label": f"{width}x{height} ({aspect})",
             "stage": "native", "source": source,
-            "is_verified": False,
+            "is_verified": (width, height) in H3_VERIFIED_SIZES,
             "is_default": (width, height) == H3_TRAINED_SIZE,
         })
     return rows

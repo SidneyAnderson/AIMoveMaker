@@ -51,6 +51,11 @@ def test_example_characters_are_fixtures_not_a_shipped_seed():
     assert by_name["Nick"]["loras"][1]["seed"] == 1104 and by_name["Nick"]["loras"][1]["is_keeper"]
     assert by_name["Sierra"]["loras"][0]["seed"] == 1105
     assert by_name["Tara"]["loras"][1]["trigger"] == "TARA" and by_name["Tara"]["loras"][1]["seed"] == 1106
+    # Owner, 2026-12-07: TARA (trigger T4R4) is Tara's keeper; TARA_BL stays registered but is not the keeper.
+    tara = {lora["file"]: lora for lora in by_name["Tara"]["loras"]}
+    assert tara["TARA"]["trigger"] == "T4R4" and tara["TARA"]["is_keeper"]
+    assert not tara["TARA_BL"]["is_keeper"]
+    assert sum(1 for lora in by_name["Tara"]["loras"] if lora["is_keeper"]) == 1
     assert by_name["Sid"]["loras"][0]["seed"] == 202
     assert by_name["Jen"]["loras"] == [] and by_name["Len"]["loras"] == []
 
@@ -90,10 +95,11 @@ def test_lora_load_failure_unloads_and_raises():
     assert pipeline.loaded_adapter_names() == [] and pipe.adapters == {} and pipe.active == []
 
 
-def test_h3_trained_size_is_offered_and_not_verified():
+def test_h3_trained_size_is_offered_and_verified():
     rows = h3_legal_resolutions()
     trained = next(r for r in rows if (r["width"], r["height"]) == (1344, 768))
-    assert trained["is_default"] is True and trained["is_verified"] is False
+    assert trained["is_default"] is True and trained["is_verified"] is True
+    assert not any(r["is_verified"] for r in rows if (r["width"], r["height"]) != (1344, 768))
     assert not any((r["width"], r["height"]) in ((1024, 576), (768, 448)) for r in rows)
 
 

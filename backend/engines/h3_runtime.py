@@ -21,6 +21,43 @@ from pathlib import Path
 from typing import Any
 
 WORKFLOW_FOR_PARTITION = {"fl2va": "t2va", "ref2va": "ref2va"}
+# v1.6 C16-07: denoise activation headroom, from the December 6-7, 2026 MesaAI measurements at 1344x768x124 turbo4,
+# scaled by pixels x frames. Each 2048-pixel Ref2VA reference adds about 14k tokens to the packed sequence (4 references:
+# 95,249 tokens). With row chunking (C16-09) a 4-reference forward peaked 8.8 GiB over the placed weights (stock blocks:
+# 15.7 GiB, about 9 + 2.5 GiB per reference); the figures below keep about 3 GiB for allocator fragmentation.
+DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 6.0}
+DENOISE_HEADROOM_PER_REF_GB = 1.6
+STOCK_DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 9.5}  # MM_H3_ROW_CHUNK=0
+STOCK_DENOISE_HEADROOM_PER_REF_GB = 2.6
+DENOISE_OOM_RETRIES = 2
+DENOISE_RETRY_STREAM_GB = 6.0
+# Placement aims under the C6-07 pass line (VRAM_PASS_LINE_GB of torch-reserved memory), minus a small margin for
+# allocator fragmentation, not merely under the free memory of the card.
+LINE_MARGIN_GIB = 0.2
+# Streamed transformer blocks live in one pinned RAM buffer (exact size, cudaHostRegister) and are copied onto the
+# compute stream just before each block runs: about native denoise speed, VRAM stays bounded (no side-stream pool).
+# Without room in the RAM budget for that copy they stream from their mmap'd checkpoint pages instead (slower).
+TRANSFORMER_PINNED = os.environ.get("MM_H3_STREAM_PINNED", "1").lower() not in ("0", "false", "no")
+PINNED_RAM_FACTOR = 1.05
+# RAM the denoise and decode stage adds on top of the placed transformer (decoded frames, VAE streaming), measured on
+# MesaAI at 1344x768x124 (4.1 to 4.8 GB); scaled by pixels x frames. Kept free when sizing the pinned buffer, with
+# about 1.5 GB of margin (a 4-reference run with a 5 GB reserve ended 0.02 GB under the budget).
+DENOISE_RAM_RESERVE_GB = 6.0
+
+
+def usable_vram_gb() -> float:
+    """VRAM a stage may plan for: the card's free memory, capped so torch's reserved peak stays under the pass line."""
+    from backend.core_video import VRAM_PASS_LINE_GB
+    from backend.model_manager import GIB, free_vram_bytes
+
+    free_gb = free_vram_bytes() / GIB
+    try:
+        import torch
+
+        reserved = torch.cuda.memory_reserved() / GIB if torch.cuda.is_available() else 0.0
+    except Exception:  # noqa: BLE001
+        reserved = 0.0
+    return max(0.0, min(free_gb, VRAM_PASS_LINE_GB * 1e9 / GIB - LINE_MARGIN_GIB - reserved))
 TRANSFORMER_FOR_PARTITION = {"fl2va": "transformer", "ref2va": "transformer_ref"}
 ENCODE_BLOCKS = {"before_encode", "text_encoder"}
 
@@ -67,6 +104,92 @@ def load_modelopt_component(model_dir: str, subfolder: str, cls_name: str, ckpt:
     return model
 
 
+def denoise_headroom_gb(partition: str, width: int, height: int, frames: int, n_refs: int = 0) -> float:
+    """VRAM to leave free for the denoise activations when the transformer is placed (C16-07)."""
+    scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
+    chunked = ROW_CHUNK > 0
+    base = (DENOISE_HEADROOM_GB if chunked else STOCK_DENOISE_HEADROOM_GB).get(partition, 9.5)
+    per_ref_gb = DENOISE_HEADROOM_PER_REF_GB if chunked else STOCK_DENOISE_HEADROOM_PER_REF_GB
+    per_ref = per_ref_gb * n_refs if partition == "ref2va" else 0.0
+    return round(base * scale + per_ref, 2)
+
+
+class _StopAfterLayer(Exception):
+    pass
+
+
+def lean_qwen3vl_prompt_embeds(text_encoder, processor, token_ids, vision_inputs=None, text_encoder_layer: int = 50,
+                               device=None, dtype=None):
+    """Drop-in for diffusers' `get_qwen3vl_prompt_embeds` (v1.6 C16-08). MiniMax-H3 conditions on
+    `hidden_states[text_encoder_layer]`, the output of decoder layer `text_encoder_layer - 1`. The stock helper runs
+    every decoder layer with `output_hidden_states=True`, so it keeps all 65 hidden states (about 5 GiB per image
+    reference at the 2048-pixel reference size) and runs 14 layers whose output is thrown away. This captures that
+    one layer's output and stops the forward there. The result is the same tensor (checked on MesaAI, 2026-12-07)."""
+    import torch
+
+    num_layers = text_encoder.config.text_config.num_hidden_layers
+    if num_layers <= text_encoder_layer:
+        raise ValueError(f"text encoder has {num_layers} layers; MiniMax-H3 needs more than {text_encoder_layer}")
+    input_ids = torch.tensor([token_ids], dtype=torch.long, device=device)
+    mm_token_type_ids = torch.tensor(processor.create_mm_token_type_ids([token_ids]), dtype=torch.long, device=device)
+    vision_kwargs = {}
+    for name, value in (vision_inputs or {}).items():
+        vision_kwargs[name] = value.to(device, text_encoder.dtype) if name.startswith("pixel_") else value.to(device)
+    hook = getattr(text_encoder, "_hf_hook", None)
+    if hook is not None and hasattr(hook, "pre_forward"):
+        hook.pre_forward(text_encoder)
+    layer = text_encoder.model.language_model.layers[text_encoder_layer - 1]
+    captured = {}
+
+    def grab(module, args, output):
+        captured["h"] = output[0] if isinstance(output, (tuple, list)) else output
+        raise _StopAfterLayer
+
+    handle = layer.register_forward_hook(grab)
+    try:
+        text_encoder.model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids),
+                           mm_token_type_ids=mm_token_type_ids, use_cache=False, output_hidden_states=False,
+                           **vision_kwargs)
+    except _StopAfterLayer:
+        pass
+    finally:
+        handle.remove()
+    if "h" not in captured:
+        raise RuntimeError(f"decoder layer {text_encoder_layer - 1} of the text encoder did not run")
+    return captured["h"].to(device=device, dtype=dtype)
+
+
+def install_lean_prompt_embeds() -> bool:
+    """Route the H3 encode blocks through lean_qwen3vl_prompt_embeds (MM_H3_LEAN_ENCODE=0 turns it off)."""
+    if os.environ.get("MM_H3_LEAN_ENCODE", "1").lower() in ("0", "false", "no"):
+        return False
+    from diffusers.modular_pipelines.minimax_h3 import encoders
+
+    if getattr(encoders, "_aimm_lean", False):
+        return True
+    encoders._aimm_stock_prompt_embeds = encoders.get_qwen3vl_prompt_embeds
+    encoders.get_qwen3vl_prompt_embeds = lean_qwen3vl_prompt_embeds
+    encoders._aimm_lean = True
+    return True
+
+
+def text_encoder_layers_needed(model, text_encoder_layer: int = 50) -> list:
+    """The decoder layers past `text_encoder_layer - 1` never run under the lean encode; they need no VRAM."""
+    return list(model.model.language_model.layers[text_encoder_layer:])
+
+
+def text_encode_headroom_gb(partition: str, n_refs: int, lean: bool = True) -> float:
+    """VRAM left free for the text-encode activations. Each image reference is about 7,180 tokens (2048-pixel short
+    edge). Lean encode, measured on MesaAI 2026-12-07 (allocated over the placed encoder): 3.2 GiB for one reference,
+    4.6 for two, 8.3 for four, 12.4 for six; plus about 3 GiB of allocator slack. The stock helper kept every hidden
+    state, about 5.4 GiB per reference (10.9 GiB for one, 16.3 for two; four did not fit even fully streamed)."""
+    if partition != "ref2va":
+        return 4.0
+    if lean:
+        return round(5.0 + 2.0 * n_refs, 2)
+    return 10.0 + 4.0 * n_refs
+
+
 def _release_module(module) -> None:
     import torch
 
@@ -76,30 +199,135 @@ def _release_module(module) -> None:
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
 
-def _place_split(model, excess_gb: float) -> int:
-    """Put `model` on the GPU except the last decoder layers holding about `excess_gb`, which are layer-streamed
-    from RAM (group offload, no pinned copy). Returns how many layers were offloaded."""
-    import torch
-    from diffusers.hooks import apply_group_offloading
+def _module_gb(module) -> float:
+    """Weights a module moves with it: parameters and buffers (NVFP4 scales are buffers), like the checkpoint size."""
+    return (sum(p.numel() * p.element_size() for p in module.parameters())
+            + sum(b.numel() * b.element_size() for b in module.buffers())) / 1024**3
 
-    if excess_gb <= 0:
-        model.to("cuda")
-        return 0
+
+def _tail_layers(model, excess_gb: float) -> list:
+    """The last layers of the model's largest ModuleList that together hold about `excess_gb`."""
+    import torch
+
     lists = [m for m in model.modules() if isinstance(m, torch.nn.ModuleList) and len(m) > 4]
-    layers = max(lists, key=lambda ml: sum(p.numel() * p.element_size() for p in ml.parameters()))
+    layers = max(lists, key=_module_gb)
     chosen, total = [], 0.0
     for layer in reversed(layers):
         if total >= excess_gb:
             break
         chosen.append(layer)
-        total += sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+        total += _module_gb(layer)
+    return chosen
+
+
+def _host_register(buf) -> bool:
+    import torch
+
+    try:
+        err = torch.cuda.cudart().cudaHostRegister(buf.data_ptr(), buf.numel() * buf.element_size(), 0)
+        return int(getattr(err, "value", err)) == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class BlockStreamer:
+    """v1.6 C16-07. Whole layers stream from one RAM buffer: each layer's weights are copied to the GPU on the
+    compute stream right before it runs and dropped right after, so at most one streamed layer is on the card.
+    The buffer is pinned in place with cudaHostRegister (exact size; the caching host allocator would round each
+    pin up to a power of two)."""
+
+    def __init__(self, layers, copy=None):
+        """`copy`: the layers whose weights go into the pinned buffer (default all). The other layers stream straight
+        from their own CPU tensors (the mmap'd checkpoint pages), costing no extra RAM but copying more slowly."""
+        import torch
+
+        copy_ids = None if copy is None else {id(m) for m in copy}
+        seen, plan, total = set(), [], 0
+        for layer in layers:
+            entries, own = [], copy_ids is not None and id(layer) not in copy_ids
+            for mod in layer.modules():
+                for t in list(mod._parameters.values()) + list(mod._buffers.values()):
+                    if t is None or id(t) in seen:
+                        continue
+                    seen.add(id(t))
+                    if own:
+                        entries.append((t, None, 0))
+                        continue
+                    off = (total + 511) // 512 * 512
+                    nbytes = t.numel() * t.element_size()
+                    entries.append((t, off, nbytes))
+                    total = off + nbytes
+            plan.append((layer, entries))
+        self.nbytes = total
+        self.buf = torch.empty(max(total, 1), dtype=torch.uint8)
+        self.pinned = _host_register(self.buf) if total else False
+        self.hooks = []
+        for layer, entries in plan:
+            views = []
+            for t, off, nbytes in entries:
+                if off is None:
+                    views.append((t, t.data))
+                    continue
+                v = self.buf[off:off + nbytes].view(t.dtype).view(t.shape)
+                v.copy_(t.data)
+                t.data = v
+                views.append((t, v))
+            self.hooks.append(layer.register_forward_pre_hook(self._onload(views)))
+            self.hooks.append(layer.register_forward_hook(self._offload(views)))
+
+    def _onload(self, views):
+        pinned = self.pinned
+
+        def hook(module, args):
+            for t, v in views:
+                t.data = v.to("cuda", non_blocking=pinned)
+        return hook
+
+    @staticmethod
+    def _offload(views):
+        def hook(module, args, output):
+            for t, v in views:
+                t.data = v
+        return hook
+
+    def release(self) -> None:
+        import torch
+
+        for h in self.hooks:
+            h.remove()
+        self.hooks = []
+        if self.buf is not None and self.pinned:
+            try:
+                torch.cuda.synchronize()
+                torch.cuda.cudart().cudaHostUnregister(self.buf.data_ptr())
+            except Exception:  # noqa: BLE001
+                pass
+        self.buf, self.pinned = None, False
+
+
+def _place_split(model, excess_gb: float, pinned: bool | float = False):
+    """Put `model` on the GPU except the last layers holding about `excess_gb`, which stream from RAM a whole layer at
+    a time (BlockStreamer): from one pinned buffer (fast, costs RAM) or from their mmap'd pages (no extra RAM). `pinned` True pins every streamed layer; a number pins only layers up to that many GB and
+    streams the rest from mmap, so the pinned copy stays inside the RAM budget. Returns (layers, streamer or None)."""
+    if excess_gb <= 0:
+        model.to("cuda")
+        return 0, None
+    chosen = _tail_layers(model, excess_gb)
     ids = {id(m) for m in chosen}
+    pin_gb = excess_gb if pinned is True else float(pinned or 0)
+    to_pin, total = [], 0.0
     for layer in chosen:
-        apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                               offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+        size = _module_gb(layer)
+        if total + size > pin_gb + 1e-6:
+            break
+        to_pin.append(layer)
+        total += size
+    # Every streamed layer is a whole block moved by one hook pair (so row chunking runs inside it); the pinned ones
+    # come from the exact-size pinned buffer, the rest straight from their mmap'd pages.
+    streamer = BlockStreamer(chosen, copy=to_pin)
     for name, child in model.named_children():
         _to_cuda_except(child, ids)
-    return len(chosen)
+    return len(chosen), streamer
 
 
 def _to_cuda_except(module, skip_ids: set) -> None:
@@ -122,6 +350,104 @@ def _to_cuda_except(module, skip_ids: set) -> None:
     module.to("cuda")
 
 
+# v1.6 C16-09: row-chunked H3 transformer blocks. Every op in an H3 block except the attention itself is row-wise, so
+# the feed-forward and the q/k/v projections (with their norms and rotary embedding) can run over slices of the packed
+# sequence and write into preallocated outputs. The peak per block falls from about 14 to about 7 hidden-size rows per
+# token, which is what grows with each Ref2VA reference (about 29k tokens per 2048-pixel reference). The results match
+# the stock block up to bf16 GEMM tiling differences.
+ROW_CHUNK = int(os.environ.get("MM_H3_ROW_CHUNK", "8192") or 0)
+
+
+def _chunked_ff_forward(ff, rows: int):
+    def forward(hidden_states, *args, **kwargs):
+        n = hidden_states.shape[1]
+        if n <= rows:
+            return ff._mm_stock_forward(hidden_states, *args, **kwargs)
+        out = None
+        for start in range(0, n, rows):
+            part = ff._mm_stock_forward(hidden_states[:, start:start + rows], *args, **kwargs)
+            if out is None:
+                out = part.new_empty((hidden_states.shape[0], n, part.shape[-1]))
+            out[:, start:start + rows] = part
+            del part
+        return out
+    return forward
+
+
+class ChunkedH3AttnProcessor:
+    """MiniMaxH3AttnProcessor with the projections, q/k norms and rotary embedding run over row slices."""
+
+    def __init__(self, stock, rows: int, attention_fn=None, rotary_fn=None):
+        self.stock = stock
+        self.rows = rows
+        self.attention_fn = attention_fn
+        self.rotary_fn = rotary_fn
+        self._attention_backend = getattr(stock, "_attention_backend", None)
+        self._parallel_config = getattr(stock, "_parallel_config", None)
+
+    def __call__(self, attn, hidden_states, rotary_emb=None, attention_mask=None):
+        n = hidden_states.shape[1]
+        if attn.fused_projections or n <= self.rows:
+            return self.stock(attn, hidden_states, rotary_emb, attention_mask)
+        attention_fn, rotary_fn = self.attention_fn, self.rotary_fn
+        if attention_fn is None:
+            from diffusers.models.attention_dispatch import dispatch_attention_fn as attention_fn
+        if rotary_fn is None:
+            from diffusers.models.transformers.transformer_minimax_h3 import _apply_rotary_emb as rotary_fn
+
+        q = k = v = None
+        for start in range(0, n, self.rows):
+            end = min(n, start + self.rows)
+            x = hidden_states[:, start:end]
+            rot = None if rotary_emb is None else tuple(t[start:end] for t in rotary_emb)
+            parts = []
+            for proj, norm in ((attn.to_q, attn.norm_q), (attn.to_k, attn.norm_k), (attn.to_v, None)):
+                t = proj(x).unflatten(-1, (-1, attn.head_dim))
+                if norm is not None:
+                    t = norm(t)
+                    if rot is not None:
+                        t = rotary_fn(t, *rot)
+                parts.append(t)
+            if q is None:
+                q, k, v = (t.new_empty((t.shape[0], n) + tuple(t.shape[2:])) for t in parts)
+            q[:, start:end], k[:, start:end], v[:, start:end] = parts
+            del parts, x
+        out = attention_fn(q, k, v, attn_mask=attention_mask, dropout_p=0.0, is_causal=False,
+                                    backend=self._attention_backend, parallel_config=self._parallel_config)
+        del q, k, v
+        out = out.flatten(2, 3).type_as(hidden_states)
+        result = None
+        for start in range(0, n, self.rows):
+            part = attn.to_out[1](attn.to_out[0](out[:, start:start + self.rows]))
+            if result is None:
+                result = part.new_empty((part.shape[0], n, part.shape[-1]))
+            result[:, start:start + self.rows] = part
+            del part
+        return result
+
+
+def install_row_chunking(transformer, rows: int = ROW_CHUNK) -> int:
+    """Row-chunk the feed-forward and attention projections of every H3 block (streamed blocks are moved whole by
+    BlockStreamer, so chunks do not re-copy weights; a block under leaf-level group offload is skipped). Returns the
+    number of blocks chunked; 0 when disabled (`MM_H3_ROW_CHUNK=0`)."""
+    if rows <= 0:
+        return 0
+    blocks = getattr(transformer, "transformer_blocks", None) or []
+    done = 0
+    for block in blocks:
+        if getattr(block, "_mm_mmap_streamed", False) or not hasattr(block, "ff") or not hasattr(block, "attn"):
+            continue
+        ff = block.ff
+        if not hasattr(ff, "_mm_stock_forward"):
+            ff._mm_stock_forward = ff.forward
+        ff.forward = _chunked_ff_forward(ff, rows)
+        proc = block.attn.processor
+        if not isinstance(proc, ChunkedH3AttnProcessor):
+            block.attn.processor = ChunkedH3AttnProcessor(proc, rows)
+        done += 1
+    return done
+
+
 class H3Runtime:
     def __init__(self, ckpts: H3Checkpoints):
         if ckpts.partition not in WORKFLOW_FOR_PARTITION:
@@ -142,6 +468,7 @@ class H3Runtime:
         tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
         self.workflow = workflow or WORKFLOW_FOR_PARTITION[c.partition]
         pipe = ModularPipeline.from_pretrained(c.model_dir, workflow=self.workflow)
+        self.lean_encode = install_lean_prompt_embeds()
         names = [n for n in pipe.pretrained_component_names if n not in ("text_encoder", tr_name)]
         pipe.load_components(names=names, dtype=torch.bfloat16)
         # v1.6 C16: neither the text encoder nor the transformer is loaded here. render() stages them: text encoder
@@ -160,19 +487,70 @@ class H3Runtime:
         self.loaded_text_encoder = False
         self.transformer_resident = False
         self.lora_specs: list[tuple[str, float]] = []
+        self.lora_layers: dict = {}
+        self.tr_placement = None
+        self.tr_streamed_gb = 0.0
         return time.time() - t0
 
-    def _reload_transformer(self) -> None:
-        """Stream the NVFP4 transformer back onto the card from its mmap'd checkpoint and re-attach the LoRAs."""
+    def _reload_transformer(self, headroom_gb: float = 0.0, extra_stream_gb: float = 0.0) -> None:
+        """Load the NVFP4 transformer from its mmap'd checkpoint, re-attach the LoRAs, then place it.
+
+        v1.6 C16-07 (owner decision 2026-12-07): VRAM first. The transformer goes on the card when it fits with
+        `headroom_gb` left for the denoise activations. Otherwise only the tail of its transformer blocks (about the
+        excess, plus `extra_stream_gb` after an out-of-memory retry) is layer-streamed from RAM, the same pattern as
+        the text encoder, and only within the C16 RAM budget; anything larger fails early with insufficient_memory.
+        LoRAs are attached before placement, so streamed blocks carry their adapters with them."""
+        from backend.model_manager import GIB, InsufficientMemory, get_model_manager
+
         c = self.ckpts
         tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
+        tr_gb = os.path.getsize(c.transformer_ckpt) / GIB
+        free_gb = usable_vram_gb()
+        mm = get_model_manager()
+        budget = mm.ram_budget_gb()
+        excess = min(tr_gb, max(0.0, tr_gb - (free_gb - headroom_gb)) + max(0.0, extra_stream_gb))
+        if excess > budget:
+            raise InsufficientMemory("h3_transformer", tr_gb + headroom_gb, free_gb, budget)
         model = load_modelopt_component(c.model_dir, tr_name, "MiniMaxH3Transformer3DModel", c.transformer_ckpt)
-        model.to("cuda")
         self.pipe.update_components(**{tr_name: model})
         self.transformer_resident = True
         specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
+        self.lora_layers = self.set_loras(specs) if specs else {}
         if specs:
-            self.set_loras(specs)
+            # Plan with the LoRA weights included: they sit on the card (or stream) with their blocks.
+            try:
+                placed_gb = _module_gb(model)
+            except Exception:  # noqa: BLE001
+                placed_gb = tr_gb
+            if placed_gb > tr_gb:
+                excess = min(placed_gb, excess + (placed_gb - tr_gb))
+                if excess > budget:
+                    raise InsufficientMemory("h3_transformer", placed_gb + headroom_gb, free_gb, budget)
+        reserve = DENOISE_RAM_RESERVE_GB * getattr(self, "_size_scale", 1.0)
+        pin_gb = 0.0
+        if TRANSFORMER_PINNED and excess > 0:
+            pin_gb = max(0.0, min(excess, (mm.ram_remaining_gb() - reserve) / PINNED_RAM_FACTOR))
+        self._drop_tr_stream()
+        offloaded, self._tr_stream = _place_split(model, excess, pinned=pin_gb)
+        self.tr_chunked_blocks = install_row_chunking(model)
+        pinned_gb = (self._tr_stream.nbytes / GIB) if self._tr_stream is not None else 0.0
+        source = "pinned RAM" if self._tr_stream is not None and self._tr_stream.pinned else "RAM"
+        self.tr_streamed_gb = round(excess, 2) if offloaded else 0.0
+        self.tr_pinned_gb = round(pinned_gb, 2)
+        if not offloaded:
+            self.tr_placement = "gpu"
+        else:
+            parts = []
+            if pinned_gb:
+                parts.append(f"{pinned_gb:.1f} GB from {source}")
+            if excess - pinned_gb > 0.05:
+                parts.append(f"{max(0.0, excess - pinned_gb):.1f} GB from mmap")
+            self.tr_placement = f"split ({offloaded} blocks streamed, {excess:.1f} GB: {', '.join(parts)})"
+
+    def _drop_tr_stream(self) -> None:
+        streamer, self._tr_stream = getattr(self, "_tr_stream", None), None
+        if streamer is not None:
+            streamer.release()
 
     @property
     def transformer(self):
@@ -197,18 +575,28 @@ class H3Runtime:
         decoder layers is layer-streamed from RAM, and only within the RAM budget."""
         if self.loaded_text_encoder:
             return
-        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, get_model_manager
+        from backend.model_manager import GIB, InsufficientMemory, get_model_manager
 
         te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
-        free_gb = free_vram_bytes() / GIB
+        free_gb = usable_vram_gb()
         budget = get_model_manager().ram_budget_gb()
-        excess = te_gb if stream_all else max(0.0, te_gb - (free_gb - headroom_gb))
-        if excess > budget:
-            raise InsufficientMemory("h3_text_encoder", te_gb, free_gb, budget)
         te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
                                      self.ckpts.text_encoder_ckpt)
-        offloaded = _place_split(te, excess)
-        self.te_placement = "gpu" if not offloaded else f"split ({offloaded} layers streamed, {excess:.1f} GB)"
+        # C16-08: under the lean encode the decoder layers past the conditioning layer never run. They are the tail
+        # that _place_split streams first, so they stay in their mmap'd pages and cost neither VRAM nor RAM.
+        unused_gb = 0.0
+        if getattr(self, "lean_encode", False):
+            unused_gb = sum(p.numel() * p.element_size() for layer in text_encoder_layers_needed(te)
+                            for p in layer.parameters()) / GIB
+        needed = te_gb - unused_gb if stream_all else max(0.0, te_gb - unused_gb - (free_gb - headroom_gb))
+        if needed > budget:
+            raise InsufficientMemory("h3_text_encoder", te_gb - unused_gb, free_gb, budget)
+        excess = min(te_gb, needed + unused_gb)
+        offloaded, _ = _place_split(te, excess)
+        self.te_placement = "gpu" if not offloaded else (
+            f"split ({offloaded} layers off the card, {excess:.1f} GB: {unused_gb:.1f} GB unused past the "
+            f"conditioning layer, {needed:.1f} GB streamed)" if unused_gb else
+            f"split ({offloaded} layers streamed, {excess:.1f} GB)")
         self.pipe.update_components(text_encoder=te)
         self.loaded_text_encoder = True
 
@@ -267,13 +655,13 @@ class H3Runtime:
         # v1.6 C16: free the transformer (not parked in RAM), then load the text encoder for its own stage.
         if getattr(self, "transformer_resident", False):
             _release_module(self.transformer)
+            self._drop_tr_stream()
             self.transformer_resident = False
             gc.collect()
             torch.cuda.empty_cache()
         enc_stage = mm.stage("h3_text_encode", None)
         enc_row = enc_stage.__enter__()
-        # Activation headroom: NVFP4 dequantization, plus the vision tokens of each Ref2VA reference.
-        headroom = 10.0 + 4.0 * len(references or []) if self.ckpts.partition == "ref2va" else 4.0
+        headroom = text_encode_headroom_gb(self.ckpts.partition, len(references or []), getattr(self, "lean_encode", False))
         self._ensure_text_encoder(headroom)
         enc_row["placement"] = getattr(self, "te_placement", None)
         enc_row["activation_headroom_gb"] = headroom
@@ -320,21 +708,50 @@ class H3Runtime:
             self.loaded_text_encoder = False
         finally:
             enc_stage.__exit__(None, None, None)
-        with mm.stage("h3_load_transformer", None):
-            self._reload_transformer()
+        den_headroom = denoise_headroom_gb(self.ckpts.partition, width, height, frames, len(references or []))
+        self._size_scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
+        with mm.stage("h3_load_transformer", None) as tr_row:
+            self._reload_transformer(den_headroom)
             torch.cuda.synchronize()
+            tr_row["placement"] = self.tr_placement
+            tr_row["activation_headroom_gb"] = den_headroom
         notes.append(f"encode peak reserved {peak_res / 1e9:.2f} GB")
         den_stage = mm.stage("h3_denoise_decode", None, release_after=False)
-        den_stage.__enter__()
+        den_row = den_stage.__enter__()
 
-        rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
         rest_kwargs = {k: enc[k] for k in carry if k in enc}
         for k, v in size.items():
             rest_kwargs.setdefault(k, v)
         try:
-            res = rest(**rest_kwargs, num_inference_steps=steps, generator=torch.Generator("cpu").manual_seed(seed),
-                       output=["videos", "audio", "sampling_rate"])
-            torch.cuda.synchronize()
+            extra, res = 0.0, None
+            for attempt in range(DENOISE_OOM_RETRIES + 1):
+                rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
+                oom = None
+                try:
+                    res = rest(**rest_kwargs, num_inference_steps=steps,
+                               generator=torch.Generator("cpu").manual_seed(seed),
+                               output=["videos", "audio", "sampling_rate"])
+                    torch.cuda.synchronize()
+                except RuntimeError as exc:  # torch.OutOfMemoryError, or "CUDA driver error: out of memory"
+                    if "out of memory" not in str(exc).lower():
+                        raise
+                    oom = str(exc)[:200]
+                del rest
+                if oom is None:
+                    break
+                # C16-07: outside the except block, so the failed activations are no longer pinned. Stream more
+                # blocks from RAM (inside the budget) and denoise again; past the retries or the budget, fail.
+                den_row.setdefault("oom_retries", []).append({"placement": self.tr_placement, "error": oom})
+                _release_module(self.transformer)
+                self._drop_tr_stream()
+                self.transformer_resident = False
+                gc.collect()
+                torch.cuda.empty_cache()
+                if attempt == DENOISE_OOM_RETRIES:
+                    raise RuntimeError(f"CUDA out of memory in the H3 denoise after {attempt} retries: {oom}")
+                extra += DENOISE_RETRY_STREAM_GB
+                self._reload_transformer(den_headroom, extra_stream_gb=extra)
+            den_row["placement"] = self.tr_placement
         finally:
             den_stage.__exit__(None, None, None)
         peak_res = max(peak_res, torch.cuda.max_memory_reserved())
@@ -375,6 +792,7 @@ class H3Runtime:
                 module = getattr(pipe, name, None)
                 if isinstance(module, torch.nn.Module):
                     _release_module(module)
+        self._drop_tr_stream()
         self.lora_names = []
         self.loaded_text_encoder = False
         self.transformer_resident = False
