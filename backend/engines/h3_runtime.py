@@ -192,18 +192,24 @@ def _release_module(module) -> None:
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
 
+def _module_gb(module) -> float:
+    """Weights a module moves with it: parameters and buffers (NVFP4 scales are buffers), like the checkpoint size."""
+    return (sum(p.numel() * p.element_size() for p in module.parameters())
+            + sum(b.numel() * b.element_size() for b in module.buffers())) / 1024**3
+
+
 def _tail_layers(model, excess_gb: float) -> list:
     """The last layers of the model's largest ModuleList that together hold about `excess_gb`."""
     import torch
 
     lists = [m for m in model.modules() if isinstance(m, torch.nn.ModuleList) and len(m) > 4]
-    layers = max(lists, key=lambda ml: sum(p.numel() * p.element_size() for p in ml.parameters()))
+    layers = max(lists, key=_module_gb)
     chosen, total = [], 0.0
     for layer in reversed(layers):
         if total >= excess_gb:
             break
         chosen.append(layer)
-        total += sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+        total += _module_gb(layer)
     return chosen
 
 
@@ -299,7 +305,7 @@ def _place_split(model, excess_gb: float, pinned: bool | float = False):
     pin_gb = excess_gb if pinned is True else float(pinned or 0)
     to_pin, total = [], 0.0
     for layer in chosen:
-        size = sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+        size = _module_gb(layer)
         if total + size > pin_gb + 1e-6:
             break
         to_pin.append(layer)
@@ -307,6 +313,7 @@ def _place_split(model, excess_gb: float, pinned: bool | float = False):
     pin_ids = {id(m) for m in to_pin}
     streamer = BlockStreamer(to_pin) if to_pin else None
     for layer in [m for m in chosen if id(m) not in pin_ids]:
+        layer._mm_mmap_streamed = True  # leaf-level onload per call: row chunking would re-copy weights per chunk
         apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
                                offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
     for name, child in model.named_children():
@@ -332,6 +339,103 @@ def _to_cuda_except(module, skip_ids: set) -> None:
             module._buffers[b_name] = b.to("cuda")
         return
     module.to("cuda")
+
+
+# v1.6 C16-09: row-chunked H3 transformer blocks. Every op in an H3 block except the attention itself is row-wise, so
+# the feed-forward and the q/k/v projections (with their norms and rotary embedding) can run over slices of the packed
+# sequence and write into preallocated outputs. The peak per block falls from about 14 to about 7 hidden-size rows per
+# token, which is what grows with each Ref2VA reference (about 29k tokens per 2048-pixel reference). The results match
+# the stock block up to bf16 GEMM tiling differences.
+ROW_CHUNK = int(os.environ.get("MM_H3_ROW_CHUNK", "8192") or 0)
+
+
+def _chunked_ff_forward(ff, rows: int):
+    def forward(hidden_states, *args, **kwargs):
+        n = hidden_states.shape[1]
+        if n <= rows:
+            return ff._mm_stock_forward(hidden_states, *args, **kwargs)
+        out = None
+        for start in range(0, n, rows):
+            part = ff._mm_stock_forward(hidden_states[:, start:start + rows], *args, **kwargs)
+            if out is None:
+                out = part.new_empty((hidden_states.shape[0], n, part.shape[-1]))
+            out[:, start:start + rows] = part
+            del part
+        return out
+    return forward
+
+
+class ChunkedH3AttnProcessor:
+    """MiniMaxH3AttnProcessor with the projections, q/k norms and rotary embedding run over row slices."""
+
+    def __init__(self, stock, rows: int, attention_fn=None, rotary_fn=None):
+        self.stock = stock
+        self.rows = rows
+        self.attention_fn = attention_fn
+        self.rotary_fn = rotary_fn
+        self._attention_backend = getattr(stock, "_attention_backend", None)
+        self._parallel_config = getattr(stock, "_parallel_config", None)
+
+    def __call__(self, attn, hidden_states, rotary_emb=None, attention_mask=None):
+        n = hidden_states.shape[1]
+        if attn.fused_projections or n <= self.rows:
+            return self.stock(attn, hidden_states, rotary_emb, attention_mask)
+        attention_fn, rotary_fn = self.attention_fn, self.rotary_fn
+        if attention_fn is None:
+            from diffusers.models.attention_dispatch import dispatch_attention_fn as attention_fn
+        if rotary_fn is None:
+            from diffusers.models.transformers.transformer_minimax_h3 import _apply_rotary_emb as rotary_fn
+
+        q = k = v = None
+        for start in range(0, n, self.rows):
+            end = min(n, start + self.rows)
+            x = hidden_states[:, start:end]
+            rot = None if rotary_emb is None else tuple(t[start:end] for t in rotary_emb)
+            parts = []
+            for proj, norm in ((attn.to_q, attn.norm_q), (attn.to_k, attn.norm_k), (attn.to_v, None)):
+                t = proj(x).unflatten(-1, (-1, attn.head_dim))
+                if norm is not None:
+                    t = norm(t)
+                    if rot is not None:
+                        t = rotary_fn(t, *rot)
+                parts.append(t)
+            if q is None:
+                q, k, v = (t.new_empty((t.shape[0], n) + tuple(t.shape[2:])) for t in parts)
+            q[:, start:end], k[:, start:end], v[:, start:end] = parts
+            del parts, x
+        out = attention_fn(q, k, v, attn_mask=attention_mask, dropout_p=0.0, is_causal=False,
+                                    backend=self._attention_backend, parallel_config=self._parallel_config)
+        del q, k, v
+        out = out.flatten(2, 3).type_as(hidden_states)
+        result = None
+        for start in range(0, n, self.rows):
+            part = attn.to_out[1](attn.to_out[0](out[:, start:start + self.rows]))
+            if result is None:
+                result = part.new_empty((part.shape[0], n, part.shape[-1]))
+            result[:, start:start + self.rows] = part
+            del part
+        return result
+
+
+def install_row_chunking(transformer, rows: int = ROW_CHUNK) -> int:
+    """Row-chunk the feed-forward and attention projections of every H3 block that is not streamed through leaf-level
+    group offload. Returns the number of blocks chunked; 0 when disabled (`MM_H3_ROW_CHUNK=0`)."""
+    if rows <= 0:
+        return 0
+    blocks = getattr(transformer, "transformer_blocks", None) or []
+    done = 0
+    for block in blocks:
+        if getattr(block, "_mm_mmap_streamed", False) or not hasattr(block, "ff") or not hasattr(block, "attn"):
+            continue
+        ff = block.ff
+        if not hasattr(ff, "_mm_stock_forward"):
+            ff._mm_stock_forward = ff.forward
+        ff.forward = _chunked_ff_forward(ff, rows)
+        proc = block.attn.processor
+        if not isinstance(proc, ChunkedH3AttnProcessor):
+            block.attn.processor = ChunkedH3AttnProcessor(proc, rows)
+        done += 1
+    return done
 
 
 class H3Runtime:
@@ -408,6 +512,7 @@ class H3Runtime:
             pin_gb = max(0.0, min(excess, (mm.ram_remaining_gb() - reserve) / PINNED_RAM_FACTOR))
         self._drop_tr_stream()
         offloaded, self._tr_stream = _place_split(model, excess, pinned=pin_gb)
+        self.tr_chunked_blocks = install_row_chunking(model)
         pinned_gb = (self._tr_stream.nbytes / GIB) if self._tr_stream is not None else 0.0
         source = "pinned RAM" if self._tr_stream is not None and self._tr_stream.pinned else "RAM"
         self.tr_streamed_gb = round(excess, 2) if offloaded else 0.0
