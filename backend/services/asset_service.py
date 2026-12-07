@@ -49,6 +49,29 @@ async def delete_asset(db: AsyncSession, asset_id: str) -> None:
     await db.flush()
 
 
+def _allowed_asset_roots() -> list[str]:
+    """Where served files may live (audit item 4): the configured storage, the converted library and the import
+    staging folder, plus the legacy install locations. Before this, only paths containing /AIMoveMaker/ or under
+    /opt/aimoviemaker/ were served, so a checkout in any other folder could not download its own exports."""
+    from backend.config import get_settings
+
+    s = get_settings()
+    roots = [s.STORAGE_BASE_PATH, s.LIBRARY_STORAGE_DIR, s.IMPORT_STAGING_DIR, "/opt/aimoviemaker"]
+    return [os.path.realpath(os.path.expanduser(r)) for r in roots if r]
+
+
+def _under_allowed_root(real_path: str) -> bool:
+    if "/AIMoveMaker/" in real_path:  # legacy rule, kept
+        return True
+    for root in _allowed_asset_roots():
+        try:
+            if os.path.commonpath([real_path, root]) == root:
+                return True
+        except ValueError:  # different drives on Windows
+            continue
+    return False
+
+
 async def get_asset_path(db: AsyncSession, asset_id: str) -> str:
     """Get the file path for download. Validates path safety."""
     asset = await get_asset(db, asset_id)
@@ -59,7 +82,7 @@ async def get_asset_path(db: AsyncSession, asset_id: str) -> str:
         )
     # Path traversal prevention
     real_path = os.path.realpath(asset.storage_path)
-    if not (real_path.startswith("/opt/aimoviemaker/") or "/AIMoveMaker/" in real_path):
+    if not _under_allowed_root(real_path):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid asset path",
