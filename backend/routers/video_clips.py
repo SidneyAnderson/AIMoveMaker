@@ -29,7 +29,10 @@ INTERNAL_FIELDS = {"mode"}
 
 
 def _clip_payload(clip, internal: bool) -> dict:
+    from backend.services.shot_link_service import shot_link_fields
+
     data = VideoClipResponse.model_validate(clip).model_dump()
+    data.update(shot_link_fields(clip))
     if not internal:
         for key in INTERNAL_FIELDS:
             data.pop(key, None)
@@ -55,8 +58,11 @@ async def create_video_clip_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
+    from backend.services.shot_link_service import apply_shot_links
+
     project = await get_project(db, project_id)
     data = body.model_dump()
+    data = await apply_shot_links(db, project_id, data)
     await validate_clip(db, project, data)
     data = {k: v for k, v in data.items() if v is not None}
     clip = await create_video_clip(db, data)
@@ -83,8 +89,14 @@ async def update_video_clip_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
+    from backend.services.shot_link_service import apply_shot_links
+
     project = await get_project(db, project_id)
     data = body.model_dump(exclude_unset=True)
+    if any(k in data for k in ("keyframe_id", "character_ids", "multi_character_route", "params")):
+        current = await get_video_clip(db, clip_id)
+        data = await apply_shot_links(db, project_id, data, existing_params=current.params or {},
+                                      existing_character_ids=current.character_ids)
     await validate_clip(db, project, data)
     if any(k in data for k in ("seam_grade", "seam_transition", "spatial_upscale")):
         from backend.services.finishing_service import validate_seam_patch

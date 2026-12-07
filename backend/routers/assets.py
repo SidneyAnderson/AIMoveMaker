@@ -114,5 +114,15 @@ async def download_asset_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     asset = await get_asset(db, asset_id)
+    if asset.project_id and asset.project_id != project_id:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found in this project")
     path = await get_asset_path(db, asset_id)
-    return FileResponse(path, media_type=asset.mime_type, filename=asset_id)
+    # Audit item 4: a readable file name with the real extension, so a downloaded export opens (render_ab12cd34.mp4,
+    # png_sequence_ab12cd34.zip). Images and clips are served inline, so <img> and <video> tags still work.
+    ext = os.path.splitext(str(path))[1] or ""
+    stem = "png_sequence" if ext.lower() == ".zip" else (asset.subtype or asset.type or "asset")
+    disposition = "attachment" if asset.subtype == "export" else "inline"
+    return FileResponse(path, media_type=asset.mime_type, filename=f"{stem}_{asset_id[:8]}{ext}",
+                        content_disposition_type=disposition)

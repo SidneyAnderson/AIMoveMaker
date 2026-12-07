@@ -37,6 +37,8 @@ class RenderBody(BaseModel):
     # v1.5 B11-09: "relayvsr" renders at the project size and upscales the finished video to `resolution`;
     # "none" scales each clip to `resolution` with a plain resize, as before.
     upscale: Literal["none", "relayvsr"] = "none"
+    # Audit item 5: "png_sequence" renders the timeline, then packs its frames as PNGs in one ZIP export.
+    export_format: Literal["mp4", "png_sequence"] = "mp4"
 
 
 @router.post("/videoclips/{clip_id}/seam-preview")
