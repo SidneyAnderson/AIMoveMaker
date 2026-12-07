@@ -1,5 +1,10 @@
 """Celery application configuration."""
-from celery import Celery
+import os
+
+# v1.6 C16: must be set before the worker's first CUDA allocation (see backend/model_manager.py).
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+from celery import Celery  # noqa: E402
 
 from backend.config import get_settings
 

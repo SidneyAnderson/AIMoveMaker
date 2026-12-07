@@ -139,12 +139,22 @@ def shift_boxes(face_boxes: list[dict], dx: int, dy: int) -> list[dict]:
              "width": int(box["width"]), "height": int(box["height"])} for box in face_boxes]
 
 
+def _warn_no_detector(reason: str) -> None:
+    from loguru import logger
+
+    logger.warning(f"Face detection unavailable ({reason}); protect-faces and likeness checks see no faces")
+
+
 def detect_face_boxes(image) -> list[dict]:
     """Frontal-face boxes when OpenCV is installed. An empty list means nothing was detected."""
     try:
         import cv2
         import numpy as np
     except ImportError:
+        _warn_no_detector("OpenCV is not installed")
+        return []
+    if not hasattr(cv2, "CascadeClassifier"):  # OpenCV 5 moved Haar cascades out of the main package
+        _warn_no_detector(f"OpenCV {getattr(cv2, '__version__', '?')} has no CascadeClassifier; install 4.x")
         return []
     gray = cv2.cvtColor(np.array(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")

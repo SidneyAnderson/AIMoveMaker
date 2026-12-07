@@ -58,20 +58,23 @@ async def test_keyframe_defaults_follow_gates(client, db_session, h3_profile, tm
     act_as(admin)
     pid = await _project(client, h3_profile)
 
-    # Krea not acknowledged, H3-Image does not fit: the live T2I default is the Z-Image fallback (IMG-03, A18.6)
+    # H3-Image does not fit (Phase 0 fail_vram): the live T2I default is Z-Image Turbo, and under v1.6 C15 that is
+    # the default itself, not a fallback.
     live = (await client.get(f"/api/projects/{pid}/image-defaults")).json()
-    assert live["t2i"]["machine_key"] == "z_image_turbo" and live["t2i_is_fallback"] is True
+    assert live["t2i"]["machine_key"] == "z_image_turbo" and live["t2i_is_fallback"] is False
     kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox"})).json()
     assert kf["model_id"] == (await _row(db_session, "z_image_turbo")).id
 
-    # Admin records the Krea 2 acknowledgement: Krea 2 Turbo becomes the live default (IMG-02)
+    # C15-04: recording the Krea 2 acknowledgement makes it pickable, not the default
     krea = await _row(db_session, "krea_2_turbo")
     assert (await client.patch(f"/api/models/{krea.id}",
                                json={"license_authorization_status": "recorded"})).status_code == 200
     kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox"})).json()
-    assert kf["model_id"] == krea.id
+    assert kf["model_id"] == (await _row(db_session, "z_image_turbo")).id
+    picked = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox", "model_id": krea.id}))
+    assert picked.json()["model_id"] == krea.id
 
-    # H3-Image is the h3_default default only when both gates pass (IMG-05)
+    # C15-01: H3-Image is the default only when it is active, acknowledged and fits
     h3i = await _row(db_session, "minimax_h3_image")
     h3i.fits_target_vram = True
     await db_session.commit()

@@ -24,10 +24,15 @@ from backend.models.project import Project
 from backend.models.workflow_profile import WorkflowProfile
 from backend.resolutions import allowed_resolutions, model_offered_for_canvas
 
-T2I_FALLBACK = "z_image_turbo"                   # IMG-03
-GLOBAL_T2I_DEFAULT = "krea_2_turbo"              # IMG-02
-GLOBAL_EDIT_DEFAULT = "flux_3_image_klein"       # IMG-04
-H3_IMAGE = "minimax_h3_image"                    # IMG-05
+# v1.6 C15 (owner, December 6, 2026): text-to-image for plates, backgrounds, props and non-character shots is
+# MiniMax-H3-Image first when it is installed, acknowledged and fits; else Z-Image Turbo. Krea 2 Turbo is no
+# longer a default; it stays an optional Admin-acknowledged model. FLUX.1 Dev is used only for a named Character
+# with a FLUX LoRA (C1-05). Klein stays the edit default.
+T2I_FALLBACK = "z_image_turbo"                   # IMG-03, C15-02
+GLOBAL_T2I_DEFAULT = "z_image_turbo"             # C15-02 (was krea_2_turbo, IMG-02)
+GLOBAL_EDIT_DEFAULT = "flux_3_image_klein"       # IMG-04, C15-03
+H3_IMAGE = "minimax_h3_image"                    # IMG-05, C15-01
+OPTIONAL_T2I = ("krea_2_turbo",)                 # C15-04: explicit pick only, never a default
 
 IMAGE_MODEL_PACK = [
     {"machine_key": "krea_2_turbo", "display_name": "Krea 2 Turbo", "image_role": "t2i", "folder": "Krea-2-Turbo",
@@ -152,12 +157,15 @@ async def _row(db: AsyncSession, key: str | None) -> ModelRegistry | None:
 async def image_default_candidates(db: AsyncSession, project: Project, is_edit: bool) -> list[str]:
     profile = await db.get(WorkflowProfile, project.workflow_profile_id) if project.workflow_profile_id else None
     keys: list[str] = []
-    if profile is not None and profile.profile_key == "h3_default":
-        keys.append(H3_IMAGE)  # IMG-05: only when both gates pass
     if is_edit:
         keys.append((profile and profile.default_image_edit_model_key) or GLOBAL_EDIT_DEFAULT)
-    else:
-        keys += [(profile and profile.default_image_model_key) or GLOBAL_T2I_DEFAULT, T2I_FALLBACK]
+        return list(dict.fromkeys(keys))
+    # C15-01/02: MiniMax-H3-Image first (only when it is active, acknowledged and fits), then Z-Image Turbo.
+    keys.append(H3_IMAGE)
+    profile_default = profile.default_image_model_key if profile is not None else None
+    if profile_default and profile_default not in OPTIONAL_T2I:
+        keys.append(profile_default)
+    keys += [GLOBAL_T2I_DEFAULT, T2I_FALLBACK]
     return list(dict.fromkeys(keys))
 
 
@@ -193,7 +201,7 @@ async def live_image_defaults(db: AsyncSession, project: Project) -> dict:
             if gates_pass(row):
                 live = {"machine_key": key, "display_name": row.display_name, "model_id": row.id}
                 break
-        preferred = next((k for k in keys if k != H3_IMAGE), keys[0])
+        preferred = next((k for k in keys if k != H3_IMAGE), keys[0])  # Z-Image is not a fallback under C15
         out[label] = live
         out[f"{label}_is_fallback"] = bool(live) and live["machine_key"] not in (preferred, H3_IMAGE)
     profile = await db.get(WorkflowProfile, project.workflow_profile_id) if project.workflow_profile_id else None

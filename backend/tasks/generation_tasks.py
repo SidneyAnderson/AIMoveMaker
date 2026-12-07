@@ -311,6 +311,42 @@ def _prepare_klein_item_edit(params: dict) -> dict | None:
     }
 
 
+def _record_stages(job_id: str, stage_log) -> None:
+    """v1.6 C16-05: per-stage peak RAM and VRAM go into the job's RouteTrace."""
+    try:
+        from backend.models.job import Job
+
+        with _sync_session() as session:
+            job = session.get(Job, job_id)
+            if job is None:
+                return
+            trace = dict(job.route_trace or {})
+            trace["stages"] = list(stage_log.stages)
+            trace["ram_available_at_start_gb"] = round(stage_log.job_ram_available / 1024**3, 2)
+            trace["ram_budget_gb"] = round(stage_log.job_ram_budget / 1024**3, 2)
+            job.route_trace = trace
+            session.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"Could not record stage memory for job {job_id}: {exc}")
+
+
+def _fit_still_to_canvas(result, trace: dict | None):
+    """C6-05: a still generated at a larger whitelisted size is center-cropped and downscaled to the canvas."""
+    resize = (trace or {}).get("resize") or {}
+    canvas_w, canvas_h = resize.get("canvas_width"), resize.get("canvas_height")
+    if not canvas_w or not canvas_h or (result.width, result.height) == (canvas_w, canvas_h):
+        return result
+    from PIL import Image
+
+    from backend.resolutions import apply_center_downscale
+
+    fitted = apply_center_downscale(Image.open(result.output_path).convert("RGB"), int(canvas_w), int(canvas_h))
+    fitted.save(result.output_path)
+    result.width, result.height = fitted.size
+    result.file_size_bytes = os.path.getsize(result.output_path)
+    return result
+
+
 def _finish_klein_item_edit(result, klein: dict):
     """Crop the Klein result back to the canvas and decide whether the likeness still holds."""
     import os
@@ -393,7 +429,17 @@ def image_generation_task(self, job_id: str, params: dict):
             logger.warning(warning)
         from backend.pipelines.image import get_image_pipeline
 
+        # Image jobs share the gpu_h3 worker (diffusers 0.43 + peft). One model family on the card at a time.
+        try:
+            from backend.engines.h3_worker import unload_warm
+
+            unload_warm()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not release the warm H3 runtime before an image job: {exc}")
         pipeline = get_image_pipeline()
+        from backend.model_manager import get_model_manager
+
+        stage_log = get_model_manager().start_job()  # v1.6 C16: RAM budget fixed at job start
         opt = _get_optimization_params()
         klein = _prepare_klein_item_edit(params)
 
@@ -428,6 +474,7 @@ def image_generation_task(self, job_id: str, params: dict):
                 "precision": opt["precision"],
                 "use_xformers": opt["use_xformers"],
                 "progress_callback": progress_cb,
+                "variation_index": var_idx,  # seed_mode "variation": candidate i uses seed + i
             }
 
             # Mode-specific kwargs
@@ -440,6 +487,7 @@ def image_generation_task(self, job_id: str, params: dict):
                     gen_kwargs["controlnet_image"] = params.get("controlnet_image")
                     gen_kwargs["controlnet_strength"] = params.get("cn_strength", 1.0)
                 result = pipeline.generate_t2i(**gen_kwargs)
+                result = _fit_still_to_canvas(result, params.get("route_trace"))
             elif mode == "i2i":
                 gen_kwargs["source_image_path"] = params["source_image_path"]
                 gen_kwargs["denoise_strength"] = params.get("denoise_strength", 0.75)
@@ -478,6 +526,7 @@ def image_generation_task(self, job_id: str, params: dict):
             if klein is not None:
                 _attach_klein_asset(job_id, klein, asset_id)
 
+        _record_stages(job_id, stage_log)
         _update_job_status(job_id, "done", progress_pct=100)
         _publish_progress(job_id, 100, params.get("steps", 30), params.get("steps", 30), "done")
 
@@ -548,6 +597,8 @@ def image_generation_task(self, job_id: str, params: dict):
         logger.error(f"Image generation job {job_id} failed: {error_msg}\n{error_tb}")
         if isinstance(e, LoraLoadFailed):
             error_code = "lora_load_failed"
+        elif getattr(e, "error_code", None) == "insufficient_memory":
+            error_code = "insufficient_memory"
         elif isinstance(e, GpuBusyExternal):
             error_code = "gpu_busy_external"
         else:

@@ -148,6 +148,9 @@ class Settings(BaseSettings):
     FACE_PASS_KREA_AVAILABLE: bool = False
     # v1.6 C8: a foreign GPU process above this many GB fails the job before the mutex is taken.
     GPU_FOREIGN_PROCESS_LIMIT_GB: float = 1.5
+    # WSL 2 hides per-process GPU memory. The preflight then estimates other processes from the card total minus
+    # this allowance for the Windows desktop (about 5.4 GB on the owner's PC with ComfyUI idle, Dec 6, 2026).
+    GPU_HOST_RESERVED_GB: float = 6.0
     # Comma-separated path prefixes treated as slow disks (C8-02). A match warns; it does not fail the job.
     GPU_SLOW_MOUNTS: str = ""
 
