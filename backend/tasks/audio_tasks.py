@@ -29,6 +29,10 @@ def _now():
 def default_factory(kind: str, model_dir: str, **kw):
     from backend.engines import audio_tools as t
 
+    if kind == "kokoro":
+        from backend.engines.kokoro_tts import KokoroTTS
+
+        return KokoroTTS(model_dir, **kw)
     return {"whisper": t.WhisperASR, "qwen3_asr": t.Qwen3ASR, "aligner": t.Qwen3Aligner, "tts": t.VoxCPM2TTS,
             "segmenter": t.Sam31Masker}[kind](model_dir, **kw)
 
@@ -164,7 +168,14 @@ def execute_narration(session: Session, job_id: str, params: dict, publish=None,
         clip = session.get(AudioClip, params["audio_clip_id"])
         voice = _asset_path(session, job.project_id, params["voice_asset_id"]) if params.get("voice_asset_id") \
             else None
-        tts = factory("tts", _tool(session, TTS_KEY))
+        engine = params.get("engine") or "voxcpm2"
+        if engine == "kokoro":
+            from backend.audio_registry import KOKORO_KEY
+
+            tts = factory("kokoro", _tool(session, KOKORO_KEY), voice=params.get("voice"),
+                          speed=float(params.get("speed") or 1.0))
+        else:
+            tts = factory("tts", _tool(session, TTS_KEY))
         out = _out_dir(job.project_id, job.id, "audio")
         voice_wav = media.extract_audio(voice, str(out / "voice_16k.wav")) if voice else None
         ids = []
@@ -182,8 +193,15 @@ def execute_narration(session: Session, job_id: str, params: dict, publish=None,
         clip.output_asset_id = ids[0]
         clip.render_state = "done"
         clip.params = {**(clip.params or {}), "script": params["text"], "takes": ids,
-                       "voice_asset_id": params.get("voice_asset_id")}
-        return {"tool_id": "tts.voxcpm2", "assets": ids, "voice_cloned": bool(voice), "sample_rate": sample_rate}
+                       "voice_asset_id": params.get("voice_asset_id"), "tts_engine": engine,
+                       **({"voice": params.get("voice")} if params.get("voice") else {})}
+        if params.get("fit_clip"):
+            # Trailer VO lines: the clip ends where the generated line ends (no cut-off, no dead air).
+            first = session.get(Asset, ids[0])
+            if first is not None and first.duration_ms:
+                clip.end_ms = clip.start_ms + int(first.duration_ms)
+        return {"tool_id": f"tts.{engine}", "assets": ids, "voice_cloned": bool(voice), "sample_rate": sample_rate,
+                **({"voice": params.get("voice")} if engine == "kokoro" else {})}
     return _run(session, job_id, body, publish)
 
 
