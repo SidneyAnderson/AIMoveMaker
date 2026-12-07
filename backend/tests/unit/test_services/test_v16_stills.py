@@ -95,10 +95,11 @@ def test_lora_load_failure_unloads_and_raises():
     assert pipeline.loaded_adapter_names() == [] and pipe.adapters == {} and pipe.active == []
 
 
-def test_h3_trained_size_is_offered_and_not_verified():
+def test_h3_trained_size_is_offered_and_verified():
     rows = h3_legal_resolutions()
     trained = next(r for r in rows if (r["width"], r["height"]) == (1344, 768))
-    assert trained["is_default"] is True and trained["is_verified"] is False
+    assert trained["is_default"] is True and trained["is_verified"] is True
+    assert not any(r["is_verified"] for r in rows if (r["width"], r["height"]) != (1344, 768))
     assert not any((r["width"], r["height"]) in ((1024, 576), (768, 448)) for r in rows)
 
 
