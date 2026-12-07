@@ -76,6 +76,52 @@ def _release_module(module) -> None:
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
 
+def _place_split(model, excess_gb: float) -> int:
+    """Put `model` on the GPU except the last decoder layers holding about `excess_gb`, which are layer-streamed
+    from RAM (group offload, no pinned copy). Returns how many layers were offloaded."""
+    import torch
+    from diffusers.hooks import apply_group_offloading
+
+    if excess_gb <= 0:
+        model.to("cuda")
+        return 0
+    lists = [m for m in model.modules() if isinstance(m, torch.nn.ModuleList) and len(m) > 4]
+    layers = max(lists, key=lambda ml: sum(p.numel() * p.element_size() for p in ml.parameters()))
+    chosen, total = [], 0.0
+    for layer in reversed(layers):
+        if total >= excess_gb:
+            break
+        chosen.append(layer)
+        total += sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+    ids = {id(m) for m in chosen}
+    for layer in chosen:
+        apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                               offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+    for name, child in model.named_children():
+        _to_cuda_except(child, ids)
+    return len(chosen)
+
+
+def _to_cuda_except(module, skip_ids: set) -> None:
+    import torch
+
+    if id(module) in skip_ids:
+        return
+    if isinstance(module, torch.nn.ModuleList) and any(id(m) in skip_ids for m in module):
+        for m in module:
+            _to_cuda_except(m, skip_ids)
+        return
+    if any(id(m) in skip_ids for m in module.modules()):
+        for child in module.children():
+            _to_cuda_except(child, skip_ids)
+        for p in module.parameters(recurse=False):
+            p.data = p.data.to("cuda")
+        for b_name, b in module.named_buffers(recurse=False):
+            module._buffers[b_name] = b.to("cuda")
+        return
+    module.to("cuda")
+
+
 class H3Runtime:
     def __init__(self, ckpts: H3Checkpoints):
         if ckpts.partition not in WORKFLOW_FOR_PARTITION:
@@ -143,26 +189,26 @@ class H3Runtime:
                                  if getattr(self.pipe, n, None) is not None})
         self.pipe, self.workflow = new, workflow
 
-    def _ensure_text_encoder(self) -> None:
-        """Each render releases the text encoder (B5-05); a warm worker reloads it (mmap) for the next shot."""
+    def _ensure_text_encoder(self, headroom_gb: float = 4.0) -> None:
+        """Each render releases the text encoder (B5-05); a warm worker reloads it (mmap) for the next shot.
+
+        v1.6 C16: VRAM first. The encoder goes on the card when it fits with `headroom_gb` left for activations
+        (NVFP4 dequantization and, for Ref2VA, the vision tokens of every reference). Otherwise only the tail of its
+        decoder layers is layer-streamed from RAM, and only within the RAM budget."""
         if self.loaded_text_encoder:
             return
-        import torch
-        from diffusers.hooks import apply_group_offloading
-
-        from backend.model_manager import GIB, free_vram_bytes, get_model_manager, plan_stage
+        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, get_model_manager
 
         te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
-        plan = plan_stage("h3_text_encoder", {"text_encoder": te_gb}, vram_free_gb=free_vram_bytes() / GIB,
-                          ram_budget_gb=get_model_manager().ram_budget_gb())
+        free_gb = free_vram_bytes() / GIB
+        budget = get_model_manager().ram_budget_gb()
+        excess = max(0.0, te_gb - (free_gb - headroom_gb))
+        if excess > budget:
+            raise InsufficientMemory("h3_text_encoder", te_gb, free_gb, budget)
         te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
                                      self.ckpts.text_encoder_ckpt)
-        if plan["placement"] == "gpu":  # VRAM first: the transformer is off the card during encoding
-            te.to("cuda")
-        else:  # only when it does not fit, stream layers from RAM (inside the budget; no pinned second copy)
-            apply_group_offloading(te, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                                   offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
-        self.te_placement = plan["placement"]
+        offloaded = _place_split(te, excess)
+        self.te_placement = "gpu" if not offloaded else f"split ({offloaded} layers streamed, {excess:.1f} GB)"
         self.pipe.update_components(text_encoder=te)
         self.loaded_text_encoder = True
 
@@ -226,8 +272,11 @@ class H3Runtime:
             torch.cuda.empty_cache()
         enc_stage = mm.stage("h3_text_encode", None)
         enc_row = enc_stage.__enter__()
-        self._ensure_text_encoder()
+        # Activation headroom: NVFP4 dequantization, plus the vision tokens of each Ref2VA reference.
+        headroom = 6.0 + 3.0 * len(references or []) if self.ckpts.partition == "ref2va" else 4.0
+        self._ensure_text_encoder(headroom)
         enc_row["placement"] = getattr(self, "te_placement", None)
+        enc_row["activation_headroom_gb"] = headroom
         t0 = time.time()
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -244,7 +293,23 @@ class H3Runtime:
         carry = sorted({o.name for b in blocks1.sub_blocks.values() for o in getattr(b, "intermediate_outputs", [])
                         if getattr(o, "name", None)})
         try:
-            enc = stage1(**{k: v for k, v in enc_kwargs.items() if v is not None}, output=carry)
+            call = {k: v for k, v in enc_kwargs.items() if v is not None}
+            try:
+                enc = stage1(**call, output=carry)
+            except RuntimeError as exc:  # torch.OutOfMemoryError, or "CUDA driver error: out of memory"
+                if "out of memory" not in str(exc).lower():
+                    raise
+                # One retry with more of the encoder streamed from RAM (still inside the budget).
+                _release_module(getattr(self.pipe, "text_encoder", None))
+                self.loaded_text_encoder = False
+                gc.collect()
+                torch.cuda.empty_cache()
+                headroom += 8.0
+                self._ensure_text_encoder(headroom)
+                enc_row["placement"] = f"retry after OOM: {getattr(self, 'te_placement', None)}"
+                enc_row["activation_headroom_gb"] = headroom
+                stage1, blocks1 = self._sub_pipeline(lambda n: n in ENCODE_BLOCKS)
+                enc = stage1(**call, output=carry)
             del stage1
             peak_res, peak_alloc = torch.cuda.max_memory_reserved(), torch.cuda.max_memory_allocated()
             _release_module(getattr(self.pipe, "text_encoder", None))

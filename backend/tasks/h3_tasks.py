@@ -96,10 +96,13 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
     except RoutingError as exc:
         return _fail(session, job, clip, exc.error_code, exc.message)
     except InsufficientMemory as exc:
+        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}
         return _fail(session, job, clip, exc.error_code, str(exc))
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"H3 job {job_id} failed")
-        return _fail(session, job, clip, "runtime_load_failed", f"{type(exc).__name__}: {exc}")
+        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}  # C16-05, failures too
+        code = "insufficient_vram" if "out of memory" in str(exc).lower() else "runtime_load_failed"
+        return _fail(session, job, clip, code, f"{type(exc).__name__}: {exc}")
 
     assets = []
     for f in result.files:
