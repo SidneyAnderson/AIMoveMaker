@@ -89,6 +89,7 @@ def create_app() -> FastAPI:
         model_registry,
         notifications,
         oauth,
+        project_files,
         projects,
         prompt_history,
         prompts,
@@ -113,6 +114,7 @@ def create_app() -> FastAPI:
     api.include_router(oauth.router)
     api.include_router(invites.router)
     api.include_router(users.router)
+    api.include_router(project_files.router)  # before projects: /projects/import is not a project id
     api.include_router(projects.router)
     api.include_router(storyboard.router)
     api.include_router(keyframes.router)

@@ -50,4 +50,4 @@ celery_app.conf.update(
 celery_app.autodiscover_tasks(["backend.tasks"])
 celery_app.conf.imports = ("backend.tasks.generation_tasks", "backend.tasks.h3_tasks", "backend.tasks.import_tasks",
                           "backend.tasks.audio_tasks", "backend.tasks.finishing_tasks",
-                          "backend.tasks.vastai_tasks")
+                          "backend.tasks.vastai_tasks", "backend.tasks.rerender_tasks")
