@@ -79,6 +79,16 @@ async def upload_asset(
         file_size_bytes=len(content),
         mime_type=content_type,
     )
+    if asset_type == "image":  # record the size, as generated stills do (the face pass checks boxes against it)
+        try:
+            import io
+
+            from PIL import Image
+
+            with Image.open(io.BytesIO(content)) as im:
+                asset.width, asset.height = im.size
+        except Exception:  # noqa: BLE001 - an unreadable image still uploads
+            pass
     db.add(asset)
     await db.flush()
     from backend.services.asset_library import record_upload

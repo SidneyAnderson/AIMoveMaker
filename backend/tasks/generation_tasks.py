@@ -294,6 +294,38 @@ def keyframe_candidate_update(selected: str | None, candidates: list | None, mod
     return asset_ids[0], list(asset_ids)
 
 
+def _run_face_pass(pipeline, gen_kwargs: dict, params: dict):
+    """Face detail pass (v1.6 C5 route B): crop the face with a margin to 1024x1024, inpaint it with FLUX and the
+    character's keeper LoRA, paste it back through the face mask. The still keeps its size."""
+    import shutil
+    import tempfile
+
+    from PIL import Image
+
+    from backend.face_detail import FACE_PASS_MARGIN, crop_face, face_pass_mask, paste_face
+
+    source = Image.open(params["source_image_path"]).convert("RGB")
+    box = tuple(int(v) for v in params["face_box"])
+    crop, dest = crop_face(source, box, margin=FACE_PASS_MARGIN)
+    mask = face_pass_mask(box, dest, crop.size)
+    work = tempfile.mkdtemp(prefix="facepass-")
+    try:
+        crop_path, mask_path = os.path.join(work, "crop.png"), os.path.join(work, "mask.png")
+        crop.save(crop_path)
+        mask.save(mask_path)
+        kwargs = dict(gen_kwargs, source_image_path=crop_path, mask_image_path=mask_path,
+                      denoise_strength=float(params.get("denoise_strength") or 0.6))
+        result = pipeline.generate_inpaint(**kwargs)
+        edited = Image.open(result.output_path).convert("RGB")
+        out = paste_face(source, edited, dest, mask)
+        out.save(result.output_path)
+        result.width, result.height = out.size
+        result.file_size_bytes = os.path.getsize(result.output_path)
+        return result
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _sync_session():
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
@@ -529,6 +561,8 @@ def image_generation_task(self, job_id: str, params: dict):
                 gen_kwargs["source_image_path"] = params["source_image_path"]
                 gen_kwargs["denoise_strength"] = params.get("denoise_strength", 0.75)
                 result = pipeline.generate_i2i(**gen_kwargs)
+            elif mode == "inpaint" and params.get("face_box"):
+                result = _run_face_pass(pipeline, gen_kwargs, params)
             elif mode == "inpaint":
                 gen_kwargs["source_image_path"] = params["source_image_path"]
                 gen_kwargs["mask_image_path"] = params["mask_image_path"]
