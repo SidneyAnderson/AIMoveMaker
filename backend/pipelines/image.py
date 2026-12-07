@@ -794,6 +794,7 @@ class ImagePipeline:
                                   seed_used=actual_seed, file_size_bytes=os.path.getsize(output_path))
 
         guidance = kwargs.pop("guidance_scale", None)
+        gen_w, gen_h = inpaint_size(source.size)
         gen_kwargs: dict[str, Any] = {
             "prompt": positive_prompt,
             "image": source,
@@ -802,6 +803,9 @@ class ImagePipeline:
             "num_inference_steps": steps,
             "guidance_scale": (cfg_scale if guidance is None else guidance) if self._is_flux else cfg_scale,
             "generator": generator,
+            # Without these FluxInpaintPipeline renders its default 1024x1024 and squashes a 1344x768 still.
+            "width": gen_w,
+            "height": gen_h,
         }
         if not self._is_flux:
             gen_kwargs["negative_prompt"] = negative_prompt or None
@@ -813,7 +817,7 @@ class ImagePipeline:
             gen_kwargs["callback_on_step_end"] = callback_on_step_end
 
         result = self._pipe(**gen_kwargs)
-        image = result.images[0]
+        image = keep_unmasked(source, mask, result.images[0])
 
         os.makedirs(output_dir, exist_ok=True)
         filename = f"{uuid.uuid4()}.png"
@@ -1002,3 +1006,24 @@ _image_pipeline = ImagePipeline()
 
 def get_image_pipeline() -> ImagePipeline:
     return _image_pipeline
+
+
+def inpaint_size(size: tuple[int, int], multiple: int = 16) -> tuple[int, int]:
+    """The render size for an inpaint: the still's own size, floored to the latent multiple."""
+    w, h = size
+    return max(multiple, w // multiple * multiple), max(multiple, h // multiple * multiple)
+
+
+def keep_unmasked(source, mask, edited, feather: int = 6):
+    """An inpaint changes only the masked region: back at the still's size, pixels outside the (feathered) mask
+    come from the source, so the VAE round trip does not shift faces or colour elsewhere in the still."""
+    from PIL import Image, ImageFilter
+
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    edited = edited.convert("RGB")
+    if edited.size != source.size:
+        edited = edited.resize(source.size, resample)
+    m = mask.convert("L").resize(source.size)
+    if feather:
+        m = m.filter(ImageFilter.GaussianBlur(feather))
+    return Image.composite(edited, source.convert("RGB"), m)
