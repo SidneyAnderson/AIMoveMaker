@@ -1,0 +1,86 @@
+"""Fixes from the NaughtyList end-to-end run on MesaAI (December 7, 2026)."""
+import json
+
+import pytest
+from sqlalchemy import select
+
+from backend.config import get_settings
+from backend.image_registry import RUNTIME_NOT_WIRED, explicit_image_ok, gates_pass, seed_image_registry
+from backend.models.model_registry import ModelRegistry
+from backend.tests.conftest import act_as, make_user
+
+BEATS = """# Sheet
+
+### Beat 1 — Plate (00:00–00:05)
+
+**Picture.** An empty night quay beside a bronze submarine.
+
+**MiniMax H3 prompt (summary for the clip):**
+
+A 5-second wide shot of an empty night quay beside a bronze submarine.
+"""
+
+
+async def _row(db, key):
+    return (await db.execute(select(ModelRegistry).where(ModelRegistry.machine_key == key))).scalar_one()
+
+
+async def _setup(client, db_session, h3_profile, tmp_path, monkeypatch):
+    admin = await make_user(db_session)
+    await db_session.commit()
+    act_as(admin)
+    flux_dir = tmp_path / "flux"
+    flux_dir.mkdir()
+    (flux_dir / "model_index.json").write_text(json.dumps({"_class_name": "FluxPipeline"}))
+    images = tmp_path / "images"
+    (images / "Z-Image-Turbo").mkdir(parents=True)
+    monkeypatch.setattr(get_settings(), "FLUX1_DEV_DIR", str(flux_dir))
+    monkeypatch.setattr(get_settings(), "FLUX_LORA_ROOT", str(tmp_path / "loras"))
+    monkeypatch.setattr(get_settings(), "IMAGE_MODEL_ROOT", str(images))
+    await seed_image_registry(db_session, admin.id)
+    await db_session.commit()
+    pid = (await client.post("/api/projects/", json={
+        "title": "NL", "core_video_model": "minimax_h3", "workflow_profile_id": h3_profile.id})).json()["id"]
+    return pid, images
+
+
+@pytest.mark.asyncio
+async def test_switching_the_keeper_lora_demotes_the_old_one(client, db_session, h3_profile, tmp_path, monkeypatch):
+    pid, _ = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    cid = (await client.post("/api/characters/", json={"name": "Nick", "description": "Nick", "project_id": pid})).json()["id"]
+    a = (await client.post(f"/api/characters/{cid}/loras", json={
+        "name": "NICK", "storage_path": "FRIENDS/NICK.safetensors", "trigger": "NICK", "is_keeper": True})).json()
+    b = (await client.post(f"/api/characters/{cid}/loras", json={
+        "name": "NICK2", "storage_path": "FRIENDS/NICK2.safetensors", "trigger": "NICK", "is_keeper": False})).json()
+    for target in (b, a, b):
+        resp = await client.patch(f"/api/characters/{cid}/loras/{target['id']}", json={"is_keeper": True})
+        assert resp.status_code == 200, resp.text
+        loras = (await client.get(f"/api/characters/{cid}")).json()["loras"]
+        assert [l["id"] for l in loras if l["is_keeper"]] == [target["id"]]
+
+
+@pytest.mark.asyncio
+async def test_imported_plate_keyframe_uses_the_live_t2i_default(client, db_session, h3_profile, tmp_path, monkeypatch,
+                                                                  dispatched):
+    pid, images = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    base = f"/api/projects/{pid}/trailer"
+    plan = (await client.post(f"{base}/script/preview", json={"sources": [{"name": "s.md", "text": BEATS}]})).json()
+    created = (await client.post(f"{base}/script/import", json={"plan": plan, "create_vo": False})).json()["created"]
+    kf_id = created["keyframes"][0]
+    job = await client.post("/api/jobs/", json={"project_id": pid, "type": "image_generation",
+                                                "source_entity_type": "keyframe", "source_entity_id": kf_id})
+    assert job.status_code == 201, job.text
+    params = dispatched[-1]["args"][1]
+    assert params["machine_key"] == "z_image_turbo"
+    assert params["model_path"] == str(images / "Z-Image-Turbo")
+    zimage = await _row(db_session, "z_image_turbo")
+    kf = (await client.get(f"/api/projects/{pid}/keyframes/{kf_id}")).json()
+    assert kf["model_id"] == zimage.id
+
+
+def test_unwired_image_runtime_is_never_offered():
+    row = ModelRegistry(machine_key="minimax_h3_image", name="minimax_h3_image", display_name="MiniMax-H3-Image",
+                        type="image", architecture="h3", storage_path="/x", is_active=True, fits_target_vram=True,
+                        license_authorization_status="recorded", image_role="t2i")
+    assert "minimax_h3_image" in RUNTIME_NOT_WIRED
+    assert explicit_image_ok(row) is False and gates_pass(row) is False

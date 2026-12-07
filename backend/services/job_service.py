@@ -290,6 +290,18 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
             route_trace=plan["route_trace"], lora_stack=plan["lora_stack"], seeds=plan["seeds"],
             variation_count=plan["variation_count"])
         return
+    if not keyframe.model_id and project is not None and not is_edit_job:
+        # A keyframe made without a model pick (e.g. by the script importer) uses the live C15 T2I default, the same
+        # model the storyboard gives a new keyframe. Without this the worker got no model path. When no default is
+        # enabled the job keeps the old behaviour (no model path) rather than failing here.
+        from fastapi import HTTPException
+
+        from backend.image_registry import resolve_image_default
+
+        try:
+            keyframe.model_id = (await resolve_image_default(db, project)).id
+        except HTTPException:
+            pass
     if keyframe.model_id and project is not None:
         model = await db.get(ModelRegistry, keyframe.model_id)
         key = model.machine_key if model and model.machine_key else ""
