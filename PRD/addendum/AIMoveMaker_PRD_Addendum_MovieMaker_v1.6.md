@@ -272,7 +272,8 @@ Estimate: 9 to 14 working days (estimate), excluding the owner's review time for
 | Krea 2 Community License and V2 LoRA (C5-02, C13-04) | Decided December 6, 2026: the Community License fits; Krea 2 stays Admin-acknowledged; V2 stays excluded |
 | Krea Route A enablement (C5-02) | Still waiting: the unmerged Diffusers reference-image path (PR #14370) must land or be vendored, then compared with Producer's results. Route B stays the default until then |
 | Training size of the owner's FLUX character LoRAs | Unknown (BasedLabs/fal files carry no metadata). 1344x768 worked for Producer |
-| 1344x768 VRAM fit in this app (C6-07) | Unmeasured. Required before 1344x768 is `is_verified` and before the Ref2VA multi-character gate can open |
+| 1344x768 VRAM fit in this app (C6-07) | Partly measured December 6, 2026 on MesaAI (`PRD/results/v1.6_GPU_Test_Run_2026-12-06.md`): FL2VA fits (124 frames, turbo4, 28.52 GB torch peak, 459 s); Ref2VA with two portraits does not fit (encoder fits with layer streaming, denoise runs out of memory at 29.9 GiB). Four and six references, the continuation and the three-LoRA case are still unmeasured, so 1344x768 stays not `is_verified` and the Ref2VA gate stays closed |
+| FLUX.1 Dev in this app (C1-06) | Measured December 6, 2026: 1344x768, 28 steps, guidance 3.5, one LoRA. 25.38 GiB torch peak; about 15 s per still; warm job of four candidates 64 s (resident mode) or about 227 s (staged mode); no LoRA bleed between characters |
 
 # Section C13: Owner Decisions (December 6, 2026)
 
@@ -333,9 +334,11 @@ C16-04. Workers start with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (s
 C16-05. Preflight before each stage: the C8 foreign-process check, free VRAM, and the RAM budget. Each stage is recorded into the job's `route_trace.stages` with its placement, wall time, peak RAM used since job start, RAM delta in the stage, and peak reserved and allocated VRAM; a stage that went over the budget is flagged `ram_budget_exceeded`.
 
 C16-06. Per model:
-- FLUX.1 Dev: CLIP-L and T5-XXL (about 9.3 GB) on the GPU, encode once per job (all candidates share it), free; then transformer and VAE (about 22.3 GB) on the GPU, attach the character LoRA, denoise and decode each candidate. Full-pipeline CPU offload (about 33 GB in RAM) is not used because it exceeds the budget.
+- FLUX.1 Dev, resident mode (used when the transformer and VAE fit on the card and only the text encoders spill within the budget, as on the 5090): transformer, VAE and CLIP-L stay on the GPU between jobs; T5-XXL (about 9.1 GB) stays in RAM and is layer-streamed to the card for each encode; the prompt is encoded once per job and the character LoRA is attached per job. Measured: a warm job of four candidates takes 64 s, about 10 GB of RAM.
+- FLUX.1 Dev, staged mode (fallback when resident does not fit): CLIP-L and T5-XXL on the GPU, encode, free; then transformer and VAE (about 22.3 GB) on the GPU, attach the LoRA, denoise and decode each candidate. Measured: about 227 s per job, about 1.5 GB of RAM. Both modes give pixel-identical stills. Full-pipeline CPU offload (about 33 GB in RAM) is never used because it exceeds the budget.
+- Component sizes are planned at the load dtype from the safetensors headers (an fp32 file loaded in bf16 counts at half its size).
 - Z-Image Turbo, Krea 2 Turbo, Klein: whole pipeline on the GPU when it fits; otherwise only the excess components are group-offloaded within the budget.
-- MiniMax-H3: the transformer is released, not parked in RAM, while the text encoder runs (on the GPU when it fits, otherwise layer-streamed within the budget without a pinned copy). The transformer is then reloaded from its memory-mapped checkpoint and the LoRAs are re-attached.
+- MiniMax-H3: the transformer is released, not parked in RAM, while the text encoder runs. The encoder goes on the GPU when it fits with activation headroom (4 GB; Ref2VA 10 GB plus 4 GB per reference); otherwise only its last decoder layers are layer-streamed from RAM within the budget, without a pinned copy. After an out-of-memory error the encode is retried once with every decoder layer streamed, if that fits the budget. The transformer is then reloaded from its memory-mapped checkpoint and the LoRAs are re-attached. An out-of-memory failure is reported as `insufficient_vram`.
 
 ---
 
