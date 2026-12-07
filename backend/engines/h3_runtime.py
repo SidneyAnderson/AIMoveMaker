@@ -171,6 +171,18 @@ def text_encoder_layers_needed(model, text_encoder_layer: int = 50) -> list:
     return list(model.model.language_model.layers[text_encoder_layer:])
 
 
+def text_encode_headroom_gb(partition: str, n_refs: int, lean: bool = True) -> float:
+    """VRAM left free for the text-encode activations. Each image reference is about 7,180 tokens (2048-pixel short
+    edge). Lean encode, measured on MesaAI 2026-12-07 (allocated over the placed encoder): 3.2 GiB for one reference,
+    4.6 for two, 8.3 for four, 12.4 for six; plus about 3 GiB of allocator slack. The stock helper kept every hidden
+    state, about 5.4 GiB per reference (10.9 GiB for one, 16.3 for two; four did not fit even fully streamed)."""
+    if partition != "ref2va":
+        return 4.0
+    if lean:
+        return round(5.0 + 2.0 * n_refs, 2)
+    return 10.0 + 4.0 * n_refs
+
+
 def _release_module(module) -> None:
     import torch
 
@@ -524,8 +536,7 @@ class H3Runtime:
             torch.cuda.empty_cache()
         enc_stage = mm.stage("h3_text_encode", None)
         enc_row = enc_stage.__enter__()
-        # Activation headroom: NVFP4 dequantization, plus the vision tokens of each Ref2VA reference.
-        headroom = 10.0 + 4.0 * len(references or []) if self.ckpts.partition == "ref2va" else 4.0
+        headroom = text_encode_headroom_gb(self.ckpts.partition, len(references or []), getattr(self, "lean_encode", False))
         self._ensure_text_encoder(headroom)
         enc_row["placement"] = getattr(self, "te_placement", None)
         enc_row["activation_headroom_gb"] = headroom

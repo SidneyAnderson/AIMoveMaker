@@ -126,3 +126,48 @@ def test_block_streamer_moves_weights_into_one_buffer():
     assert len(streamer.hooks) == 4
     streamer.release()
     assert streamer.hooks == [] and streamer.buf is None
+
+
+def test_text_encode_headroom_per_reference():
+    assert hr.text_encode_headroom_gb("fl2va", 0) == 4.0
+    lean = [hr.text_encode_headroom_gb("ref2va", n) for n in (1, 2, 4, 6)]
+    measured = [3.22, 4.60, 8.26, 12.38]  # GiB allocated, MesaAI 2026-12-07
+    assert all(h > m for h, m in zip(lean, measured)) and lean[-1] < 20
+    assert hr.text_encode_headroom_gb("ref2va", 2, lean=False) == 18.0
+
+
+def test_lean_encode_captures_the_conditioning_layer_and_stops():
+    torch = pytest.importorskip("torch")
+    ran = []
+
+    class Layer(torch.nn.Module):
+        def __init__(self, i):
+            super().__init__()
+            self.i = i
+
+        def forward(self, h):
+            ran.append(self.i)
+            return (h + 1,)
+
+    class LM(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList(Layer(i) for i in range(6))
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.language_model = LM()
+
+        def forward(self, input_ids, **kw):
+            h = torch.zeros(1, input_ids.shape[1], 2)
+            for layer in self.language_model.layers:
+                h = layer(h)[0]
+            return h
+
+    te = types.SimpleNamespace(config=types.SimpleNamespace(text_config=types.SimpleNamespace(num_hidden_layers=6)),
+                               model=Model(), dtype=torch.float32)
+    proc = types.SimpleNamespace(create_mm_token_type_ids=lambda ids: [[0] * len(ids[0])])
+    out = hr.lean_qwen3vl_prompt_embeds(te, proc, [1, 2, 3], text_encoder_layer=4, device="cpu", dtype=torch.float32)
+    assert ran == [0, 1, 2, 3]            # stopped after decoder layer 3 = hidden_states[4]
+    assert torch.equal(out, torch.full((1, 3, 2), 4.0))
