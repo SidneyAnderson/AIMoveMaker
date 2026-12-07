@@ -30,7 +30,11 @@ DENOISE_RETRY_STREAM_GB = 6.0
 # Placement aims under the C6-07 pass line (VRAM_PASS_LINE_GB of torch-reserved memory), minus a small margin for
 # allocator fragmentation, not merely under the free memory of the card.
 LINE_MARGIN_GIB = 0.2
-TRANSFORMER_PREFETCH = os.environ.get("MM_H3_STREAM_PREFETCH", "1").lower() not in ("0", "false", "no")
+# Streamed transformer blocks live in one pinned RAM buffer (exact size, cudaHostRegister) and are copied onto the
+# compute stream just before each block runs: about native denoise speed, VRAM stays bounded (no side-stream pool).
+# Without room in the RAM budget for that copy they stream from their mmap'd checkpoint pages instead (slower).
+TRANSFORMER_PINNED = os.environ.get("MM_H3_STREAM_PINNED", "1").lower() not in ("0", "false", "no")
+PINNED_RAM_FACTOR = 1.05
 
 
 def usable_vram_gb() -> float:
@@ -109,18 +113,10 @@ def _release_module(module) -> None:
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
 
-def _place_split(model, excess_gb: float, prefetch: bool = False) -> int:
-    """Put `model` on the GPU except the last decoder layers holding about `excess_gb`, which are layer-streamed
-    from RAM. Without `prefetch` the streamed weights stay in their mmap'd pages (no pinned copy); with it they are
-    copied once into pinned RAM and each next layer is uploaded on a side stream while the current one computes, which
-    is much faster per denoise step and costs about `excess_gb` of RAM (inside the C16 budget). Returns how many layers
-    were offloaded."""
+def _tail_layers(model, excess_gb: float) -> list:
+    """The last layers of the model's largest ModuleList that together hold about `excess_gb`."""
     import torch
-    from diffusers.hooks import apply_group_offloading
 
-    if excess_gb <= 0:
-        model.to("cuda")
-        return 0
     lists = [m for m in model.modules() if isinstance(m, torch.nn.ModuleList) and len(m) > 4]
     layers = max(lists, key=lambda ml: sum(p.numel() * p.element_size() for p in ml.parameters()))
     chosen, total = [], 0.0
@@ -129,13 +125,107 @@ def _place_split(model, excess_gb: float, prefetch: bool = False) -> int:
             break
         chosen.append(layer)
         total += sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+    return chosen
+
+
+def _host_register(buf) -> bool:
+    import torch
+
+    try:
+        err = torch.cuda.cudart().cudaHostRegister(buf.data_ptr(), buf.numel() * buf.element_size(), 0)
+        return int(getattr(err, "value", err)) == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class BlockStreamer:
+    """v1.6 C16-07. Whole layers stream from one RAM buffer: each layer's weights are copied to the GPU on the
+    compute stream right before it runs and dropped right after, so at most one streamed layer is on the card.
+    The buffer is pinned in place with cudaHostRegister (exact size; the caching host allocator would round each
+    pin up to a power of two)."""
+
+    def __init__(self, layers):
+        import torch
+
+        seen, plan, total = set(), [], 0
+        for layer in layers:
+            entries = []
+            for mod in layer.modules():
+                for t in list(mod._parameters.values()) + list(mod._buffers.values()):
+                    if t is None or id(t) in seen:
+                        continue
+                    seen.add(id(t))
+                    off = (total + 511) // 512 * 512
+                    nbytes = t.numel() * t.element_size()
+                    entries.append((t, off, nbytes))
+                    total = off + nbytes
+            plan.append((layer, entries))
+        self.nbytes = total
+        self.buf = torch.empty(max(total, 1), dtype=torch.uint8)
+        self.pinned = _host_register(self.buf)
+        self.hooks = []
+        for layer, entries in plan:
+            views = []
+            for t, off, nbytes in entries:
+                v = self.buf[off:off + nbytes].view(t.dtype).view(t.shape)
+                v.copy_(t.data)
+                t.data = v
+                views.append((t, v))
+            self.hooks.append(layer.register_forward_pre_hook(self._onload(views)))
+            self.hooks.append(layer.register_forward_hook(self._offload(views)))
+
+    def _onload(self, views):
+        pinned = self.pinned
+
+        def hook(module, args):
+            for t, v in views:
+                t.data = v.to("cuda", non_blocking=pinned)
+        return hook
+
+    @staticmethod
+    def _offload(views):
+        def hook(module, args, output):
+            for t, v in views:
+                t.data = v
+        return hook
+
+    def release(self) -> None:
+        import torch
+
+        for h in self.hooks:
+            h.remove()
+        self.hooks = []
+        if self.buf is not None and self.pinned:
+            try:
+                torch.cuda.synchronize()
+                torch.cuda.cudart().cudaHostUnregister(self.buf.data_ptr())
+            except Exception:  # noqa: BLE001
+                pass
+        self.buf, self.pinned = None, False
+
+
+def _place_split(model, excess_gb: float, pinned: bool = False):
+    """Put `model` on the GPU except the last layers holding about `excess_gb`, which stream from RAM: from their
+    mmap'd pages through leaf-level group offload (no extra RAM), or with `pinned` from one pinned buffer
+    (BlockStreamer, about `excess_gb` of RAM, much faster). Returns (layers streamed, streamer or None)."""
+    import torch
+    from diffusers.hooks import apply_group_offloading
+
+    if excess_gb <= 0:
+        model.to("cuda")
+        return 0, None
+    chosen = _tail_layers(model, excess_gb)
     ids = {id(m) for m in chosen}
-    for layer in chosen:
-        apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                               offload_type="leaf_level", use_stream=prefetch, low_cpu_mem_usage=not prefetch)
+    streamer = None
+    if pinned:
+        streamer = BlockStreamer(chosen)
+    else:
+        for layer in chosen:
+            apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                                   offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
     for name, child in model.named_children():
         _to_cuda_except(child, ids)
-    return len(chosen)
+    return len(chosen), streamer
 
 
 def _to_cuda_except(module, skip_ids: set) -> None:
@@ -215,7 +305,8 @@ class H3Runtime:
         tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
         tr_gb = os.path.getsize(c.transformer_ckpt) / GIB
         free_gb = usable_vram_gb()
-        budget = get_model_manager().ram_budget_gb()
+        mm = get_model_manager()
+        budget = mm.ram_budget_gb()
         excess = min(tr_gb, max(0.0, tr_gb - (free_gb - headroom_gb)) + max(0.0, extra_stream_gb))
         if excess > budget:
             raise InsufficientMemory("h3_transformer", tr_gb + headroom_gb, free_gb, budget)
@@ -224,9 +315,19 @@ class H3Runtime:
         self.transformer_resident = True
         specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
         self.lora_layers = self.set_loras(specs) if specs else {}
-        offloaded = _place_split(model, excess, prefetch=TRANSFORMER_PREFETCH)
+        pinned = bool(TRANSFORMER_PINNED and excess > 0 and excess * PINNED_RAM_FACTOR <= mm.ram_remaining_gb())
+        self._drop_tr_stream()
+        offloaded, self._tr_stream = _place_split(model, excess, pinned=pinned)
+        source = "pinned RAM" if self._tr_stream is not None and self._tr_stream.pinned else (
+            "RAM" if self._tr_stream is not None else "mmap")
         self.tr_streamed_gb = round(excess, 2) if offloaded else 0.0
-        self.tr_placement = "gpu" if not offloaded else f"split ({offloaded} blocks streamed, {excess:.1f} GB)"
+        self.tr_placement = "gpu" if not offloaded else (
+            f"split ({offloaded} blocks streamed from {source}, {excess:.1f} GB)")
+
+    def _drop_tr_stream(self) -> None:
+        streamer, self._tr_stream = getattr(self, "_tr_stream", None), None
+        if streamer is not None:
+            streamer.release()
 
     @property
     def transformer(self):
@@ -261,7 +362,7 @@ class H3Runtime:
             raise InsufficientMemory("h3_text_encoder", te_gb, free_gb, budget)
         te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
                                      self.ckpts.text_encoder_ckpt)
-        offloaded = _place_split(te, excess)
+        offloaded, _ = _place_split(te, excess)
         self.te_placement = "gpu" if not offloaded else f"split ({offloaded} layers streamed, {excess:.1f} GB)"
         self.pipe.update_components(text_encoder=te)
         self.loaded_text_encoder = True
@@ -321,6 +422,7 @@ class H3Runtime:
         # v1.6 C16: free the transformer (not parked in RAM), then load the text encoder for its own stage.
         if getattr(self, "transformer_resident", False):
             _release_module(self.transformer)
+            self._drop_tr_stream()
             self.transformer_resident = False
             gc.collect()
             torch.cuda.empty_cache()
@@ -408,6 +510,7 @@ class H3Runtime:
                 # blocks from RAM (inside the budget) and denoise again; past the retries or the budget, fail.
                 den_row.setdefault("oom_retries", []).append({"placement": self.tr_placement, "error": oom})
                 _release_module(self.transformer)
+                self._drop_tr_stream()
                 self.transformer_resident = False
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -456,6 +559,7 @@ class H3Runtime:
                 module = getattr(pipe, name, None)
                 if isinstance(module, torch.nn.Module):
                     _release_module(module)
+        self._drop_tr_stream()
         self.lora_names = []
         self.loaded_text_encoder = False
         self.transformer_resident = False

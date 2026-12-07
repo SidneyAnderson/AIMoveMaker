@@ -174,6 +174,12 @@ class ModelManager:
             self.start_job()
         return self.log.job_ram_budget / GIB
 
+    def ram_remaining_gb(self) -> float:
+        """The budget minus what this job already holds (the drop in available RAM since the job started)."""
+        budget = self.ram_budget_gb()
+        used = max(0, self.log.job_ram_available - available_ram_bytes()) / GIB
+        return max(0.0, budget - used)
+
     # residency ----------------------------------------------------------------------------------------------------
     def resident_key(self):
         return self._resident["key"] if self._resident else None

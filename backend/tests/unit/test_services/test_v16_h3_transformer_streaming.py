@@ -26,17 +26,21 @@ class _Pipe:
         self.components.update(kw)
 
 
-def _runtime(monkeypatch, *, tr_gb, free_gb, budget_gb):
+def _runtime(monkeypatch, *, tr_gb, free_gb, budget_gb, remaining_gb=None):
+    remaining_gb = budget_gb if remaining_gb is None else remaining_gb
     placed = {}
     monkeypatch.setattr(hr.os.path, "getsize", lambda p: int(tr_gb * GIB))
     monkeypatch.setattr(mmod, "free_vram_bytes", lambda: int(free_gb * GIB))
     monkeypatch.setattr(mmod.get_model_manager(), "ram_budget_gb", lambda: budget_gb)
+    monkeypatch.setattr(mmod.get_model_manager(), "ram_remaining_gb", lambda: remaining_gb)
     monkeypatch.setattr(hr, "load_modelopt_component", lambda *a, **k: "model")
 
-    def place(model, excess, prefetch=False):
-        placed["prefetch"] = prefetch
+    def place(model, excess, pinned=False):
+        placed["pinned"] = pinned
         placed["excess"] = excess
-        return 0 if excess <= 0 else 7
+        if excess <= 0:
+            return 0, None
+        return 7, (types.SimpleNamespace(pinned=True, release=lambda: None) if pinned else None)
     monkeypatch.setattr(hr, "_place_split", place)
     rt = hr.H3Runtime(hr.H3Checkpoints("m", "te.pth", "tr.pth", "ref2va"))
     rt.pipe = _Pipe()
@@ -63,7 +67,14 @@ def test_transformer_streams_only_the_excess(monkeypatch):
     rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=21.5)
     rt._reload_transformer(headroom_gb=16.0)
     assert placed["excess"] == pytest.approx(18.0 - (hr.usable_vram_gb() - 16.0))
-    assert rt.tr_placement.startswith("split (7 blocks streamed") and placed["prefetch"] is hr.TRANSFORMER_PREFETCH
+    assert rt.tr_placement.startswith("split (7 blocks streamed from pinned RAM") and placed["pinned"]
+
+
+def test_streamed_blocks_fall_back_to_mmap_without_room_in_the_budget(monkeypatch):
+    rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=21.5, remaining_gb=3.0)
+    rt._reload_transformer(headroom_gb=16.0)
+    assert placed["excess"] > 3.0 and placed["pinned"] is False
+    assert rt.tr_placement.startswith("split (7 blocks streamed from mmap")
 
 
 def test_retry_streams_more_and_caps_at_the_whole_model(monkeypatch):
@@ -87,6 +98,21 @@ def test_loras_attach_before_placement(monkeypatch):
     rt.lora_specs = [("a.safetensors", 1.0)]
     monkeypatch.setattr(rt, "set_loras", lambda specs: order.append("loras") or {"lora0_a": 12})
     inner = hr._place_split
-    monkeypatch.setattr(hr, "_place_split", lambda m, e, prefetch=False: order.append("place") or inner(m, e))
+    monkeypatch.setattr(hr, "_place_split", lambda m, e, pinned=False: order.append("place") or inner(m, e, pinned))
     rt._reload_transformer(headroom_gb=16.0)
     assert order == ["loras", "place"] and rt.lora_layers == {"lora0_a": 12}
+
+
+def test_block_streamer_moves_weights_into_one_buffer():
+    torch = pytest.importorskip("torch")
+    layers = [torch.nn.Sequential(torch.nn.Linear(8, 4), torch.nn.LayerNorm(4)) for _ in range(2)]
+    before = [p.detach().clone() for layer in layers for p in layer.parameters()]
+    streamer = hr.BlockStreamer(layers)
+    after = list(p for layer in layers for p in layer.parameters())
+    assert all(torch.equal(a, b) for a, b in zip(before, after))
+    base = streamer.buf.data_ptr()
+    assert all(base <= p.data_ptr() < base + streamer.buf.numel() for p in after)
+    assert streamer.nbytes >= sum(p.numel() * p.element_size() for p in after)
+    assert len(streamer.hooks) == 4
+    streamer.release()
+    assert streamer.hooks == [] and streamer.buf is None
