@@ -129,3 +129,50 @@ def crop_edit_paste(image, box: tuple[int, int, int, int], edit):
     crop, dest = crop_face(image, box)
     edited = edit(crop)
     return paste_feathered(image, edited, dest), dest[3]
+
+
+FACE_PASS_MARGIN = 0.6  # head, hair and a little shoulder around the box, so FLUX sees the head it is redrawing
+
+
+def face_pass_mask(box: tuple[int, int, int, int], dest: tuple[int, int, int, int], crop_size=FACE_CROP_SIZE,
+                   grow: float = 0.15):
+    """The redraw mask in crop space: an ellipse over the face box, grown a little. White = redraw."""
+    from PIL import Image, ImageDraw
+
+    x, y, w, h = box
+    dx, dy, dw, dh = dest
+    sx, sy = crop_size[0] / dw, crop_size[1] / dh
+    gx, gy = w * grow, h * grow
+    left, top = (x - gx - dx) * sx, (y - gy - dy) * sy
+    right, bottom = (x + w + gx - dx) * sx, (y + h + gy - dy) * sy
+    mask = Image.new("L", crop_size, 0)
+    ImageDraw.Draw(mask).ellipse((left, top, right, bottom), fill=255)
+    return mask
+
+
+def paste_face(base, edited_crop, dest: tuple[int, int, int, int], mask_crop, feather: int = 3):
+    """Put the redrawn face back: only the (feathered) mask region of dest changes; the canvas size is unchanged."""
+    from PIL import Image, ImageFilter
+
+    x, y, w, h = dest
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    patch = edited_crop.convert("RGB").resize((w, h), resample)
+    mask = mask_crop.convert("L").resize((w, h), resample)
+    if feather > 0:
+        mask = mask.filter(ImageFilter.GaussianBlur(radius=feather))
+    out = base.convert("RGB").copy()
+    out.paste(patch, (x, y), mask)
+    return out
+
+
+def validate_face_box(box, image_w: int | None, image_h: int | None) -> tuple[int, int, int, int]:
+    """[x, y, w, h] in still pixels, at least 8 px, inside the still."""
+    try:
+        x, y, w, h = (int(round(float(v))) for v in box)
+    except (TypeError, ValueError):
+        raise FacePassError("face_box_invalid", "face_box is [x, y, width, height] in pixels of the still.")
+    if w < 8 or h < 8 or x < 0 or y < 0:
+        raise FacePassError("face_box_invalid", "The face box must be at least 8 px and start inside the still.")
+    if image_w and image_h and (x + w > image_w or y + h > image_h):
+        raise FacePassError("face_box_invalid", f"The face box runs past the {image_w}x{image_h} still.")
+    return x, y, w, h

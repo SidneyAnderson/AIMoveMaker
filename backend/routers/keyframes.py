@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.dependencies import get_current_active_user
 from backend.models.user import User
 from backend.schemas.storyboard import (
+    FacePassRequest,
     ItemEditRequest,
     KeyframeCreate,
     KeyframeListResponse,
@@ -104,6 +105,24 @@ async def item_edit_endpoint(
     from backend.services.job_service import start_item_edit
 
     return await start_item_edit(db, current_user.id, project_id, keyframe_id, body.model_dump())
+
+
+@router.post("/{keyframe_id}/face-pass", status_code=status.HTTP_202_ACCEPTED)
+async def face_pass_endpoint(
+    project_id: str,
+    keyframe_id: str,
+    body: FacePassRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Redraw one face on the still with FLUX.1 Dev inpaint and that character's keeper LoRA (v1.6 C5, route B).
+
+    The face is cropped with a margin, redrawn at 1024x1024 and pasted back through a feathered mask, so a small
+    face in a group still gets the LoRA's full resolution. The result joins the keyframe's candidates and is
+    selected; the source stays one click away."""
+    from backend.services.job_service import start_face_pass
+
+    return await start_face_pass(db, current_user.id, project_id, keyframe_id, body.model_dump())
 
 
 @router.delete("/{keyframe_id}", status_code=status.HTTP_204_NO_CONTENT)

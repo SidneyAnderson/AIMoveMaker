@@ -395,6 +395,83 @@ async def start_item_edit(db: AsyncSession, user_id: str, project_id: str, keyfr
     }
 
 
+async def start_face_pass(db: AsyncSession, user_id: str, project_id: str, keyframe_id: str, body: dict) -> dict:
+    """Queue a face detail pass (v1.6 C5, route B): FLUX.1 Dev inpaint of one face box with the keeper LoRA."""
+    from backend.api_errors import raise_api_error
+    from backend.face_detail import (FACE_CROP_SIZE, FACE_PASS_MARGIN, INPAINT_GUIDANCE, INPAINT_STEPS,
+                                     FacePassError, plan_face_detail, validate_face_box)
+    from backend.image_registry import _row, check_explicit_image_model
+    from backend.models.asset import Asset
+    from backend.models.keyframe import Keyframe
+    from backend.models.storyboard import Storyboard
+    from backend.services.character_service import characters_for_ids
+    from backend.still_routing import FLUX_KEY, keeper_flux_lora
+
+    keyframe = await db.get(Keyframe, keyframe_id)
+    storyboard = await db.get(Storyboard, keyframe.storyboard_id) if keyframe is not None else None
+    if keyframe is None or storyboard is None or storyboard.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyframe not found")
+    source_id = body.get("source_asset_id") or keyframe.selected_asset_id
+    source = await db.get(Asset, source_id) if source_id else None
+    if source is None or source.project_id != project_id:
+        raise_api_error(422, "source_asset_required", "A face pass needs the still to edit. Select a keyframe image first.")
+    characters = await characters_for_ids(db, [body.get("character_id")])
+    if not characters:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character not found")
+    character = characters[0]
+    lora = keeper_flux_lora(character)
+    try:
+        plan = plan_face_detail(has_flux_keeper=lora is not None)
+        size = (source.width, source.height)
+        if not all(size):
+            try:
+                from PIL import Image
+
+                with Image.open(source.storage_path) as im:
+                    size = im.size
+            except Exception:  # noqa: BLE001 - the worker clamps the crop to the still
+                size = (None, None)
+        box = validate_face_box(body.get("face_box"), *size)
+    except FacePassError as exc:
+        raise_api_error(422, exc.error_code, exc.message)
+    strength = float(body["strength"]) if body.get("strength") is not None else plan["strength"]
+    if not plan["strength_min"] <= strength <= plan["strength_max"]:
+        raise_api_error(422, "strength_out_of_range",
+                        f"Face pass strength is {plan['strength_min']} to {plan['strength_max']}.")
+    flux = await _row(db, FLUX_KEY)
+    if flux is None:
+        raise_api_error(409, "image_default_unavailable", "The face pass uses FLUX.1 Dev, and it is not registered.")
+    await check_explicit_image_model(db, flux.id)
+    trigger = lora.get("trigger") or ""
+    prompt = (body.get("prompt") or "").strip() or \
+        "a detailed, natural, photorealistic face with the same expression, head angle and lighting"
+    full_prompt = f"{trigger}, {prompt}" if trigger else prompt
+    seed = int(body["seed"]) if body.get("seed") is not None else int(lora.get("seed") or 42)
+    weight = float(lora.get("strength") if lora.get("strength") is not None else 1.0)
+    stack = [{"name": lora.get("name"), "storage_path": lora.get("storage_path") or "", "lora_id": lora.get("lora_id"),
+              "weight": weight, "clip_weight": weight, "trigger": trigger}]
+    trace = {
+        "operation": "face_pass", "route": plan["route"], "model": FLUX_KEY, "pipeline": plan["pipeline"],
+        "character": character.get("name"), "character_id": character.get("id"), "lora": lora.get("name"),
+        "trigger": trigger, "face_box": list(box), "margin": FACE_PASS_MARGIN, "crop_size": list(FACE_CROP_SIZE),
+        "strength": strength, "steps": INPAINT_STEPS, "guidance": INPAINT_GUIDANCE, "seed": seed,
+        "source_asset_id": source.id, "prompt": full_prompt, "likeness_measured": False,
+    }
+    keyframe.route_trace = trace
+    job = await create_job(db, user_id, {
+        "project_id": project_id, "type": "inpaint", "source_entity_type": "keyframe",
+        "source_entity_id": keyframe.id, "model_id": flux.id, "route_trace": trace, "skip_character_still": True,
+        "_exec": {"model_path": flux.storage_path, "machine_key": FLUX_KEY, "mode": "inpaint",
+                  "positive_prompt": full_prompt, "negative_prompt": "", "steps": INPAINT_STEPS,
+                  "cfg_scale": INPAINT_GUIDANCE, "seed": seed, "seed_mode": "fixed", "variation_count": 1,
+                  "lora_stack": stack, "route_trace": trace, "source_asset_id": source.id, "face_box": list(box),
+                  "denoise_strength": strength, "width": size[0], "height": size[1]},
+    })
+    return {"job_id": job.id, "status": job.status, "operation": "face_pass", "character": character.get("name"),
+            "lora": lora.get("name"), "trigger": trigger, "strength": strength, "face_box": list(box),
+            "seed": seed, "route_trace": trace}
+
+
 async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     """Create a job with VRAM profiling and dispatch to Celery."""
     data = dict(data)

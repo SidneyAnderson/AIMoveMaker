@@ -32,3 +32,13 @@ export async function itemEditKeyframe(
   const res = await api.post(`/projects/${projectId}/keyframes/${keyframeId}/item-edit`, data)
   return res.data
 }
+
+/** Face detail pass (v1.6 C5 route B): redraw one face box with FLUX.1 Dev and the character's keeper LoRA. */
+export async function facePassKeyframe(
+  projectId: string,
+  keyframeId: string,
+  data: { character_id: string; face_box: number[]; strength?: number; seed?: number; prompt?: string; source_asset_id?: string },
+) {
+  const res = await api.post(`/projects/${projectId}/keyframes/${keyframeId}/face-pass`, data)
+  return res.data
+}
