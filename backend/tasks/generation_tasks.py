@@ -271,6 +271,29 @@ def _resolve_asset_paths(params: dict) -> None:
         logger.warning(f"Could not resolve asset IDs to paths: {e}")
 
 
+def keyframe_id_for(params: dict) -> str | None:
+    """The keyframe an image job renders for. Jobs posted for a keyframe carry it as their source entity."""
+    if params.get("keyframe_id"):
+        return params["keyframe_id"]
+    if params.get("source_entity_type") == "keyframe":
+        return params.get("source_entity_id")
+    return None
+
+
+def keyframe_candidate_update(selected: str | None, candidates: list | None, mode: str,
+                              asset_ids: list[str]) -> tuple[str | None, list[str]]:
+    """A fresh render (t2i) replaces the carousel and selects its first still. An edit (inpaint / outpaint / i2i)
+    keeps the earlier stills as alternatives, adds the edit and selects it, so the original stays one click away."""
+    if not asset_ids:
+        return selected, list(candidates or [])
+    if mode in ("inpaint", "outpaint", "i2i"):
+        prior = [a for a in (candidates or []) if a not in asset_ids]
+        if selected and selected not in prior and selected not in asset_ids:
+            prior.append(selected)
+        return asset_ids[0], [*prior, *asset_ids]
+    return asset_ids[0], list(asset_ids)
+
+
 def _sync_session():
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
@@ -582,20 +605,17 @@ def image_generation_task(self, job_id: str, params: dict):
 
         logger.info(f"Image generation job {job_id} completed, {len(asset_ids)} assets created")
 
-        # Wire candidates back to keyframe for variation jobs (advanced carousel support)
+        # Wire the new stills back to the keyframe (candidate carousel). A Klein item edit wires its own versions.
         try:
-            keyframe_id = params.get("keyframe_id")
-            variation_count = params.get("variation_count", 1)
-            if keyframe_id and variation_count > 1 and asset_ids:
+            keyframe_id = keyframe_id_for(params)
+            if keyframe_id and asset_ids and klein is None:
                 from backend.models.keyframe import Keyframe
-                sync_url = SETTINGS.DATABASE_URL.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg2")
-                engine = create_engine(sync_url)
-                with Session(engine) as session:
+
+                with _sync_session() as session:
                     kf = session.get(Keyframe, keyframe_id)
                     if kf:
-                        # Set first asset as selected, rest as candidates
-                        kf.selected_asset_id = asset_ids[0]
-                        kf.candidate_asset_ids = asset_ids
+                        kf.selected_asset_id, kf.candidate_asset_ids = keyframe_candidate_update(
+                            kf.selected_asset_id, kf.candidate_asset_ids, mode, asset_ids)
                         session.commit()
                         logger.info(f"Updated keyframe {keyframe_id} with {len(asset_ids)} candidate assets")
         except Exception as e:
