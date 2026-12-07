@@ -11,6 +11,7 @@ import TimelineView from '@/views/TimelineView'
 import SettingsView from '@/views/SettingsView'
 import ProjectsView from '@/views/ProjectsView'
 import LibraryView from '@/views/LibraryView'
+import TrailerView from '@/views/TrailerView'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((s) => s.accessToken)
@@ -78,6 +79,7 @@ export default function App() {
                 <Route path="/projects" element={<ProjectsView />} />
                 <Route path="/projects/:projectId/storyboard" element={<StoryboardView />} />
                 <Route path="/projects/:projectId/timeline" element={<TimelineView />} />
+                <Route path="/projects/:projectId/trailer" element={<TrailerView />} />
                 <Route path="/admin" element={<AdminView />} />
                 <Route path="/settings" element={<SettingsView />} />
                 <Route path="/library" element={<LibraryView />} />

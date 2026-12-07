@@ -1,4 +1,4 @@
-import { useParams } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useProjectStore } from '@/stores/projectStore'
 import { effectiveProjectRole } from '@/lib/projectRole'
@@ -708,6 +708,8 @@ export default function TimelineView() {
           >
             <Download className="w-3 h-3" /> {renderMutation.isPending ? 'Submitting...' : 'Render'}
           </button>
+          <Link to={`/projects/${projectId}/trailer`} className="mr-4 text-xs text-accent hover:underline"
+            title="Script import, audio tracks, voiceover and callouts">Trailer tools</Link>
 
           {/* Basic EDL export (older PRD gap) */}
           <button
