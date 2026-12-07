@@ -13,6 +13,9 @@ import { CORE_OPERATION_LABELS, H3_FRAME_CHOICES } from '@/api/shots'
 import { getAssetDownloadUrl } from '@/api/assets'
 import CharacterPicker from '@/components/characters/CharacterPicker'
 
+/** Ref2VA pictures measured at 1344x768: the approved still plus five portraits (backend MAX_MULTI_PICTURES). */
+const REF2VA_PICTURE_LIMIT = 6
+
 const FPS = 24
 const NEW_SHOT_OPERATIONS = ['generate_shot', 'keep_consistent', 'continue_shot', 'edit_shot', 'restore_refine']
 
@@ -181,6 +184,14 @@ export default function ShotEditor({
             <option value="fl2va">From the still only (FL2VA)</option>
           </select>
         </label>
+      )}
+      {form.character_ids.length + 1 > REF2VA_PICTURE_LIMIT && form.multi_character_route !== 'fl2va' && (
+        <div role="note" className="p-2 border border-warning/50 bg-warning/10 rounded-btn text-text-primary">
+          {form.character_ids.length} characters need {form.character_ids.length + 1} pictures; Ref2VA takes at
+          most {REF2VA_PICTURE_LIMIT} (the still plus {REF2VA_PICTURE_LIMIT - 1} portraits). This shot renders on
+          FL2VA from a composed group still that shows everyone; nobody is dropped, but identity comes from the
+          still.{linked?.selected_asset_id ? '' : ' Generate or pick the group still first.'}
+        </div>
       )}
       <div className="flex items-center gap-2">
         <button onClick={() => save.mutate()} disabled={disabled || save.isPending}

@@ -142,6 +142,9 @@ def create_app() -> FastAPI:
     api.include_router(finishing.router)
     api.include_router(hardware.router)
     api.include_router(workflow_profiles.router)
+    from backend.routers import trailer as trailer_router  # trailer features (audio, callouts, script import)
+
+    api.include_router(trailer_router.router)
 
     @api.get("/health", tags=["Health"])
     async def health():

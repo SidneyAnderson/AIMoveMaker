@@ -25,6 +25,7 @@ from backend.models.model_scan_root import ModelScanRoot
 from backend.models.model_scan_finding import ModelScanFinding
 from backend.models.model_import import ModelImport
 from backend.models.caption_cue import CaptionCue
+from backend.models.text_overlay import ProjectMix, TextOverlay
 from backend.models.character import Character, CharacterLoRA
 
 __all__ = [
@@ -57,4 +58,6 @@ __all__ = [
     "CaptionCue",
     "Character",
     "CharacterLoRA",
+    "TextOverlay",
+    "ProjectMix",
 ]

@@ -145,7 +145,7 @@ async def test_transcription_flow(client, db_session, test_engine, h3_profile, t
     missing = {m["machine_key"] for m in resp.json()["detail"]["detail"]["missing_pieces"]}
     assert missing == {"whisper_large_v3_turbo", "qwen3_forced_aligner_0_6b"}
 
-    assert (await _tools(db_session, env, tmp_path, monkeypatch))["active"] == 5
+    assert (await _tools(db_session, env, tmp_path, monkeypatch))["active"] == 6  # + kokoro_82m (trailer VO)
     resp = await client.post(f"{url}/transcribe", json={"asset_id": aid, "offset_ms": 10000, "language": "en"})
     assert resp.status_code == 202, resp.text
     track_id = resp.json()["track_id"]
