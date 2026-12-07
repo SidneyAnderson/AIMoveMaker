@@ -27,3 +27,9 @@ export async function changePassword(currentPassword: string, newPassword: strin
   })
   return res.data
 }
+
+/** Public. { single_user: true, user } when the server runs MM_SINGLE_USER (no login). */
+export async function getAuthMode(): Promise<{ single_user: boolean; user: any | null }> {
+  const res = await api.get('/auth/mode')
+  return res.data
+}

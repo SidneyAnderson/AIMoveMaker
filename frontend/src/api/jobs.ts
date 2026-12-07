@@ -15,7 +15,18 @@ export async function getJob(jobId: string) {
   return res.data
 }
 
+/** Cancel a queued or running job: DELETE /jobs/{id} (204). There is no PATCH route for jobs. */
 export async function cancelJob(jobId: string) {
-  const res = await api.patch(`/jobs/${jobId}`, { status: 'cancelled' })
-  return res.data
+  await api.delete(`/jobs/${jobId}`)
+}
+
+/** Generate the still for one storyboard keyframe. The server picks the route: FLUX.1 Dev with the character's
+ * keeper LoRA when the keyframe names one, otherwise the C15 plain-T2I default (MiniMax-H3-Image, then Z-Image). */
+export function generateKeyframeStill(projectId: string, keyframeId: string) {
+  return createJob({
+    project_id: projectId,
+    type: 'image_generation',
+    source_entity_type: 'keyframe',
+    source_entity_id: keyframeId,
+  })
 }

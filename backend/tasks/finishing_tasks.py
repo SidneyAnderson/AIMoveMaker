@@ -69,6 +69,30 @@ def build_render_plan(session: Session, project_id: str) -> tuple[list[RenderCli
     return clips, audio, notes
 
 
+def png_sequence_zip(video: Path, fps: int = 24) -> Path:
+    """Audit item 5: the rendered timeline as numbered PNG frames in one ZIP beside it; the MP4 is removed."""
+    import shutil
+    import tempfile
+    import zipfile
+
+    video = Path(video)
+    target = video.with_name(video.stem.replace("render_", "png_sequence_") + ".zip")
+    with tempfile.TemporaryDirectory(dir=video.parent) as tmp:
+        result = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-vf", f"fps={fps}",
+                                 str(Path(tmp) / "frame_%05d.png")], capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip()[-300:] or "ffmpeg failed")
+        frames = sorted(Path(tmp).glob("frame_*.png"))
+        if not frames:
+            raise RuntimeError("ffmpeg wrote no frames")
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as zf:  # PNGs are already compressed
+            for frame in frames:
+                zf.write(frame, frame.name)
+    video.unlink(missing_ok=True)
+    shutil.rmtree(Path(tmp), ignore_errors=True)
+    return target
+
+
 def native_size_for(target: tuple[int, int], native_h: int) -> tuple[int, int]:
     """The size to render at before a RelayVSR export upscale: the project's height, at the target's aspect ratio,
     so the upscale to the target is uniform."""
@@ -135,8 +159,20 @@ def execute_render(session: Session, job_id: str, params: dict, *, upscale_runne
         job.status, job.error_code, job.error_msg, job.completed_at = "failed", code, message[:1000], _now()
         session.commit()
         return {"status": "failed", "error_code": code}
+    mime = "video/mp4"
+    if params.get("export_format") == "png_sequence":
+        try:
+            out = png_sequence_zip(out, fps=int(params.get("fps") or 24))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"Render {job_id}: PNG sequence failed")
+            job.status, job.error_code, job.error_msg, job.completed_at = (
+                "failed", "render_error", f"PNG sequence failed: {exc}"[:1000], _now())
+            session.commit()
+            return {"status": "failed", "error_code": "render_error"}
+        mime = "application/zip"
+        notes.append("exported as a PNG sequence (one ZIP)")
     asset = Asset(project_id=params["project_id"], job_id=job_id, type="video", subtype="export",
-                  storage_path=str(out), mime_type="video/mp4", width=info["width"], height=info["height"],
+                  storage_path=str(out), mime_type=mime, width=info["width"], height=info["height"],
                   duration_ms=int(info["duration_s"] * 1000), file_size_bytes=os.path.getsize(out))
     session.add(asset)
     session.flush()

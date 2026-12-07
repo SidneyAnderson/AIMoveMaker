@@ -29,6 +29,9 @@ import { createJob } from '@/api/jobs'
 import { getProject, listMembers } from '@/api/projects'
 import { getAssetDownloadUrl } from '@/api/assets'
 import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
+import ShotEditor from '@/components/timeline/ShotEditor'
+import ExportsPanel from '@/components/timeline/ExportsPanel'
+import JobProgress from '@/components/jobs/JobProgress'
 import { getUpscaler } from '@/api/shots'
 import { exportCaptions, listCues } from '@/api/promptIde'
 
@@ -376,11 +379,29 @@ export default function TimelineView() {
   const canRelayExport = !!upscaler?.available && projectHeight > 0 && exportHeight > projectHeight
   const relayExport = exportUpscale === 'relayvsr' && canRelayExport
   const exportSizes = Array.from(new Set([upscaler?.project_size, ...EXPORT_SIZES].filter(Boolean))) as string[]
+  const [exportJobId, setExportJobId] = useState<string | null>(null)
+  const [exportsKey, setExportsKey] = useState(0)
+  const [addingShot, setAddingShot] = useState(false)
+  // Audit item 5: PNG Sequence is the same timeline render, packed as one ZIP of PNG frames.
+  const pngMutation = useMutation({
+    mutationFn: async () => (await api.post(`/projects/${projectId}/render`, {
+      resolution: exportSize, fps: 24, export_format: 'png_sequence',
+    })).data,
+    onSuccess: (res: any) => {
+      setExportJobId(res?.job?.id || null)
+      toast.success('PNG sequence export queued')
+    },
+    onError: (err: any) => {
+      const d = err?.response?.data?.detail
+      toast.error((typeof d === 'object' ? d?.message : d) || 'Failed to submit PNG sequence export')
+    },
+  })
   const renderMutation = useMutation({
     mutationFn: async () => (await api.post(`/projects/${projectId}/render`, {
       resolution: exportSize, fps: 24, upscale: relayExport ? 'relayvsr' : 'none',
     })).data,
     onSuccess: (res: any) => {
+      setExportJobId(res?.job?.id || null)
       const warnings = res?.warnings || []
       const what = relayExport ? `Export at ${exportSize} with RelayVSR queued` : `Export at ${exportSize} queued`
       if (warnings.length) toast.warning(`${what} with ${warnings.length} warning(s): ${warnings.slice(0, 3).map((w: any) => w.message).join(' ')}`)
@@ -725,38 +746,54 @@ export default function TimelineView() {
             Export EDL
           </button>
 
-          {/* PNG sequence export (PRD gap) */}
+          {/* PNG sequence export (audit item 5): the timeline render as one ZIP of PNG frames */}
           <button
-            onClick={() => {
-              // Trigger a render job with png_sequence flag (backend can extend the render task)
-              createJob({
-                job_type: 'render',
-                project_id: projectId!,
-                params: {
-                  video_clips: videoClips.map((c: any) => ({
-                    asset_path: c.asset_path || '',
-                    start_frame: c.start_frame,
-                    end_frame: c.end_frame,
-                  })),
-                  audio_clips: audioClips.map((c: any) => ({
-                    asset_path: c.asset_path || '',
-                    start_frame: c.start_frame,
-                    end_frame: c.end_frame,
-                  })),
-                  resolution: '1280x720',
-                  fps: 24,
-                  export_format: 'png_sequence', // backend hook
-                },
-              }).then(() => toast.success('PNG sequence export job submitted'))
-                .catch(() => toast.error('Failed to submit PNG sequence export'))
-            }}
+            onClick={() => pngMutation.mutate()}
             className="flex items-center gap-1 px-3 py-1 border border-border rounded-btn text-xs hover:bg-bg-subtle"
-            disabled={renderMutation.isPending || !!renderDisabled}
+            disabled={pngMutation.isPending || renderMutation.isPending || !!renderDisabled}
           >
             PNG Sequence
           </button>
         </div>
       </div>
+
+      {/* Shots and exports (audit P0 items 2 and 4): add a shot, follow the export, download finished exports */}
+      {projectId && (
+        <div className="px-4 py-1.5 bg-bg-base border-b border-border space-y-1.5">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setAddingShot((v) => !v)}
+              disabled={!!renderDisabled}
+              className="flex items-center gap-1 px-3 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
+            >
+              <Plus className="w-3 h-3" /> Add Shot
+            </button>
+            {exportJobId && (
+              <JobProgress
+                jobId={exportJobId}
+                projectId={projectId}
+                label="Export:"
+                download
+                onFinished={() => setExportsKey((k) => k + 1)}
+              />
+            )}
+            <div className="ml-auto min-w-0">
+              <ExportsPanel projectId={projectId} refreshKey={exportsKey} />
+            </div>
+          </div>
+          {addingShot && (
+            <div className="max-w-3xl border border-border rounded-card p-3 bg-bg-surface">
+              <ShotEditor
+                projectId={projectId}
+                tracks={tracks}
+                clips={videoClips}
+                onSaved={(clip: any) => { setAddingShot(false); if (clip?.id) setSelectedVideoClipId(clip.id) }}
+                onCancel={() => setAddingShot(false)}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Audio Offset Editing UI (advanced polish for item 4) */}
       {selectedAudioClip && (

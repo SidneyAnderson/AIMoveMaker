@@ -305,13 +305,12 @@ export default function CanvasEditor({
 
       // 2. Create the image generation job (inpaint mode)
       const job = await createJob({
-        job_type: 'image_generation',
+        type: 'inpaint',
         project_id: projectId,
         source_entity_type: 'keyframe',
         source_entity_id: keyframeId,
         priority: 'normal',
         params: {
-          mode: 'inpaint',
           source_asset_id: assetId,
           mask_asset_id: uploadedMask.id,
           positive_prompt: prompt.trim(),
@@ -335,13 +334,12 @@ export default function CanvasEditor({
 
     try {
       const job = await createJob({
-        job_type: 'image_generation',
+        type: 'outpaint',
         project_id: projectId,
         source_entity_type: 'keyframe',
         source_entity_id: keyframeId,
         priority: 'normal',
         params: {
-          mode: 'outpaint',
           source_asset_id: assetId,
           positive_prompt: prompt.trim(),
           expand_direction: expandDirection,

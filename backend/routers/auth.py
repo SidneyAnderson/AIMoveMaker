@@ -27,6 +27,19 @@ from backend.services.auth_service import (
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
+@router.get("/mode")
+async def auth_mode(db: Annotated[AsyncSession, Depends(get_db)]):
+    """Public: whether the app runs single-user (no login). In that mode it also returns the built-in local user."""
+    from backend.dependencies import get_or_create_local_user, single_user_mode
+
+    if not single_user_mode():
+        return {"single_user": False, "user": None}
+    user = await get_or_create_local_user(db)
+    return {"single_user": True, "user": {
+        "id": user.id, "email": user.email, "full_name": user.full_name, "global_role": user.global_role,
+        "force_password_change": False, "is_active": True}}
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest, db: Annotated[AsyncSession, Depends(get_db)]):
     """Authenticate user and return JWT token pair."""

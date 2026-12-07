@@ -81,6 +81,8 @@ _DEPLOYMENT_DEFAULTS = {
     "H3_CONTINUE_QUALITY_BASE": False, "UPSCALER_MODEL_DIR": "",
     "FLUX1_DEV_DIR": "", "FLUX_LORA_ROOT": "", "REF2VA_MULTI_CHARACTER_AVAILABLE": True,
     "FACE_PASS_KREA_AVAILABLE": False, "GPU_SLOW_MOUNTS": "",
+    # The suite tests the multi-user auth paths; single-user tests turn MM_SINGLE_USER on themselves.
+    "MM_SINGLE_USER": False,
 }
 # Paths a real install sets; tests get the value the code ships with.
 _SHIPPED_DEFAULT_KEYS = ("LIBRARY_STORAGE_DIR", "LIBRARY_ALLOWED_ROOTS", "IMPORT_QUANT_PYTHON", "IMPORT_STAGING_DIR",

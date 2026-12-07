@@ -14,6 +14,8 @@ import PromptIDE from '@/components/prompt/PromptIDE'
 import LoraSlots from '@/components/timeline/LoraSlots'
 import SeamPanel from '@/components/timeline/SeamPanel'
 import CloudRenderDialog from '@/components/timeline/CloudRenderDialog'
+import ShotEditor from '@/components/timeline/ShotEditor'
+import JobProgress from '@/components/jobs/JobProgress'
 import { apiProblems, transcribe } from '@/api/promptIde'
 import { fetchAssetAsBlob, listAssets } from '@/api/assets'
 import {
@@ -82,7 +84,9 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   const [prompt, setPrompt] = useState<string>('')
   const [resetMethod, setResetMethod] = useState<'pinned_last_frame' | 'camera_away'>('pinned_last_frame')
   const [resetAsset, setResetAsset] = useState<string>('')
-  const [section, setSection] = useState<'none' | 'prompt' | 'loras' | 'seam'>('none')
+  const [section, setSection] = useState<'none' | 'shot' | 'prompt' | 'loras' | 'seam'>('shot')
+  const [renderJobId, setRenderJobId] = useState<string | null>(null)
+  useEffect(() => setRenderJobId(null), [clip.id])
   const [cloud, setCloud] = useState(false)
   const [upscaleH, setUpscaleH] = useState<number>(2160)
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
@@ -101,7 +105,7 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
   const onError = (fallback: string) => (err: unknown) => toast.error(errorText(err, fallback))
   const render = useMutation({
     mutationFn: () => renderClip(projectId, clip.id),
-    onSuccess: () => { toast.success('Render queued'); refresh() },
+    onSuccess: (job: any) => { toast.success('Render queued'); setRenderJobId(job?.id || null); refresh() },
     onError: onError('Could not queue the render'),
   })
   const promote = useMutation({
@@ -198,16 +202,26 @@ export default function ShotPanel({ projectId, clip, onClose }: { projectId: str
       </div>
 
       <div className="flex gap-2">
-        {(['prompt', 'loras', 'seam'] as const).map((k) => (
+        {(['shot', 'prompt', 'loras', 'seam'] as const).map((k) => (
           <button
             key={k}
             onClick={() => setSection(section === k ? 'none' : k)}
             className={`px-2 py-0.5 rounded-btn border ${section === k ? 'border-accent text-accent' : 'border-border text-text-muted'}`}
           >
-            {k === 'prompt' ? 'Prompt IDE' : k === 'loras' ? 'LoRAs' : 'Seam'}
+            {k === 'shot' ? 'Shot' : k === 'prompt' ? 'Prompt IDE' : k === 'loras' ? 'LoRAs' : 'Seam'}
           </button>
         ))}
+        {renderJobId && (
+          <div className="ml-auto">
+            <JobProgress jobId={renderJobId} label="Render:" onFinished={refresh} />
+          </div>
+        )}
       </div>
+      {section === 'shot' && (
+        <div className="max-w-3xl">
+          <ShotEditor projectId={projectId} clip={clip} tracks={[]} clips={[]} onDeleted={onClose} />
+        </div>
+      )}
       {section === 'prompt' && (
         <div className="max-w-3xl">
           <PromptIDE target={{ kind: 'videoclip', projectId, id: clip.id }} row={clip} onChanged={refresh} />

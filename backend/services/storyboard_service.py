@@ -172,8 +172,43 @@ async def get_keyframe(db: AsyncSession, keyframe_id: str) -> Keyframe:
     return keyframe
 
 
+async def _reroute_for_characters(db: AsyncSession, keyframe: Keyframe, character_ids: list[str]) -> str | None:
+    """The still model after the character picker changed: FLUX.1 Dev for a keeper character LoRA, else the C15
+    plain-T2I default when the keyframe was on FLUX only because of its characters."""
+    from backend.image_registry import _row, explicit_image_ok, resolve_image_default
+    from backend.models.project import Project
+    from backend.models.storyboard import Storyboard
+    from backend.services.character_service import characters_for_ids
+    from backend.still_routing import FLUX_KEY, keeper_flux_lora
+
+    characters = await characters_for_ids(db, list(character_ids))
+    flux = await _row(db, FLUX_KEY)
+    if any(keeper_flux_lora(c) for c in characters):
+        if not explicit_image_ok(flux):
+            from backend.api_errors import raise_api_error
+            raise_api_error(409, "image_default_unavailable",
+                            "This character needs FLUX.1 Dev, and that model is not active with its license recorded.")
+        return flux.id
+    if flux is not None and keyframe.model_id == flux.id:
+        storyboard = await db.get(Storyboard, keyframe.storyboard_id)
+        project = await db.get(Project, storyboard.project_id) if storyboard else None
+        try:
+            return (await resolve_image_default(db, project, is_edit=False)).id
+        except Exception:  # no plain-T2I model enabled: keep the current model; the job reports it
+            return None
+    return None
+
+
 async def update_keyframe(db: AsyncSession, keyframe_id: str, data: dict) -> Keyframe:
     keyframe = await get_keyframe(db, keyframe_id)
+    if data.get("character_ids") is not None:
+        from backend.services.shot_link_service import validate_character_ids
+
+        data["character_ids"] = await validate_character_ids(db, data["character_ids"])
+        if not data.get("model_id"):
+            model_id = await _reroute_for_characters(db, keyframe, data["character_ids"])
+            if model_id:
+                data["model_id"] = model_id
     for key, value in data.items():
         if value is not None and hasattr(keyframe, key):
             setattr(keyframe, key, value)

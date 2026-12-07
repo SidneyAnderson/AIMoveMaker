@@ -17,6 +17,14 @@ from backend.models.user import User
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=True)
+# Single-user mode reads the header without requiring it; multi-user mode keeps the strict scheme above.
+_optional_oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+
+# The built-in local user every request runs as when MM_SINGLE_USER is true (fixed id so WebSockets and job rows
+# agree across restarts). Global Admin: every project role and persona check already lets an Admin through.
+LOCAL_USER_ID = "00000000-0000-4000-8000-000000000001"
+LOCAL_USER_EMAIL = "local@moviemaker.local"
+LOCAL_USER_NAME = "Local User"
 
 settings = get_settings()
 
@@ -97,11 +105,47 @@ def decode_token(token: str) -> dict:
 # Dependency: get current user from JWT
 # ---------------------------------------------------------------------------
 
+def single_user_mode() -> bool:
+    return bool(get_settings().MM_SINGLE_USER)
+
+
+async def get_or_create_local_user(db: AsyncSession) -> User:
+    """The one built-in local user of single-user mode, created on first use."""
+    user = await db.get(User, LOCAL_USER_ID)
+    if user is None:
+        user = (await db.execute(select(User).where(User.email == LOCAL_USER_EMAIL))).scalar_one_or_none()
+    if user is None:
+        user = User(id=LOCAL_USER_ID, email=LOCAL_USER_EMAIL, full_name=LOCAL_USER_NAME, password_hash=None,
+                    global_role="admin", is_active=True, approval_state="approved", force_password_change=False)
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+        return user
+    changed = False
+    for attr, value in (("global_role", "admin"), ("is_active", True), ("approval_state", "approved"),
+                        ("force_password_change", False)):
+        if getattr(user, attr) != value:
+            setattr(user, attr, value)
+            changed = True
+    if changed:
+        await db.commit()
+        await db.refresh(user)
+    return user
+
+
 async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
+    token: Annotated[str | None, Depends(_optional_oauth2_scheme)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> User:
-    """Extract and validate the current user from the JWT bearer token."""
+    """The current user: the built-in local user in single-user mode, else the user of the JWT bearer token."""
+    if single_user_mode():
+        return await get_or_create_local_user(db)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     payload = decode_token(token)
     if payload.get("type") != "access":
         raise HTTPException(

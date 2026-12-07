@@ -137,7 +137,8 @@ def shot_request_for_clip(project: Project, clip: VideoClip) -> ShotRequest:
     )
 
 
-OPTION_KEYS = ("upscale_factor", "rife_multiplier", "voice_reference_asset_id", "continue_quality_base")
+OPTION_KEYS = ("upscale_factor", "rife_multiplier", "voice_reference_asset_id", "continue_quality_base",
+               "multi_character_route")
 
 
 def clip_options(clip: VideoClip) -> dict:

@@ -161,6 +161,32 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
 
 
 IMAGE_JOB_TYPES = {"image_generation", "inpaint", "outpaint"}
+EDIT_JOB_TYPES = {"inpaint", "outpaint"}
+# Audit item 5: the edit inputs a client may pass in JobCreate.params; they reach the image worker unchanged.
+EDIT_PARAM_KEYS = ("source_asset_id", "mask_asset_id", "positive_prompt", "negative_prompt", "denoise_strength",
+                   "expand_direction", "expand_amount", "seed")
+EXPAND_DIRECTIONS = ("left", "right", "up", "down", "all")
+
+
+def _edit_params(job_type: str | None, params: dict | None) -> dict:
+    """Validate and keep the edit inputs of an inpaint / outpaint job. 422 when a required one is missing."""
+    from backend.api_errors import raise_api_error
+
+    if job_type not in EDIT_JOB_TYPES:
+        return {}
+    params = {k: v for k, v in (params or {}).items() if k in EDIT_PARAM_KEYS and v is not None}
+    if not params.get("source_asset_id"):
+        raise_api_error(422, "source_asset_required", f"An {job_type} job needs params.source_asset_id (the still).")
+    if job_type == "inpaint" and not params.get("mask_asset_id"):
+        raise_api_error(422, "mask_required", "An inpaint job needs params.mask_asset_id (white = area to redraw).")
+    if job_type == "outpaint":
+        direction = params.get("expand_direction", "right")
+        if direction not in EXPAND_DIRECTIONS:
+            raise_api_error(422, "invalid_expand_direction", f"expand_direction must be one of {list(EXPAND_DIRECTIONS)}.")
+        params["expand_direction"] = direction
+        params["expand_amount"] = int(params.get("expand_amount") or 256)
+    params["mode"] = job_type
+    return params
 # Image jobs run in the gpu_h3 worker: it is the venv on the pinned diffusers 0.43.0 with peft (v1.4 IMG-13).
 # The app venv's diffusers 0.33 has no Z-Image, Krea 2, FLUX 3 Klein or MiniMax-H3-Image pipelines and no peft,
 # so a FLUX character LoRA could not load there (found in the December 6, 2026 GPU test run).
@@ -228,7 +254,8 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
     # C5-05: an item edit is Klein, even when the still was made with a character LoRA.
     if data.pop("skip_character_still", False):
         return
-    if any(keeper_flux_lora(c) for c in characters):
+    is_edit_job = data.get("type") in EDIT_JOB_TYPES  # an inpaint / outpaint redraws a region on the keyframe model
+    if any(keeper_flux_lora(c) for c in characters) and not is_edit_job:
         from backend.image_registry import _row, explicit_image_ok
         from backend.still_routing import FLUX_KEY
 
@@ -285,11 +312,12 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
         data["route_trace"] = {"model": key, "width": resolved["generate_width"],
                                "height": resolved["generate_height"], "resize": resolved.get("resize")}
         keyframe.route_trace = data["route_trace"]
-        if data.get("type") == "image_generation":
+        if data.get("type") in IMAGE_JOB_TYPES:
             data["_exec"] = keyframe_exec_params(
                 keyframe, model, prompt=keyframe.positive_prompt or "", width=resolved["generate_width"],
                 height=resolved["generate_height"], route_trace=data["route_trace"],
-                lora_stack=list(keyframe.lora_stack or []))
+                lora_stack=list(keyframe.lora_stack or []),
+                mode=data["type"] if is_edit_job else "t2i")
 
 
 async def start_item_edit(db: AsyncSession, user_id: str, project_id: str, keyframe_id: str, body: dict) -> dict:
@@ -360,9 +388,13 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     data = dict(data)
     width = data.pop("width", None)
     height = data.pop("height", None)
+    user_params = data.pop("params", None)
+    # A server-planned edit (the Klein item edit) brings its own _exec; client edit params are for plain jobs.
+    edit = {} if "_exec" in data else _edit_params(data.get("type"), user_params)
     if data.get("type") in IMAGE_JOB_TYPES:
         await _prepare_image_job(db, data, width, height)
     exec_params = data.pop("_exec", None) or {}
+    exec_params.update(edit)
     if data.get("type") in VIDEO_JOB_TYPES:
         return await _create_family_video_job(db, user_id, data)
     # VRAM profiling gate (per PRD §6.1.3)
@@ -394,6 +426,7 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
                 pass  # Hardware profile unavailable, proceed with local
 
     data.pop("vastai_offer_id", None)
+    data.pop("options", None)  # video jobs consumed it in the adapter plan; no jobs column
     data.pop("model_id", None)  # used for the VRAM estimate above; not a jobs column
     job = Job(user_id=user_id, **data)
     db.add(job)

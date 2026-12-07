@@ -95,7 +95,8 @@ async def render_preflight(db: AsyncSession, project_id: str) -> dict:
 
 
 async def start_render(db: AsyncSession, user: User, project_id: str, *, resolution: str, fps: int,
-                       native_audio_rate: bool, block_on_stale: bool, upscale: str = "none") -> tuple[Job, dict]:
+                       native_audio_rate: bool, block_on_stale: bool, upscale: str = "none",
+                       export_format: str = "mp4") -> tuple[Job, dict]:
     project, _ = await _load(db, user, project_id)
     pre = await render_preflight(db, project_id)
     unrendered = sum(1 for w in pre["warnings"] if w["code"] == "unrendered_clip")
@@ -104,7 +105,8 @@ async def start_render(db: AsyncSession, user: User, project_id: str, *, resolut
     if block_on_stale and any(w["code"] == "stale_continuation" for w in pre["warnings"]):
         raise_api_error(status.HTTP_409_CONFLICT, "stale_continuation",
                         "The timeline has stale continuation clips.", {"warnings": pre["warnings"]})
-    params = {"project_id": project_id, "resolution": resolution, "fps": fps, "native_audio_rate": native_audio_rate}
+    params = {"project_id": project_id, "resolution": resolution, "fps": fps, "native_audio_rate": native_audio_rate,
+              "export_format": export_format}
     task, queue = "finishing.render_timeline", "default"
     if upscale == "relayvsr":
         # v1.5 B11-09: render at the project's own size, then RelayVSR to the export size, in the gpu_h3 worker.

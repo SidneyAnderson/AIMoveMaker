@@ -87,6 +87,9 @@ class KeyframeUpdate(BaseModel):
     structured_prompt_json: dict | None = None
     structured_prompt_draft_json: dict | None = None
     refmods_json: list | None = None
+    # Audit P0 item 1: the character picker. A character with a keeper FLUX LoRA routes the still to FLUX.1 Dev;
+    # none routes it back to the C15 plain-T2I default.
+    character_ids: list[str] | None = None
 
 
 class KeyframeResponse(BaseModel):
