@@ -24,6 +24,9 @@ AUDIO_TOOL_PACK = [
      "license": "Apache-2.0", "type": "audio"},
     {"machine_key": "voxcpm2", "display_name": "VoxCPM2 (narration and voice cloning)", "role": "tts",
      "folder": "VoxCPM2", "hf_repo_id": "openbmb/VoxCPM2", "license": "Apache-2.0", "type": "audio"},
+    # Trailer feature 5: lightweight local narration (the voices of the Producer's preview herald stems).
+    {"machine_key": "kokoro_82m", "display_name": "Kokoro-82M (narration, preset voices)", "role": "tts",
+     "folder": "Kokoro-82M", "hf_repo_id": "hexgrad/Kokoro-82M", "license": "Apache-2.0", "type": "audio"},
     {"machine_key": "sam3_1", "display_name": "SAM 3.1 (masks)", "role": "segmenter", "folder": "sam3.1",
      "hf_repo_id": "facebook/sam3.1", "license": "SAM License (gated on Hugging Face)", "type": "image"},
     # The spatial video upscaler (v1.4 EDIT-05). Its folder is UPSCALER_MODEL_DIR, and it is active only when the
@@ -33,6 +36,7 @@ AUDIO_TOOL_PACK = [
 ]
 ASR_ENGINES = {"whisper": "whisper_large_v3_turbo", "qwen3_asr": "qwen3_asr_1_7b"}
 ALIGNER_KEY, TTS_KEY, SEGMENTER_KEY = "qwen3_forced_aligner_0_6b", "voxcpm2", "sam3_1"
+KOKORO_KEY = "kokoro_82m"
 
 
 def tool_dir(spec: dict) -> str:

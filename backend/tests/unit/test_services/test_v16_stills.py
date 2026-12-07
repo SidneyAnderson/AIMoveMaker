@@ -199,16 +199,55 @@ def test_multi_character_returns_to_fl2va_when_the_gate_is_turned_off(monkeypatc
     assert override.partition == "ref2va" and override.extra["profile_unverified"] is True
 
 
-def test_multi_character_refuses_more_pictures_than_were_measured():
+def test_multi_character_refuses_more_pictures_than_were_measured_when_ref2va_is_forced(monkeypatch):
+    from backend.config import get_settings
     from backend.pipelines.adapters.base import RoutingError
 
     assert MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(5)).partition == "ref2va"  # 6 pictures
+    # The editor's default route value "ref2va" still takes the large-group path
+    assert MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(
+        6, multi_character_route="ref2va")).extra["route_chosen"] == "large_group_fl2va"
+    monkeypatch.setattr(get_settings(), "REF2VA_MULTI_CHARACTER_AVAILABLE", False)
     try:
-        MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(6))  # 7 pictures
+        MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(6, ref2va_multi_override=True))
     except RoutingError as exc:
         assert exc.error_code == "reference_limit" and exc.detail["suggested_route"] == "fl2va"
     else:
         raise AssertionError("seven pictures were never measured")
+
+
+def test_large_group_routes_explicitly_to_fl2va_from_the_group_still():
+    """Trailer feature 4: 6 characters + the still = 7 pictures, so FL2VA from the composed group still."""
+    held = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(6))
+    assert held.partition == "fl2va" and held.tool_id == "h3.fl2va"
+    assert held.fallback_reason == "large_group" and held.extra["route_chosen"] == "large_group_fl2va"
+    assert held.extra["pictures"] == ["still"] and held.extra["pictures_requested"] == 7
+    assert held.extra["characters_in_shot"] == ["Deb", "Sid", "Nick", "Anna", "Lance", "Kristen"]
+    assert len(held.extra["subjects"]) == 6  # nobody is dropped from the subject map
+    assert "FL2VA" in held.extra["note"]
+
+
+def test_large_group_without_a_group_still_is_refused():
+    from backend.pipelines.adapters.base import RoutingError
+
+    chars = [_character(n, 1200 + i) for i, n in enumerate(["A", "B", "C", "D", "E", "F", "G"])]
+    req = ShotRequest(project_id="p", options={"characters": chars})
+    try:
+        MiniMaxH3Adapter().plan(CoreOperation.generate_shot, req)
+    except RoutingError as exc:
+        assert exc.error_code == "group_still_required"
+    else:
+        raise AssertionError("a large group needs a composed still")
+
+
+def test_large_group_honours_the_fl2va_override_and_note_helper():
+    from backend.pipelines.adapters.h3 import large_group_note
+
+    held = MiniMaxH3Adapter().plan(CoreOperation.generate_shot, _multi_request(6, multi_character_route="fl2va"))
+    assert held.extra["route_chosen"] == "fl2va"
+    assert large_group_note(5) is None and large_group_note(1) is None
+    note = large_group_note(9, has_still=False)
+    assert note["code"] == "large_group_fl2va" and note["pictures"] == 10 and "group still" in note["message"]
 
 
 def test_multi_character_memory_failure_suggests_fl2va_and_does_not_fall_back():
