@@ -30,7 +30,7 @@ class SpatialUpscaleBody(BaseModel):
 
 
 class RenderBody(BaseModel):
-    resolution: Literal["1280x720", "1920x1080", "2560x1440", "3840x2160", "1024x576"] = "1920x1080"
+    resolution: Literal["1280x720", "1920x1080", "2560x1440", "3840x2160", "1024x576", "1344x768"] = "1920x1080"
     fps: Literal[24, 25, 30] = 24
     native_audio_rate: bool = False   # EDIT-07 MAY: keep H3's 32 kHz
     block_on_stale: bool = False

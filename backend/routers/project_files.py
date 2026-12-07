@@ -176,7 +176,7 @@ async def shots_status(project_id: str, current_user: UserDep, db: DbDep):
 
 
 class RerenderBody(BaseModel):
-    resolution: Literal["1280x720", "1920x1080", "2560x1440", "3840x2160", "1024x576"] = "1920x1080"
+    resolution: Literal["1280x720", "1920x1080", "2560x1440", "3840x2160", "1024x576", "1344x768"] = "1920x1080"
     fps: Literal[24, 25, 30] = 24
     native_audio_rate: bool = False
     export_format: Literal["mp4", "png_sequence"] = "mp4"
