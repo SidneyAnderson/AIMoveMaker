@@ -197,6 +197,19 @@ def _create_asset_record(
         raise
 
 
+def _record_image_lineage(asset_id: str, job_id: str, params: dict, seed=None) -> None:
+    """Asset library: version and lineage (model, seed, prompt, base image) for a still or edit. Never fails a job."""
+    try:
+        from backend.services.asset_library import lineage_for_image_job
+
+        with _sync_session() as session:
+            lineage_for_image_job(session, asset_id, job_id, {**params, **({"seed": seed} if seed is not None
+                                                                           and seed != -1 else {})})
+            session.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Could not record lineage for asset {asset_id}: {e}")
+
+
 def _get_output_dir(project_id: str, asset_type: str) -> str:
     """Get output directory for generated assets."""
     subdir = {"image": "images", "video": "video", "audio": "audio"}.get(asset_type, "misc")
@@ -524,6 +537,7 @@ def image_generation_task(self, job_id: str, params: dict):
                 height=result.height,
             )
             asset_ids.append(asset_id)
+            _record_image_lineage(asset_id, job_id, params, getattr(result, "seed", None))
             if klein is not None:
                 _attach_klein_asset(job_id, klein, asset_id)
 

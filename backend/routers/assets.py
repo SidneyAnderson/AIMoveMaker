@@ -81,6 +81,9 @@ async def upload_asset(
     )
     db.add(asset)
     await db.flush()
+    from backend.services.asset_library import record_upload
+
+    await db.run_sync(lambda session: record_upload(session, asset))  # asset library: version 1, origin uploaded
 
     return asset
 
