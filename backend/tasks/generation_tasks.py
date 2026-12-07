@@ -975,7 +975,7 @@ def render_task(self, job_id: str, params: dict):
                 job_id=job_id,
                 project_id=project_id,
                 asset_type="video",
-                asset_subtype="png_sequence",
+                asset_subtype="export",
                 storage_path=zip_path,
                 mime_type="application/zip",
                 file_size_bytes=file_size,
