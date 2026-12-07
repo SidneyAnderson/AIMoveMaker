@@ -171,3 +171,15 @@ def test_lean_encode_captures_the_conditioning_layer_and_stops():
     out = hr.lean_qwen3vl_prompt_embeds(te, proc, [1, 2, 3], text_encoder_layer=4, device="cpu", dtype=torch.float32)
     assert ran == [0, 1, 2, 3]            # stopped after decoder layer 3 = hidden_states[4]
     assert torch.equal(out, torch.full((1, 3, 2), 4.0))
+
+
+def test_lora_weights_count_in_the_placement(monkeypatch):
+    rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=21.5)
+    rt._reload_transformer(headroom_gb=9.2)
+    without = placed["excess"]
+    rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=21.5)
+    rt.lora_specs = [{"path": "a"}]
+    monkeypatch.setattr(rt, "set_loras", lambda specs: {"stage12": 416})
+    monkeypatch.setattr(hr, "_module_gb", lambda m: 18.9)
+    rt._reload_transformer(headroom_gb=9.2)
+    assert placed["excess"] == pytest.approx(without + 0.9)

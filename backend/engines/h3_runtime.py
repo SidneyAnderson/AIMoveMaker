@@ -516,6 +516,16 @@ class H3Runtime:
         self.transformer_resident = True
         specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
         self.lora_layers = self.set_loras(specs) if specs else {}
+        if specs:
+            # Plan with the LoRA weights included: they sit on the card (or stream) with their blocks.
+            try:
+                placed_gb = _module_gb(model)
+            except Exception:  # noqa: BLE001
+                placed_gb = tr_gb
+            if placed_gb > tr_gb:
+                excess = min(placed_gb, excess + (placed_gb - tr_gb))
+                if excess > budget:
+                    raise InsufficientMemory("h3_transformer", placed_gb + headroom_gb, free_gb, budget)
         reserve = DENOISE_RAM_RESERVE_GB * getattr(self, "_size_scale", 1.0)
         pin_gb = 0.0
         if TRANSFORMER_PINNED and excess > 0:
