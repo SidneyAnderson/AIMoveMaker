@@ -23,10 +23,29 @@ from typing import Any
 WORKFLOW_FOR_PARTITION = {"fl2va": "t2va", "ref2va": "ref2va"}
 # v1.6 C16-07: denoise activation headroom, from the December 6-7, 2026 MesaAI measurements at 1344x768x124 turbo4
 # (FL2VA about 8.5 GiB over the transformer; Ref2VA more). Scaled by pixels x frames.
-DENOISE_HEADROOM_GB = {"fl2va": 9.0, "ref2va": 14.0}
+DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 14.5}
 DENOISE_HEADROOM_PER_REF_GB = 1.0
 DENOISE_OOM_RETRIES = 2
 DENOISE_RETRY_STREAM_GB = 6.0
+# Placement aims under the C6-07 pass line (VRAM_PASS_LINE_GB of torch-reserved memory), minus a small margin for
+# allocator fragmentation, not merely under the free memory of the card.
+LINE_MARGIN_GIB = 0.2
+TRANSFORMER_PREFETCH = os.environ.get("MM_H3_STREAM_PREFETCH", "1").lower() not in ("0", "false", "no")
+
+
+def usable_vram_gb() -> float:
+    """VRAM a stage may plan for: the card's free memory, capped so torch's reserved peak stays under the pass line."""
+    from backend.core_video import VRAM_PASS_LINE_GB
+    from backend.model_manager import GIB, free_vram_bytes
+
+    free_gb = free_vram_bytes() / GIB
+    try:
+        import torch
+
+        reserved = torch.cuda.memory_reserved() / GIB if torch.cuda.is_available() else 0.0
+    except Exception:  # noqa: BLE001
+        reserved = 0.0
+    return max(0.0, min(free_gb, VRAM_PASS_LINE_GB * 1e9 / GIB - LINE_MARGIN_GIB - reserved))
 TRANSFORMER_FOR_PARTITION = {"fl2va": "transformer", "ref2va": "transformer_ref"}
 ENCODE_BLOCKS = {"before_encode", "text_encoder"}
 
@@ -90,9 +109,12 @@ def _release_module(module) -> None:
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
 
-def _place_split(model, excess_gb: float) -> int:
+def _place_split(model, excess_gb: float, prefetch: bool = False) -> int:
     """Put `model` on the GPU except the last decoder layers holding about `excess_gb`, which are layer-streamed
-    from RAM (group offload, no pinned copy). Returns how many layers were offloaded."""
+    from RAM. Without `prefetch` the streamed weights stay in their mmap'd pages (no pinned copy); with it they are
+    copied once into pinned RAM and each next layer is uploaded on a side stream while the current one computes, which
+    is much faster per denoise step and costs about `excess_gb` of RAM (inside the C16 budget). Returns how many layers
+    were offloaded."""
     import torch
     from diffusers.hooks import apply_group_offloading
 
@@ -110,7 +132,7 @@ def _place_split(model, excess_gb: float) -> int:
     ids = {id(m) for m in chosen}
     for layer in chosen:
         apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                               offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+                               offload_type="leaf_level", use_stream=prefetch, low_cpu_mem_usage=not prefetch)
     for name, child in model.named_children():
         _to_cuda_except(child, ids)
     return len(chosen)
@@ -187,12 +209,12 @@ class H3Runtime:
         excess, plus `extra_stream_gb` after an out-of-memory retry) is layer-streamed from RAM, the same pattern as
         the text encoder, and only within the C16 RAM budget; anything larger fails early with insufficient_memory.
         LoRAs are attached before placement, so streamed blocks carry their adapters with them."""
-        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, get_model_manager
+        from backend.model_manager import GIB, InsufficientMemory, get_model_manager
 
         c = self.ckpts
         tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
         tr_gb = os.path.getsize(c.transformer_ckpt) / GIB
-        free_gb = free_vram_bytes() / GIB
+        free_gb = usable_vram_gb()
         budget = get_model_manager().ram_budget_gb()
         excess = min(tr_gb, max(0.0, tr_gb - (free_gb - headroom_gb)) + max(0.0, extra_stream_gb))
         if excess > budget:
@@ -202,7 +224,7 @@ class H3Runtime:
         self.transformer_resident = True
         specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
         self.lora_layers = self.set_loras(specs) if specs else {}
-        offloaded = _place_split(model, excess)
+        offloaded = _place_split(model, excess, prefetch=TRANSFORMER_PREFETCH)
         self.tr_streamed_gb = round(excess, 2) if offloaded else 0.0
         self.tr_placement = "gpu" if not offloaded else f"split ({offloaded} blocks streamed, {excess:.1f} GB)"
 
@@ -229,10 +251,10 @@ class H3Runtime:
         decoder layers is layer-streamed from RAM, and only within the RAM budget."""
         if self.loaded_text_encoder:
             return
-        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, get_model_manager
+        from backend.model_manager import GIB, InsufficientMemory, get_model_manager
 
         te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
-        free_gb = free_vram_bytes() / GIB
+        free_gb = usable_vram_gb()
         budget = get_model_manager().ram_budget_gb()
         excess = te_gb if stream_all else max(0.0, te_gb - (free_gb - headroom_gb))
         if excess > budget:
