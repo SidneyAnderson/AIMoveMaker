@@ -45,14 +45,19 @@ def _multi_character_trace(request, trace):
     gate = bool(get_settings().REF2VA_MULTI_CHARACTER_AVAILABLE)
     want_fl2va = str(options.get("multi_character_route") or "").lower() == "fl2va"
     override = bool(options.get("ref2va_multi_override"))
+    want_ref2va = str(options.get("multi_character_route") or "").lower() == "ref2va"
     if (gate and not want_fl2va) or (override and not gate):
         pictures = [p for p in [approved, *[c.get("portrait_asset_id") for c in characters]] if p]
-        if len(pictures) > MAX_MULTI_PICTURES:
-            raise RoutingError(
-                "reference_limit",
-                f"{len(pictures)} pictures is more than the {MAX_MULTI_PICTURES} measured for Ref2VA at 1344x768. "
-                "Name fewer characters, or render this shot on FL2VA (options multi_character_route=fl2va).",
-                {"pictures": len(pictures), "limit": MAX_MULTI_PICTURES, "suggested_route": "fl2va"})
+        needed = max(len(pictures), len(characters) + 1)   # every named character needs a picture slot
+        if needed > MAX_MULTI_PICTURES:
+            if want_ref2va or override:
+                # The user asked for Ref2VA explicitly: refuse rather than drop anyone.
+                raise RoutingError(
+                    "reference_limit",
+                    f"{needed} pictures is more than the {MAX_MULTI_PICTURES} measured for Ref2VA at 1344x768. "
+                    "Name fewer characters, or render this shot on FL2VA (options multi_character_route=fl2va).",
+                    {"pictures": needed, "limit": MAX_MULTI_PICTURES, "suggested_route": "fl2va"})
+            return _large_group_trace(request, trace, characters, approved, mapping, gate, needed)
         built = trace("h3.ref2va.multi_character", True, "ref2va", "ref2va", gate=MULTI_GATE)
         built.extra = {**mapping, "pictures": pictures, "ref2va_multi_character_available": gate,
                        "profile_unverified": not gate, "suggested_route_on_failure": "fl2va"}
@@ -66,6 +71,43 @@ def _multi_character_trace(request, trace):
                    "route_chosen": "fl2va" if want_fl2va else "gate_off"}
     if dropped:
         built.fallback_reason = "references_dropped"
+    return built
+
+
+def large_group_note(n_characters: int, has_still: bool = True) -> dict | None:
+    """What the UI shows for a shot whose cast is larger than Ref2VA takes (approved still + portraits > 6)."""
+    pictures = n_characters + 1
+    if n_characters < 2 or pictures <= MAX_MULTI_PICTURES:
+        return None
+    msg = (f"{n_characters} characters need {pictures} pictures; Ref2VA takes at most {MAX_MULTI_PICTURES} "
+           f"(the still plus {MAX_MULTI_PICTURES - 1} portraits). This shot renders on FL2VA from a composed group "
+           "still that shows everyone; nobody is dropped from the prompt, but identity comes from the still, "
+           "not from portraits.")
+    if not has_still:
+        msg += " Generate or pick the group still first."
+    return {"code": "large_group_fl2va", "pictures": pictures, "limit": MAX_MULTI_PICTURES,
+            "route": "fl2va", "group_still_required": True, "message": msg}
+
+
+def _large_group_trace(request, trace, characters, approved, mapping, gate, n_pictures):
+    """Trailer feature 4: a cast larger than Ref2VA's six pictures routes explicitly to FL2VA from a composed group
+    still (the approved still on the shot). Every character stays in route_trace and in the subject map; no
+    portrait is sent, and that is recorded. Without a group still the shot is refused, never rendered short."""
+    if not approved:
+        raise RoutingError(
+            "group_still_required",
+            f"{len(characters)} characters is more than Ref2VA's {MAX_MULTI_PICTURES} pictures, so this shot renders "
+            "on FL2VA from a composed group still. Generate or approve a still that shows the whole group first.",
+            {"pictures": n_pictures, "limit": MAX_MULTI_PICTURES, "route": "fl2va"})
+    built = trace("h3.fl2va", True, "fl2va", "fl2va")
+    built.fallback_reason = "large_group"
+    built.extra = {**mapping, "pictures": [approved], "ref2va_multi_character_available": gate,
+                   "route_chosen": "large_group_fl2va", "large_group": True,
+                   "characters_in_shot": [c.get("name") for c in characters],
+                   "pictures_requested": n_pictures, "picture_limit": MAX_MULTI_PICTURES,
+                   "portraits_not_sent": [c.get("name") for c in characters if c.get("portrait_asset_id")],
+                   "references_dropped": bool(request.reference_asset_ids),
+                   "note": large_group_note(len(characters))["message"]}
     return built
 
 
