@@ -21,10 +21,14 @@ from pathlib import Path
 from typing import Any
 
 WORKFLOW_FOR_PARTITION = {"fl2va": "t2va", "ref2va": "ref2va"}
-# v1.6 C16-07: denoise activation headroom, from the December 6-7, 2026 MesaAI measurements at 1344x768x124 turbo4
-# (FL2VA about 8.5 GiB over the transformer; Ref2VA more). Scaled by pixels x frames.
-DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 14.5}
-DENOISE_HEADROOM_PER_REF_GB = 1.0
+# v1.6 C16-07: denoise activation headroom, from the December 6-7, 2026 MesaAI measurements at 1344x768x124 turbo4,
+# scaled by pixels x frames. Each 2048-pixel Ref2VA reference adds about 14k tokens to the packed sequence (4 references:
+# 95,249 tokens). With row chunking (C16-09) a 4-reference forward peaked 8.8 GiB over the placed weights (stock blocks:
+# 15.7 GiB, about 9 + 2.5 GiB per reference); the figures below keep about 3 GiB for allocator fragmentation.
+DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 6.0}
+DENOISE_HEADROOM_PER_REF_GB = 1.6
+STOCK_DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 9.5}  # MM_H3_ROW_CHUNK=0
+STOCK_DENOISE_HEADROOM_PER_REF_GB = 2.6
 DENOISE_OOM_RETRIES = 2
 DENOISE_RETRY_STREAM_GB = 6.0
 # Placement aims under the C6-07 pass line (VRAM_PASS_LINE_GB of torch-reserved memory), minus a small margin for
@@ -36,8 +40,9 @@ LINE_MARGIN_GIB = 0.2
 TRANSFORMER_PINNED = os.environ.get("MM_H3_STREAM_PINNED", "1").lower() not in ("0", "false", "no")
 PINNED_RAM_FACTOR = 1.05
 # RAM the denoise and decode stage adds on top of the placed transformer (decoded frames, VAE streaming), measured on
-# MesaAI at 1344x768x124 (4.1 to 4.4 GB); scaled by pixels x frames. Kept free when sizing the pinned buffer.
-DENOISE_RAM_RESERVE_GB = 5.0
+# MesaAI at 1344x768x124 (4.1 to 4.8 GB); scaled by pixels x frames. Kept free when sizing the pinned buffer, with
+# about 1.5 GB of margin (a 4-reference run with a 5 GB reserve ended 0.02 GB under the budget).
+DENOISE_RAM_RESERVE_GB = 6.0
 
 
 def usable_vram_gb() -> float:
@@ -102,8 +107,10 @@ def load_modelopt_component(model_dir: str, subfolder: str, cls_name: str, ckpt:
 def denoise_headroom_gb(partition: str, width: int, height: int, frames: int, n_refs: int = 0) -> float:
     """VRAM to leave free for the denoise activations when the transformer is placed (C16-07)."""
     scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
-    base = DENOISE_HEADROOM_GB.get(partition, 9.0)
-    per_ref = DENOISE_HEADROOM_PER_REF_GB * n_refs if partition == "ref2va" else 0.0
+    chunked = ROW_CHUNK > 0
+    base = (DENOISE_HEADROOM_GB if chunked else STOCK_DENOISE_HEADROOM_GB).get(partition, 9.5)
+    per_ref_gb = DENOISE_HEADROOM_PER_REF_GB if chunked else STOCK_DENOISE_HEADROOM_PER_REF_GB
+    per_ref = per_ref_gb * n_refs if partition == "ref2va" else 0.0
     return round(base * scale + per_ref, 2)
 
 

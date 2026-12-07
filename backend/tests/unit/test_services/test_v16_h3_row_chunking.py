@@ -84,3 +84,11 @@ def test_module_gb_counts_buffers():
     m = nn.Linear(256, 256, bias=False)
     m.register_buffer("scale", torch.zeros(256, 256))
     assert rt._module_gb(m) == pytest.approx(2 * 256 * 256 * 4 / 1024**3)
+
+
+def test_headroom_uses_the_stock_figures_when_chunking_is_off(monkeypatch):
+    chunked = rt.denoise_headroom_gb("ref2va", 1344, 768, 124, 6)
+    monkeypatch.setattr(rt, "ROW_CHUNK", 0)
+    stock = rt.denoise_headroom_gb("ref2va", 1344, 768, 124, 6)
+    assert stock == rt.STOCK_DENOISE_HEADROOM_GB["ref2va"] + 6 * rt.STOCK_DENOISE_HEADROOM_PER_REF_GB
+    assert chunked < stock
