@@ -108,6 +108,12 @@ class VideoClipCreate(BaseModel):
     seam_transition: dict | None = None
     cadence_limit_enabled: bool | None = None
     spatial_upscale: dict | None = None
+    # Audit P0 items 2 and 3 (December 7, 2026): the keyframe the shot is made from (its selected still becomes the
+    # first frame), the characters the shot names (two or more route to Ref2VA keep_consistent, PR #27) and the
+    # per-shot override of that default ("fl2va").
+    keyframe_id: str | None = None
+    character_ids: list[str] | None = None
+    multi_character_route: str | None = None
 
 
 class VideoClipUpdate(BaseModel):
@@ -154,6 +160,12 @@ class VideoClipUpdate(BaseModel):
     seam_transition: dict | None = None
     cadence_limit_enabled: bool | None = None
     spatial_upscale: dict | None = None
+    # Audit P0 items 2 and 3 (December 7, 2026): the keyframe the shot is made from (its selected still becomes the
+    # first frame), the characters the shot names (two or more route to Ref2VA keep_consistent, PR #27) and the
+    # per-shot override of that default ("fl2va").
+    keyframe_id: str | None = None
+    character_ids: list[str] | None = None
+    multi_character_route: str | None = None
 
 
 class VideoClipResponse(BaseModel):

@@ -17,6 +17,11 @@ class JobCreate(BaseModel):
     # Checked against the model's whitelist, then dropped before the job row is stored (v1.6 C6-08).
     width: int | None = None
     height: int | None = None
+    # Shot render options passed to the family adapter, e.g. {"multi_character_route": "fl2va"} (PR #27 override).
+    options: dict | None = None
+    # Edit inputs for an inpaint or outpaint job on a keyframe (audit item 5): source_asset_id, mask_asset_id,
+    # positive_prompt, negative_prompt, denoise_strength, expand_direction, expand_amount, seed. Other keys are dropped.
+    params: dict | None = None
 
 
 class JobResponse(BaseModel):

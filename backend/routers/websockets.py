@@ -20,8 +20,13 @@ settings = get_settings()
 async def _authenticate_ws(ws: WebSocket, token: str | None) -> dict | None:
     """Authenticate WebSocket connection via JWT query param.
 
-    Returns the decoded payload (with user info) if valid, else None (and closes WS).
+    Returns the decoded payload (with user info) if valid, else None (and closes WS). In single-user mode
+    (MM_SINGLE_USER) no token is needed: the connection runs as the built-in local user.
     """
+    from backend.dependencies import LOCAL_USER_ID, single_user_mode
+
+    if single_user_mode():
+        return {"sub": LOCAL_USER_ID, "type": "access", "single_user": True}
     if not token:
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return None
