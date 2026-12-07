@@ -23,9 +23,10 @@ EXAMPLE_CHARACTERS: list[dict] = [
         {"file": "SIERRA2", "trigger": "SIERRA", "strength": 1.0, "seed": None, "is_keeper": False,
          "known_issues": "the word SIERRA drew a mountain; the trigger is the token, not the filename"}]},
     {"name": "Tara", "description": "Tara", "loras": [
-        {"file": "TARA", "trigger": "T4R4", "strength": 1.0, "seed": None, "is_keeper": False},
-        {"file": "TARA_BL", "trigger": "TARA", "strength": 1.0, "seed": 1106, "is_keeper": True,
-         "known_issues": "low confidence"}]},
+        # Owner decision, December 7, 2026: TARA (trigger T4R4) is the keeper; TARA_BL is kept on disk, not the keeper.
+        {"file": "TARA", "trigger": "T4R4", "strength": 1.0, "seed": 1106, "is_keeper": True},
+        {"file": "TARA_BL", "trigger": "TARA", "strength": 1.0, "seed": 1106, "is_keeper": False,
+         "known_issues": "not the keeper (owner, 2026-12-07): renders a different, blonde woman"}]},
     {"name": "Jen", "description": "Jen", "loras": []},
     {"name": "Len", "description": "Len", "loras": []},
 ]

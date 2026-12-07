@@ -51,6 +51,11 @@ def test_example_characters_are_fixtures_not_a_shipped_seed():
     assert by_name["Nick"]["loras"][1]["seed"] == 1104 and by_name["Nick"]["loras"][1]["is_keeper"]
     assert by_name["Sierra"]["loras"][0]["seed"] == 1105
     assert by_name["Tara"]["loras"][1]["trigger"] == "TARA" and by_name["Tara"]["loras"][1]["seed"] == 1106
+    # Owner, 2026-12-07: TARA (trigger T4R4) is Tara's keeper; TARA_BL stays registered but is not the keeper.
+    tara = {lora["file"]: lora for lora in by_name["Tara"]["loras"]}
+    assert tara["TARA"]["trigger"] == "T4R4" and tara["TARA"]["is_keeper"]
+    assert not tara["TARA_BL"]["is_keeper"]
+    assert sum(1 for lora in by_name["Tara"]["loras"] if lora["is_keeper"]) == 1
     assert by_name["Sid"]["loras"][0]["seed"] == 202
     assert by_name["Jen"]["loras"] == [] and by_name["Len"]["loras"] == []
 

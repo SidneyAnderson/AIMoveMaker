@@ -21,6 +21,12 @@ from pathlib import Path
 from typing import Any
 
 WORKFLOW_FOR_PARTITION = {"fl2va": "t2va", "ref2va": "ref2va"}
+# v1.6 C16-07: denoise activation headroom, from the December 6-7, 2026 MesaAI measurements at 1344x768x124 turbo4
+# (FL2VA about 8.5 GiB over the transformer; Ref2VA more). Scaled by pixels x frames.
+DENOISE_HEADROOM_GB = {"fl2va": 9.0, "ref2va": 14.0}
+DENOISE_HEADROOM_PER_REF_GB = 1.0
+DENOISE_OOM_RETRIES = 2
+DENOISE_RETRY_STREAM_GB = 6.0
 TRANSFORMER_FOR_PARTITION = {"fl2va": "transformer", "ref2va": "transformer_ref"}
 ENCODE_BLOCKS = {"before_encode", "text_encoder"}
 
@@ -65,6 +71,14 @@ def load_modelopt_component(model_dir: str, subfolder: str, cls_name: str, ckpt:
     model = mto.restore_from_modelopt_state(model, state["modelopt_state"])
     model.load_state_dict(state["model_state_dict"], assign=True, strict=False)
     return model
+
+
+def denoise_headroom_gb(partition: str, width: int, height: int, frames: int, n_refs: int = 0) -> float:
+    """VRAM to leave free for the denoise activations when the transformer is placed (C16-07)."""
+    scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
+    base = DENOISE_HEADROOM_GB.get(partition, 9.0)
+    per_ref = DENOISE_HEADROOM_PER_REF_GB * n_refs if partition == "ref2va" else 0.0
+    return round(base * scale + per_ref, 2)
 
 
 def _release_module(module) -> None:
@@ -160,19 +174,37 @@ class H3Runtime:
         self.loaded_text_encoder = False
         self.transformer_resident = False
         self.lora_specs: list[tuple[str, float]] = []
+        self.lora_layers: dict = {}
+        self.tr_placement = None
+        self.tr_streamed_gb = 0.0
         return time.time() - t0
 
-    def _reload_transformer(self) -> None:
-        """Stream the NVFP4 transformer back onto the card from its mmap'd checkpoint and re-attach the LoRAs."""
+    def _reload_transformer(self, headroom_gb: float = 0.0, extra_stream_gb: float = 0.0) -> None:
+        """Load the NVFP4 transformer from its mmap'd checkpoint, re-attach the LoRAs, then place it.
+
+        v1.6 C16-07 (owner decision 2026-12-07): VRAM first. The transformer goes on the card when it fits with
+        `headroom_gb` left for the denoise activations. Otherwise only the tail of its transformer blocks (about the
+        excess, plus `extra_stream_gb` after an out-of-memory retry) is layer-streamed from RAM, the same pattern as
+        the text encoder, and only within the C16 RAM budget; anything larger fails early with insufficient_memory.
+        LoRAs are attached before placement, so streamed blocks carry their adapters with them."""
+        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, get_model_manager
+
         c = self.ckpts
         tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
+        tr_gb = os.path.getsize(c.transformer_ckpt) / GIB
+        free_gb = free_vram_bytes() / GIB
+        budget = get_model_manager().ram_budget_gb()
+        excess = min(tr_gb, max(0.0, tr_gb - (free_gb - headroom_gb)) + max(0.0, extra_stream_gb))
+        if excess > budget:
+            raise InsufficientMemory("h3_transformer", tr_gb + headroom_gb, free_gb, budget)
         model = load_modelopt_component(c.model_dir, tr_name, "MiniMaxH3Transformer3DModel", c.transformer_ckpt)
-        model.to("cuda")
         self.pipe.update_components(**{tr_name: model})
         self.transformer_resident = True
         specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
-        if specs:
-            self.set_loras(specs)
+        self.lora_layers = self.set_loras(specs) if specs else {}
+        offloaded = _place_split(model, excess)
+        self.tr_streamed_gb = round(excess, 2) if offloaded else 0.0
+        self.tr_placement = "gpu" if not offloaded else f"split ({offloaded} blocks streamed, {excess:.1f} GB)"
 
     @property
     def transformer(self):
@@ -320,21 +352,48 @@ class H3Runtime:
             self.loaded_text_encoder = False
         finally:
             enc_stage.__exit__(None, None, None)
-        with mm.stage("h3_load_transformer", None):
-            self._reload_transformer()
+        den_headroom = denoise_headroom_gb(self.ckpts.partition, width, height, frames, len(references or []))
+        with mm.stage("h3_load_transformer", None) as tr_row:
+            self._reload_transformer(den_headroom)
             torch.cuda.synchronize()
+            tr_row["placement"] = self.tr_placement
+            tr_row["activation_headroom_gb"] = den_headroom
         notes.append(f"encode peak reserved {peak_res / 1e9:.2f} GB")
         den_stage = mm.stage("h3_denoise_decode", None, release_after=False)
-        den_stage.__enter__()
+        den_row = den_stage.__enter__()
 
-        rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
         rest_kwargs = {k: enc[k] for k in carry if k in enc}
         for k, v in size.items():
             rest_kwargs.setdefault(k, v)
         try:
-            res = rest(**rest_kwargs, num_inference_steps=steps, generator=torch.Generator("cpu").manual_seed(seed),
-                       output=["videos", "audio", "sampling_rate"])
-            torch.cuda.synchronize()
+            extra, res = 0.0, None
+            for attempt in range(DENOISE_OOM_RETRIES + 1):
+                rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
+                oom = None
+                try:
+                    res = rest(**rest_kwargs, num_inference_steps=steps,
+                               generator=torch.Generator("cpu").manual_seed(seed),
+                               output=["videos", "audio", "sampling_rate"])
+                    torch.cuda.synchronize()
+                except RuntimeError as exc:  # torch.OutOfMemoryError, or "CUDA driver error: out of memory"
+                    if "out of memory" not in str(exc).lower():
+                        raise
+                    oom = str(exc)[:200]
+                del rest
+                if oom is None:
+                    break
+                # C16-07: outside the except block, so the failed activations are no longer pinned. Stream more
+                # blocks from RAM (inside the budget) and denoise again; past the retries or the budget, fail.
+                den_row.setdefault("oom_retries", []).append({"placement": self.tr_placement, "error": oom})
+                _release_module(self.transformer)
+                self.transformer_resident = False
+                gc.collect()
+                torch.cuda.empty_cache()
+                if attempt == DENOISE_OOM_RETRIES:
+                    raise RuntimeError(f"CUDA out of memory in the H3 denoise after {attempt} retries: {oom}")
+                extra += DENOISE_RETRY_STREAM_GB
+                self._reload_transformer(den_headroom, extra_stream_gb=extra)
+            den_row["placement"] = self.tr_placement
         finally:
             den_stage.__exit__(None, None, None)
         peak_res = max(peak_res, torch.cuda.max_memory_reserved())
