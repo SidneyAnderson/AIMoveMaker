@@ -10,6 +10,11 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     STORAGE_BASE_PATH: str = "./storage"
 
+    # Single-user local mode (owner decision, Dec 7, 2026). True: no login, no password and no bearer token; every
+    # API and WebSocket request runs as one built-in local Admin who may take every persona action (Engineer,
+    # Creative / keyframe artist, Admin). False restores the multi-user JWT login unchanged.
+    MM_SINGLE_USER: bool = True
+
     # JWT
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7

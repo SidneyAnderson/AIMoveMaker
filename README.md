@@ -97,13 +97,13 @@ A model with no measured Phase 0 result, or whose folder is missing, stays inact
 | API docs (Swagger) | http://localhost:8000/docs |
 | Vite dev server | http://localhost:3000 |
 
-The seed creates one Admin account, `admin@localhost`, with the password `admin`. **You must change it at first login**; the account is created with a forced password change.
+**Single-user local mode is the default** (`MM_SINGLE_USER=true`, owner decision December 7, 2026). There is no login screen and no password: every request runs as one built-in local user (`local@moviemaker.local`, Admin), who can do everything the Creative (keyframe artist), Engineer and Admin personas can. Set `MM_SINGLE_USER=false` to bring back the multi-user login; the seed then creates one Admin account, `admin@localhost`, with the password `admin`, which **must be changed at first login**. The multi-user auth code is unchanged and still tested.
 
 Typical flow:
 
-1. Log in and create a project. Pick the H3 base variant.
-2. Creative: add keyframes in the Storyboard and generate images, then submit the handoff.
-3. Engineer: on the Timeline, add shots and generate them, starting with three previews if you want a choice of seeds.
+1. Create a project. Pick the H3 base variant.
+2. Storyboard: add characters and keyframes, pick each keyframe's characters, and press Generate Still (or Generate All). A character with a keeper FLUX LoRA renders on FLUX.1 Dev with that LoRA; a keyframe without one uses the plain text-to-image default (MiniMax-H3-Image, then Z-Image Turbo).
+3. Timeline: press Add Shot, pick the keyframe (its still is the first frame and its characters carry over), and Render the shot. A shot with two or more characters renders with Ref2VA keep-consistent; set the shot's multi-character route to FL2VA to render from the still only.
 4. Continue, edit, or keep shots consistent. Add captions, narration, and seam grades.
 5. Upscale shots, or choose the upscaler at export.
 6. Pick the export size and press Render.
@@ -174,7 +174,8 @@ Every setting is described in [`.env.example`](.env.example). The ones a new ins
 
 | Variable | Default | Description |
 |---|---|---|
-| `SECRET_KEY` | none | JWT signing secret |
+| `MM_SINGLE_USER` | `true` | Single-user local mode: no login, every request runs as the built-in local Admin. `false` restores the multi-user login |
+| `SECRET_KEY` | none | JWT signing secret (multi-user mode) |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./data/dev.db` | Database |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker and pub/sub |
 | `STORAGE_BASE_PATH` | `./storage` | Project files, renders, exports |
