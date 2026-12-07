@@ -15,6 +15,13 @@ class Settings(BaseSettings):
     # Creative / keyframe artist, Admin). False restores the multi-user JWT login unchanged.
     MM_SINGLE_USER: bool = True
 
+    # Project bundles (Save As / Export Project and Load / Import Project, December 7, 2026). A bundle is a zip with
+    # manifest.json and every asset file. Imports over these limits are refused before anything is written.
+    BUNDLE_MAX_BYTES: int = 64 * 1024**3          # zip size and total uncompressed size
+    BUNDLE_MAX_ENTRIES: int = 50_000
+    BUNDLE_MAX_MANIFEST_BYTES: int = 64 * 1024**2
+    BUNDLE_MAX_COMPRESSION_RATIO: int = 200       # per entry, against zip bombs
+
     # JWT
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
