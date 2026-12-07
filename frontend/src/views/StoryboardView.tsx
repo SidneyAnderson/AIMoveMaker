@@ -11,6 +11,7 @@ import { ImagePlus, Wand2, Send, Plus, Trash2, X, Save, History, Search, Sliders
 import CanvasEditor from '@/components/canvas/CanvasEditor'
 import CharactersPanel from '@/components/characters/CharactersPanel'
 import KleinItemEdit from '@/components/storyboard/KleinItemEdit'
+import FacePass from '@/components/storyboard/FacePass'
 import CharacterPicker from '@/components/characters/CharacterPicker'
 import JobProgress from '@/components/jobs/JobProgress'
 import { generateKeyframeStill } from '@/api/jobs'
@@ -854,6 +855,9 @@ export default function StoryboardView() {
 
               {projectId && (
                 <KleinItemEdit projectId={projectId} keyframeId={selectedKeyframe.id} savedTrace={selectedKeyframe.route_trace} />
+              )}
+              {projectId && (
+                <FacePass projectId={projectId} keyframeId={selectedKeyframe.id} />
               )}
 
               <button
