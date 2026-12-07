@@ -40,7 +40,8 @@ def _runtime(monkeypatch, *, tr_gb, free_gb, budget_gb, remaining_gb=None):
         placed["excess"] = excess
         if excess <= 0:
             return 0, None
-        return 7, (types.SimpleNamespace(pinned=True, release=lambda: None) if pinned else None)
+        pin = excess if pinned is True else float(pinned or 0)
+        return 7, (types.SimpleNamespace(pinned=True, nbytes=int(pin * GIB), release=lambda: None) if pin else None)
     monkeypatch.setattr(hr, "_place_split", place)
     rt = hr.H3Runtime(hr.H3Checkpoints("m", "te.pth", "tr.pth", "ref2va"))
     rt.pipe = _Pipe()
@@ -67,14 +68,23 @@ def test_transformer_streams_only_the_excess(monkeypatch):
     rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=21.5)
     rt._reload_transformer(headroom_gb=16.0)
     assert placed["excess"] == pytest.approx(18.0 - (hr.usable_vram_gb() - 16.0))
-    assert rt.tr_placement.startswith("split (7 blocks streamed from pinned RAM") and placed["pinned"]
+    assert placed["pinned"] == pytest.approx(placed["excess"])  # 21.5 GB remaining covers it and the reserve
+    assert "from pinned RAM" in rt.tr_placement and "mmap" not in rt.tr_placement
 
 
 def test_streamed_blocks_fall_back_to_mmap_without_room_in_the_budget(monkeypatch):
     rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=21.5, remaining_gb=3.0)
     rt._reload_transformer(headroom_gb=16.0)
-    assert placed["excess"] > 3.0 and placed["pinned"] is False
-    assert rt.tr_placement.startswith("split (7 blocks streamed from mmap")
+    assert placed["excess"] > 3.0 and placed["pinned"] == 0
+    assert "from mmap" in rt.tr_placement and "pinned" not in rt.tr_placement
+
+
+def test_pinned_part_is_sized_to_leave_the_denoise_reserve(monkeypatch):
+    rt, placed = _runtime(monkeypatch, tr_gb=18.0, free_gb=30.8, budget_gb=24.7, remaining_gb=14.2)
+    rt._reload_transformer(headroom_gb=16.5)
+    want = (14.2 - hr.DENOISE_RAM_RESERVE_GB) / hr.PINNED_RAM_FACTOR
+    assert placed["pinned"] == pytest.approx(want) and placed["pinned"] < placed["excess"]
+    assert "pinned RAM" in rt.tr_placement and "from mmap" in rt.tr_placement
 
 
 def test_retry_streams_more_and_caps_at_the_whole_model(monkeypatch):

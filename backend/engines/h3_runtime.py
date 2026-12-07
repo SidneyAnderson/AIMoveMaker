@@ -35,6 +35,9 @@ LINE_MARGIN_GIB = 0.2
 # Without room in the RAM budget for that copy they stream from their mmap'd checkpoint pages instead (slower).
 TRANSFORMER_PINNED = os.environ.get("MM_H3_STREAM_PINNED", "1").lower() not in ("0", "false", "no")
 PINNED_RAM_FACTOR = 1.05
+# RAM the denoise and decode stage adds on top of the placed transformer (decoded frames, VAE streaming), measured on
+# MesaAI at 1344x768x124 (4.1 to 4.4 GB); scaled by pixels x frames. Kept free when sizing the pinned buffer.
+DENOISE_RAM_RESERVE_GB = 5.0
 
 
 def usable_vram_gb() -> float:
@@ -204,10 +207,11 @@ class BlockStreamer:
         self.buf, self.pinned = None, False
 
 
-def _place_split(model, excess_gb: float, pinned: bool = False):
+def _place_split(model, excess_gb: float, pinned: bool | float = False):
     """Put `model` on the GPU except the last layers holding about `excess_gb`, which stream from RAM: from their
-    mmap'd pages through leaf-level group offload (no extra RAM), or with `pinned` from one pinned buffer
-    (BlockStreamer, about `excess_gb` of RAM, much faster). Returns (layers streamed, streamer or None)."""
+    mmap'd pages through leaf-level group offload (no extra RAM), or from one pinned buffer (BlockStreamer, much
+    faster, costs RAM). `pinned` True pins every streamed layer; a number pins only layers up to that many GB and
+    streams the rest from mmap, so the pinned copy stays inside the RAM budget. Returns (layers, streamer or None)."""
     import torch
     from diffusers.hooks import apply_group_offloading
 
@@ -216,13 +220,19 @@ def _place_split(model, excess_gb: float, pinned: bool = False):
         return 0, None
     chosen = _tail_layers(model, excess_gb)
     ids = {id(m) for m in chosen}
-    streamer = None
-    if pinned:
-        streamer = BlockStreamer(chosen)
-    else:
-        for layer in chosen:
-            apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                                   offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+    pin_gb = excess_gb if pinned is True else float(pinned or 0)
+    to_pin, total = [], 0.0
+    for layer in chosen:
+        size = sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+        if total + size > pin_gb + 1e-6:
+            break
+        to_pin.append(layer)
+        total += size
+    pin_ids = {id(m) for m in to_pin}
+    streamer = BlockStreamer(to_pin) if to_pin else None
+    for layer in [m for m in chosen if id(m) not in pin_ids]:
+        apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                               offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
     for name, child in model.named_children():
         _to_cuda_except(child, ids)
     return len(chosen), streamer
@@ -315,14 +325,25 @@ class H3Runtime:
         self.transformer_resident = True
         specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
         self.lora_layers = self.set_loras(specs) if specs else {}
-        pinned = bool(TRANSFORMER_PINNED and excess > 0 and excess * PINNED_RAM_FACTOR <= mm.ram_remaining_gb())
+        reserve = DENOISE_RAM_RESERVE_GB * getattr(self, "_size_scale", 1.0)
+        pin_gb = 0.0
+        if TRANSFORMER_PINNED and excess > 0:
+            pin_gb = max(0.0, min(excess, (mm.ram_remaining_gb() - reserve) / PINNED_RAM_FACTOR))
         self._drop_tr_stream()
-        offloaded, self._tr_stream = _place_split(model, excess, pinned=pinned)
-        source = "pinned RAM" if self._tr_stream is not None and self._tr_stream.pinned else (
-            "RAM" if self._tr_stream is not None else "mmap")
+        offloaded, self._tr_stream = _place_split(model, excess, pinned=pin_gb)
+        pinned_gb = (self._tr_stream.nbytes / GIB) if self._tr_stream is not None else 0.0
+        source = "pinned RAM" if self._tr_stream is not None and self._tr_stream.pinned else "RAM"
         self.tr_streamed_gb = round(excess, 2) if offloaded else 0.0
-        self.tr_placement = "gpu" if not offloaded else (
-            f"split ({offloaded} blocks streamed from {source}, {excess:.1f} GB)")
+        self.tr_pinned_gb = round(pinned_gb, 2)
+        if not offloaded:
+            self.tr_placement = "gpu"
+        else:
+            parts = []
+            if pinned_gb:
+                parts.append(f"{pinned_gb:.1f} GB from {source}")
+            if excess - pinned_gb > 0.05:
+                parts.append(f"{max(0.0, excess - pinned_gb):.1f} GB from mmap")
+            self.tr_placement = f"split ({offloaded} blocks streamed, {excess:.1f} GB: {', '.join(parts)})"
 
     def _drop_tr_stream(self) -> None:
         streamer, self._tr_stream = getattr(self, "_tr_stream", None), None
@@ -477,6 +498,7 @@ class H3Runtime:
         finally:
             enc_stage.__exit__(None, None, None)
         den_headroom = denoise_headroom_gb(self.ckpts.partition, width, height, frames, len(references or []))
+        self._size_scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
         with mm.stage("h3_load_transformer", None) as tr_row:
             self._reload_transformer(den_headroom)
             torch.cuda.synchronize()
