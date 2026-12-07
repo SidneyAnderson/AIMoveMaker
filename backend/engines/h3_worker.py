@@ -306,6 +306,8 @@ class H3Worker:
         return media.mux_audio(path, audio, self._out("forced_audio"))
 
     def _generate(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
+        if trace.tool_id == "h3.ref2va.multi_character":  # C7-03 / C13-03: Picture 1 scene, Pictures 2.. portraits
+            return self._multi_character(request, trace)
         first = self.asset_path(request.first_frame_asset_id)
         last = self.asset_path(request.last_frame_asset_id)
         frames = legal_frames(request.frames)
@@ -314,6 +316,23 @@ class H3Worker:
         return self._many(request, lambda seed: self._render(
             trace, request, request.prompt or "", frames=frames, seed=seed, first=img_first, last=img_last,
             stem="generate")[0])
+
+    def _multi_character(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
+        """Ref2VA keep_consistent for a shot that names two or more Characters. The references are the approved still
+        (Picture 1) then each portrait in order; a legal-but-too-big job fails cleanly (insufficient_memory or
+        insufficient_vram, C16) and is never re-routed to FL2VA behind the user's back."""
+        extra = getattr(trace, "extra", None) or {}
+        images = [self.asset_path(a) for a in extra.get("pictures") or []]
+        images += [self.asset_path(a) for a in request.reference_asset_ids if self.asset_path(a) not in images]
+        frames = legal_frames(request.frames)
+        items = [("image", p) for p in images] + self._voice(request)
+        prompt = label_prompt(request.prompt or "", [k for k, _ in items])
+        self.metrics["multi_character_pictures"] = len(images)
+
+        def one(seed: int) -> str:
+            refs, _ = self._refs(items)
+            return self._render(trace, request, prompt, frames=frames, seed=seed, refs=refs, stem="multi")[0]
+        return self._many(request, one)
 
     def _continue(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
         src = self.asset_path(request.source_asset_id)
