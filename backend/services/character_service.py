@@ -183,9 +183,12 @@ async def update_lora_link(db: AsyncSession, user: User, character_id: str, link
         if data.get(key) is not None:
             setattr(link, key, data[key])
     if data.get("is_keeper") is not None:
-        link.is_keeper = bool(data["is_keeper"])
-        if link.is_keeper:
+        if data["is_keeper"]:
+            # Demote the old keeper first: setting this link first and then querying autoflushes two keepers and
+            # breaks the one-keeper index (500 in the December 7, 2026 MesaAI run).
             await _clear_other_keepers(db, character.id, link.base_model, link.id)
+            await db.flush()
+        link.is_keeper = bool(data["is_keeper"])
     await db.flush()
     return _lora_payload(link, await db.get(LoRARegistry, link.lora_id))
 

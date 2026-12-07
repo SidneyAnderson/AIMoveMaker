@@ -132,14 +132,21 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
     return counts
 
 
+# Registered image models whose local runtime the image worker does not run yet (pipelines/image.py raises
+# image_runtime_unavailable). They are not offered as an explicit pick or a default until wired.
+RUNTIME_NOT_WIRED = frozenset({"minimax_h3_image"})
+
+
 def gates_pass(row: ModelRegistry | None) -> bool:
-    return bool(row) and row.is_active and row.type == "image" and row.fits_target_vram \
-        and row.license_authorization_status != "required_missing"
+    return bool(row) and row.machine_key not in RUNTIME_NOT_WIRED and row.is_active and row.type == "image" \
+        and row.fits_target_vram and row.license_authorization_status != "required_missing"
 
 
 def explicit_image_ok(row: ModelRegistry | None) -> bool:
     """An explicit pick. Unmeasured rows are allowed (the job warns). A measured fail_vram row is not."""
     if not row or not row.is_active or row.type != "image" or row.image_role == "training_base":
+        return False
+    if row.machine_key in RUNTIME_NOT_WIRED:
         return False
     if row.license_authorization_status == "required_missing":
         return False

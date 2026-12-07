@@ -74,10 +74,16 @@ async def test_keyframe_defaults_follow_gates(client, db_session, h3_profile, tm
     picked = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox", "model_id": krea.id}))
     assert picked.json()["model_id"] == krea.id
 
-    # C15-01: H3-Image is the default only when it is active, acknowledged and fits
+    # C15-01: H3-Image is the default only when it is active, acknowledged and fits -- and, since the NaughtyList
+    # run (December 7, 2026), only once its runtime is wired into the image worker (RUNTIME_NOT_WIRED). Until then a
+    # row that fits still must not become the default, because every job on it fails image_runtime_unavailable.
     h3i = await _row(db_session, "minimax_h3_image")
     h3i.fits_target_vram = True
     await db_session.commit()
+    kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox"})).json()
+    assert kf["model_id"] == (await _row(db_session, "z_image_turbo")).id
+    from backend import image_registry
+    monkeypatch.setattr(image_registry, "RUNTIME_NOT_WIRED", frozenset())
     kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox"})).json()
     assert kf["model_id"] == h3i.id
 
