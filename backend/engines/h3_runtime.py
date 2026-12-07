@@ -189,7 +189,7 @@ class H3Runtime:
                                  if getattr(self.pipe, n, None) is not None})
         self.pipe, self.workflow = new, workflow
 
-    def _ensure_text_encoder(self, headroom_gb: float = 4.0) -> None:
+    def _ensure_text_encoder(self, headroom_gb: float = 4.0, stream_all: bool = False) -> None:
         """Each render releases the text encoder (B5-05); a warm worker reloads it (mmap) for the next shot.
 
         v1.6 C16: VRAM first. The encoder goes on the card when it fits with `headroom_gb` left for activations
@@ -202,7 +202,7 @@ class H3Runtime:
         te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
         free_gb = free_vram_bytes() / GIB
         budget = get_model_manager().ram_budget_gb()
-        excess = max(0.0, te_gb - (free_gb - headroom_gb))
+        excess = te_gb if stream_all else max(0.0, te_gb - (free_gb - headroom_gb))
         if excess > budget:
             raise InsufficientMemory("h3_text_encoder", te_gb, free_gb, budget)
         te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
@@ -273,7 +273,7 @@ class H3Runtime:
         enc_stage = mm.stage("h3_text_encode", None)
         enc_row = enc_stage.__enter__()
         # Activation headroom: NVFP4 dequantization, plus the vision tokens of each Ref2VA reference.
-        headroom = 6.0 + 3.0 * len(references or []) if self.ckpts.partition == "ref2va" else 4.0
+        headroom = 10.0 + 4.0 * len(references or []) if self.ckpts.partition == "ref2va" else 4.0
         self._ensure_text_encoder(headroom)
         enc_row["placement"] = getattr(self, "te_placement", None)
         enc_row["activation_headroom_gb"] = headroom
@@ -294,20 +294,24 @@ class H3Runtime:
                         if getattr(o, "name", None)})
         try:
             call = {k: v for k, v in enc_kwargs.items() if v is not None}
+            enc, oom = None, None
             try:
                 enc = stage1(**call, output=carry)
             except RuntimeError as exc:  # torch.OutOfMemoryError, or "CUDA driver error: out of memory"
                 if "out of memory" not in str(exc).lower():
                     raise
-                # One retry with more of the encoder streamed from RAM (still inside the budget).
+                oom = str(exc)[:200]
+            if oom is not None:
+                # Outside the except block, so the traceback no longer pins the failed activations. One retry with
+                # every decoder layer streamed from RAM, which C16 allows only when the encoder fits the budget.
+                del stage1
                 _release_module(getattr(self.pipe, "text_encoder", None))
                 self.loaded_text_encoder = False
                 gc.collect()
                 torch.cuda.empty_cache()
-                headroom += 8.0
-                self._ensure_text_encoder(headroom)
+                self._ensure_text_encoder(headroom, stream_all=True)
+                enc_row["first_attempt_oom"] = oom
                 enc_row["placement"] = f"retry after OOM: {getattr(self, 'te_placement', None)}"
-                enc_row["activation_headroom_gb"] = headroom
                 stage1, blocks1 = self._sub_pipeline(lambda n: n in ENCODE_BLOCKS)
                 enc = stage1(**call, output=carry)
             del stage1

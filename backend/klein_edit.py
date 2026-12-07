@@ -210,8 +210,13 @@ def assess_likeness(before, after, face_boxes: list[dict] | None, before_asset_i
     head_before = max(int(box["height"]) for box in boxes)
     head_after = max(int(box["height"]) for box in after_boxes) if after_boxes else head_before
     similarity = min(face_similarity(_crop(before, box), _crop(after, box)) for box in boxes)
-    return review_item_edit(head_before=head_before, head_after=head_after, similarity=similarity,
-                            before_asset_id=before_asset_id, after_asset_id=after_asset_id)
+    out = review_item_edit(head_before=head_before, head_after=head_after, similarity=similarity,
+                           before_asset_id=before_asset_id, after_asset_id=after_asset_id)
+    out["measured"] = {"faces": len(boxes), "faces_after": len(after_boxes), "head_before_px": head_before,
+                       "head_after_px": head_after, "head_change": round(abs(head_after - head_before) /
+                                                                         max(1, head_before), 4),
+                       "face_similarity_min": round(float(similarity), 4)}
+    return out
 
 
 def review_item_edit(*, head_before: float, head_after: float, similarity: float,

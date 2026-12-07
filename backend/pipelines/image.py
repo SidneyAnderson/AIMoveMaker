@@ -104,8 +104,37 @@ def model_family(model_path: str) -> str:
 ACTIVATION_HEADROOM_GB = 4.0
 
 
-def component_sizes_gb(model_path: str) -> dict[str, float]:
-    """On-disk size of each component folder's weights, in GiB (a planning number, not a measurement)."""
+_DTYPE_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1,
+                "F8_E4M3": 1, "F8_E5M2": 1, "BOOL": 1}
+
+
+def _safetensors_bytes(path: Path, float_bytes: int | None) -> int:
+    """Bytes the tensors in one file take once loaded; floating tensors are counted at `float_bytes` (the load dtype)
+    when given. Falls back to the file size when the header cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            header = json.loads(f.read(n))
+    except Exception:  # noqa: BLE001
+        return path.stat().st_size
+    total = 0
+    for name, meta in header.items():
+        if name == "__metadata__":
+            continue
+        numel = 1
+        for d in meta.get("shape", []):
+            numel *= int(d)
+        dt = meta.get("dtype", "F32")
+        size = _DTYPE_BYTES.get(dt, 2)
+        if float_bytes and dt in ("F64", "F32", "F16", "BF16"):
+            size = float_bytes
+        total += numel * size
+    return total
+
+
+def component_sizes_gb(model_path: str, float_bytes: int | None = 2) -> dict[str, float]:
+    """Size of each component's weights once loaded (floats in bf16 by default), in GiB. A planning number, not a
+    measurement: an fp32 checkpoint loaded in bf16 needs half its file size."""
     sizes: dict[str, float] = {}
     root = Path(model_path)
     if not root.is_dir():
@@ -113,7 +142,7 @@ def component_sizes_gb(model_path: str) -> dict[str, float]:
     for sub in root.iterdir():
         if not sub.is_dir():
             continue
-        total = sum(f.stat().st_size for f in sub.glob("*.safetensors"))
+        total = sum(_safetensors_bytes(f, float_bytes) for f in sub.glob("*.safetensors"))
         if total:
             sizes[sub.name] = total / 1024**3
     return sizes

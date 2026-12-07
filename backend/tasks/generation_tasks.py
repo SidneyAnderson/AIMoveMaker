@@ -362,7 +362,8 @@ def _finish_klein_item_edit(result, klein: dict):
     klein["decision"] = decision
     trace = dict(klein["trace"])
     trace.update({"auto_accept": decision["auto_accept"], "show_both_versions": decision["show_both_versions"],
-                  "likeness_reasons": decision["reasons"], "versions": decision["versions"]})
+                  "likeness_reasons": decision["reasons"], "versions": decision["versions"],
+                  "likeness_measured": decision.get("measured")})
     with _sync_session() as session:
         keyframe = session.get(Keyframe, klein["keyframe_id"]) if klein.get("keyframe_id") else None
         if keyframe is not None:

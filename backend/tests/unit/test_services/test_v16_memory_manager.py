@@ -156,3 +156,19 @@ def test_flux_whole_pipeline_on_a_bigger_card(monkeypatch):
     mm = ModelManager()
     mm.start_job()
     assert ImagePipeline()._flux_mode("/m/flux", FLUX_SIZES, mm) == "resident"
+
+
+def test_component_sizes_count_floats_at_the_load_dtype(tmp_path):
+    import json as _json
+    import struct
+
+    from backend.pipelines.image import component_sizes_gb
+
+    sub = tmp_path / "transformer"
+    sub.mkdir()
+    header = _json.dumps({"w": {"dtype": "F32", "shape": [1024, 1024], "data_offsets": [0, 4 * 1024 * 1024]},
+                          "q": {"dtype": "U8", "shape": [1024], "data_offsets": [0, 1024]}}).encode()
+    (sub / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
+    gib = 1024**3
+    assert component_sizes_gb(str(tmp_path))["transformer"] * gib == 2 * 1024 * 1024 + 1024  # F32 counted as bf16
+    assert component_sizes_gb(str(tmp_path), None)["transformer"] * gib == 4 * 1024 * 1024 + 1024
