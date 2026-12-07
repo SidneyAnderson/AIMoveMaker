@@ -7,7 +7,7 @@ Movie Maker Layers: FLUX Character Stills, Identity Pass, and Resolution Whiteli
 | Version | 1.6. Amends Addendum v1.5, which amends Addendum v1.4 and PRD v1.0 |
 | Status | Approved by the owner December 6, 2026. Not built yet |
 | Date | December 6, 2026 |
-| Changelog | v1.6 (December 6, 2026): The owner approved FLUX.1 Dev as the text-to-image model for character stills, with H3 as the movie builder ("incorporate Flux as a text to image prompt while H3 as the movie maker builder"; "We are using flux loras to create the likeness for many characters"). He confirmed the FLUX license is fine for his use and asked for a Diffusers path for the Krea 2 identity edit that Producer used, and for a hard resolution limit per model ("a hard limit is resolution that the models can support as options in the app"). This amendment adds the `flux1_dev` row, a Character registry, per-job LoRA adapters, a face detail pass, per-model resolution whitelists, multi-character Ref2VA routing, and a GPU-process preflight. Later on December 6, 2026 the owner settled the four open build decisions (Section C13): drop the three-seed H3 preview; automatically migrate 1024x576 projects to 1344x768 and flag old renders for re-render without silently upscaling them; keep the current FL2VA default for multi-character shots until Ref2VA is measured at 1344x768; confirm the Krea 2 Community License fits and keep FLUX.1 Dev inpaint as the default face fix, with the V2 LoRA excluded. The same day he clarified Klein item edits (Section C14): FLUX 3 Image Klein adds and removes items on a character still after FLUX.1 Dev and the character LoRA have made it; Klein does not load those LoRAs; the face detail pass stays a separate operation; a protect-faces mask is on by default; a failed head-size or face-similarity check blocks auto-accept and keeps both versions; Klein stills use the C6 crop onto the project canvas. |
+| Changelog | v1.6 (December 6, 2026): The owner approved FLUX.1 Dev as the text-to-image model for character stills, with H3 as the movie builder ("incorporate Flux as a text to image prompt while H3 as the movie maker builder"; "We are using flux loras to create the likeness for many characters"). He confirmed the FLUX license is fine for his use and asked for a Diffusers path for the Krea 2 identity edit that Producer used, and for a hard resolution limit per model ("a hard limit is resolution that the models can support as options in the app"). This amendment adds the `flux1_dev` row, a Character registry, per-job LoRA adapters, a face detail pass, per-model resolution whitelists, multi-character Ref2VA routing, and a GPU-process preflight. Later on December 6, 2026 the owner settled the four open build decisions (Section C13): drop the three-seed H3 preview; automatically migrate 1024x576 projects to 1344x768 and flag old renders for re-render without silently upscaling them; keep the current FL2VA default for multi-character shots until Ref2VA is measured at 1344x768; confirm the Krea 2 Community License fits and keep FLUX.1 Dev inpaint as the default face fix, with the V2 LoRA excluded. The same day he clarified Klein item edits (Section C14): FLUX 3 Image Klein adds and removes items on a character still after FLUX.1 Dev and the character LoRA have made it; Klein does not load those LoRAs; the face detail pass stays a separate operation; a protect-faces mask is on by default; a failed head-size or face-similarity check blocks auto-accept and keeps both versions; Klein stills use the C6 crop onto the project canvas. During the first real-GPU test run on MesaAI (December 6, 2026) the owner directed that FLUX.1 Dev is used only for stills of Characters with a FLUX LoRA and that other text-to-image work uses MiniMax-H3-Image when available, otherwise Z-Image Turbo (Section C15), and that GPU jobs stage their models and keep CPU-side use within 50% of available system RAM (Section C16). |
 | Classification | Independent Project. Confidential |
 | Intended Reader | AI Build Agent + Engineering Team |
 | Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md` |
@@ -272,7 +272,8 @@ Estimate: 9 to 14 working days (estimate), excluding the owner's review time for
 | Krea 2 Community License and V2 LoRA (C5-02, C13-04) | Decided December 6, 2026: the Community License fits; Krea 2 stays Admin-acknowledged; V2 stays excluded |
 | Krea Route A enablement (C5-02) | Still waiting: the unmerged Diffusers reference-image path (PR #14370) must land or be vendored, then compared with Producer's results. Route B stays the default until then |
 | Training size of the owner's FLUX character LoRAs | Unknown (BasedLabs/fal files carry no metadata). 1344x768 worked for Producer |
-| 1344x768 VRAM fit in this app (C6-07) | Unmeasured. Required before 1344x768 is `is_verified` and before the Ref2VA multi-character gate can open |
+| 1344x768 VRAM fit in this app (C6-07) | Partly measured December 6, 2026 on MesaAI (`PRD/results/v1.6_GPU_Test_Run_2026-12-06.md`): FL2VA fits (124 frames, turbo4, 28.52 GB torch peak, 459 s); Ref2VA with two portraits does not fit (encoder fits with layer streaming, denoise runs out of memory at 29.9 GiB). Four and six references, the continuation and the three-LoRA case are still unmeasured, so 1344x768 stays not `is_verified` and the Ref2VA gate stays closed |
+| FLUX.1 Dev in this app (C1-06) | Measured December 6, 2026: 1344x768, 28 steps, guidance 3.5, one LoRA. 25.38 GiB torch peak; about 15 s per still; warm job of four candidates 64 s (resident mode) or about 227 s (staged mode); no LoRA bleed between characters |
 
 # Section C13: Owner Decisions (December 6, 2026)
 
@@ -299,6 +300,45 @@ C14-02. The face detail pass (C5, FLUX.1 Dev inpaint by default) is a separate o
 C14-03. A Klein edit on a still that has Characters in it must keep each likeness intact. The protect-faces mask is optional and on by default. It excludes the detected face boxes from the editable region. After the edit, run the C5-01 head-size check and a face-similarity check against the pre-edit faces. If either check fails, block auto-accept and show both versions.
 
 C14-04. Klein runs at its own whitelisted sizes. Map them to the project canvas with the C6 crop rule. A 1344x768 project uses 1360x768, center-cropped 8 pixels from each side.
+
+---
+
+# Section C15: Owner Direction, Text-to-Image Routing (December 6, 2026)
+
+Recorded during the first real-GPU test run on MesaAI. The owner's words: "Flux is used because of the LoRAs not because it is a great image render. If we simply need text to image prompt, I prefer to use Z-Turbo or better MiniMax when possible."
+
+C15-01. FLUX.1 Dev (`flux1_dev`) is used only for a keyframe that names a Character with a FLUX keeper LoRA (C2, C4). It is not the general text-to-image model.
+
+C15-02. Every other text-to-image job (plates, establishing shots, props, any keyframe with no named Character) uses, in order: `minimax_h3_image` when it is installed, its license is acknowledged and its Phase 0 gates pass; otherwise `z_image_turbo`. The global default image model (`WorkflowProfile.default_image_model_key` for `h3_default`, and `GLOBAL_T2I_DEFAULT` in `backend/image_registry.py`) is `z_image_turbo`. Migration `b3f1c7e9d215` moves `h3_default` from `krea_2_turbo` to `z_image_turbo`.
+
+C15-03. `krea_2_turbo` stays an optional, Admin-acknowledged model. An acknowledgement makes it selectable; it never makes it the default or a fallback.
+
+C15-04. FLUX 3 Image Klein (`flux_3_image_klein`) stays the default for image edits (C14).
+
+C15-05. MiniMax-H3-Image sizes come from its model card Sizes table (16 MP class): 4096x4096, 4736x3552, 3552x4736, 5024x3360, 3360x5024, 5472x3072, 3072x5472, 6272x2688 (working range about 4 to 20 MP). A 1344x768 project maps to 5472x3072 and is downscaled by the C6-05 rule. Status on MesaAI December 6, 2026: the weights are present, but Phase 0 recorded `fail_vram` (30.71 GB at 1920x1088, NVFP4) and the app has no runtime wired for it, so plates fall back to `z_image_turbo` and a direct request fails with `image_runtime_unavailable`.
+
+---
+
+# Section C16: Owner Direction, Staged Memory Management (December 6, 2026)
+
+The owner's words: "You need to manage the memory in a node execution. We can't take all the system RAM because a VRAM model won't fit onto the 5090. Much like how ComfyUI does it, it needs to stage accordingly. Some system RAM, 50% of what is available, can be used."
+
+C16-01. Staged execution. A GPU job runs as stages (for example FLUX: text encode, then transformer load, then denoise and decode). Each stage loads only the components it needs and frees them (release tensors, `gc.collect()`, `torch.cuda.empty_cache()`) before the next stage. One shared model manager per worker process (`backend/model_manager.py`) keeps at most one resident model group; loading another group releases the first. Large pipelines are never resident together, and the image pipeline is unloaded before H3 loads and the reverse.
+
+C16-02. RAM budget. CPU-side staging and offload MUST stay within `MM_SYSTEM_RAM_BUDGET_FRACTION` of the RAM available at job start (`psutil.virtual_memory().available`, which under WSL 2 is the VM's own figure). Default and maximum 0.5; an Admin may raise it (up to 0.9) only by also setting `MM_SYSTEM_RAM_BUDGET_ADMIN_RAISED`. On MesaAI the WSL VM has 50 GB with about 43 GB available, so the budget is about 21.5 GB.
+
+C16-03. VRAM first. A stage whose components fit in free VRAM (less 2 GB headroom) is loaded straight onto the GPU from the memory-mapped safetensors (`device_map="cuda"`), never staged as a full copy in RAM. Only the components that do not fit are offloaded (layer-streamed from RAM), and only if they fit the RAM budget. A stage that fits neither fails before loading with `insufficient_memory`, naming the stage, the size, free VRAM and the budget. The app does not rely on swap.
+
+C16-04. Workers start with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (set in `start.sh` and `backend/celery_app.py`). Without it a few MB left inside a large CUDA block (the cuBLAS workspace) kept 8.9 GiB of the freed T5 encoder reserved, and the FLUX transformer stage failed with `insufficient_memory` (measured on MesaAI, December 6, 2026).
+
+C16-05. Preflight before each stage: the C8 foreign-process check, free VRAM, and the RAM budget. Each stage is recorded into the job's `route_trace.stages` with its placement, wall time, peak RAM used since job start, RAM delta in the stage, and peak reserved and allocated VRAM; a stage that went over the budget is flagged `ram_budget_exceeded`.
+
+C16-06. Per model:
+- FLUX.1 Dev, resident mode (used when the transformer and VAE fit on the card and only the text encoders spill within the budget, as on the 5090): transformer, VAE and CLIP-L stay on the GPU between jobs; T5-XXL (about 9.1 GB) stays in RAM and is layer-streamed to the card for each encode; the prompt is encoded once per job and the character LoRA is attached per job. Measured: a warm job of four candidates takes 64 s, about 10 GB of RAM.
+- FLUX.1 Dev, staged mode (fallback when resident does not fit): CLIP-L and T5-XXL on the GPU, encode, free; then transformer and VAE (about 22.3 GB) on the GPU, attach the LoRA, denoise and decode each candidate. Measured: about 227 s per job, about 1.5 GB of RAM. Both modes give pixel-identical stills. Full-pipeline CPU offload (about 33 GB in RAM) is never used because it exceeds the budget.
+- Component sizes are planned at the load dtype from the safetensors headers (an fp32 file loaded in bf16 counts at half its size).
+- Z-Image Turbo, Krea 2 Turbo, Klein: whole pipeline on the GPU when it fits; otherwise only the excess components are group-offloaded within the budget.
+- MiniMax-H3: the transformer is released, not parked in RAM, while the text encoder runs. The encoder goes on the GPU when it fits with activation headroom (4 GB; Ref2VA 10 GB plus 4 GB per reference); otherwise only its last decoder layers are layer-streamed from RAM within the budget, without a pinned copy. After an out-of-memory error the encode is retried once with every decoder layer streamed, if that fits the budget. The transformer is then reloaded from its memory-mapped checkpoint and the LoRAs are re-attached. An out-of-memory failure is reported as `insufficient_vram`.
 
 ---
 

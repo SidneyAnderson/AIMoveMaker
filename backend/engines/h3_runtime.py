@@ -13,6 +13,7 @@ Used by the Import Model safety gate (Phase 2, a short render) and the H3 adapte
 worker venv (.venvs/h3); torch, diffusers and modelopt are imported lazily.
 """
 import gc
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -75,6 +76,52 @@ def _release_module(module) -> None:
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
 
+def _place_split(model, excess_gb: float) -> int:
+    """Put `model` on the GPU except the last decoder layers holding about `excess_gb`, which are layer-streamed
+    from RAM (group offload, no pinned copy). Returns how many layers were offloaded."""
+    import torch
+    from diffusers.hooks import apply_group_offloading
+
+    if excess_gb <= 0:
+        model.to("cuda")
+        return 0
+    lists = [m for m in model.modules() if isinstance(m, torch.nn.ModuleList) and len(m) > 4]
+    layers = max(lists, key=lambda ml: sum(p.numel() * p.element_size() for p in ml.parameters()))
+    chosen, total = [], 0.0
+    for layer in reversed(layers):
+        if total >= excess_gb:
+            break
+        chosen.append(layer)
+        total += sum(p.numel() * p.element_size() for p in layer.parameters()) / 1024**3
+    ids = {id(m) for m in chosen}
+    for layer in chosen:
+        apply_group_offloading(layer, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                               offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+    for name, child in model.named_children():
+        _to_cuda_except(child, ids)
+    return len(chosen)
+
+
+def _to_cuda_except(module, skip_ids: set) -> None:
+    import torch
+
+    if id(module) in skip_ids:
+        return
+    if isinstance(module, torch.nn.ModuleList) and any(id(m) in skip_ids for m in module):
+        for m in module:
+            _to_cuda_except(m, skip_ids)
+        return
+    if any(id(m) in skip_ids for m in module.modules()):
+        for child in module.children():
+            _to_cuda_except(child, skip_ids)
+        for p in module.parameters(recurse=False):
+            p.data = p.data.to("cuda")
+        for b_name, b in module.named_buffers(recurse=False):
+            module._buffers[b_name] = b.to("cuda")
+        return
+    module.to("cuda")
+
+
 class H3Runtime:
     def __init__(self, ckpts: H3Checkpoints):
         if ckpts.partition not in WORKFLOW_FOR_PARTITION:
@@ -97,23 +144,35 @@ class H3Runtime:
         pipe = ModularPipeline.from_pretrained(c.model_dir, workflow=self.workflow)
         names = [n for n in pipe.pretrained_component_names if n not in ("text_encoder", tr_name)]
         pipe.load_components(names=names, dtype=torch.bfloat16)
-        pipe.update_components(text_encoder=load_modelopt_component(
-            c.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration", c.text_encoder_ckpt))
-        pipe.update_components(**{tr_name: load_modelopt_component(
-            c.model_dir, tr_name, "MiniMaxH3Transformer3DModel", c.transformer_ckpt)})
+        # v1.6 C16: neither the text encoder nor the transformer is loaded here. render() stages them: text encoder
+        # (encode, free), then the transformer from its mmap'd checkpoint. They are never resident together.
         offload = dict(onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
                        offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
         for name in pipe.component_names:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
-            if name in ("text_encoder", "vae"):
+            if name == "vae":
                 apply_group_offloading(module, **offload)
             else:  # transformer partition, audio_vae
                 module.to("cuda")
         self.pipe = pipe
-        self.loaded_text_encoder = True
+        self.loaded_text_encoder = False
+        self.transformer_resident = False
+        self.lora_specs: list[tuple[str, float]] = []
         return time.time() - t0
+
+    def _reload_transformer(self) -> None:
+        """Stream the NVFP4 transformer back onto the card from its mmap'd checkpoint and re-attach the LoRAs."""
+        c = self.ckpts
+        tr_name = TRANSFORMER_FOR_PARTITION[c.partition]
+        model = load_modelopt_component(c.model_dir, tr_name, "MiniMaxH3Transformer3DModel", c.transformer_ckpt)
+        model.to("cuda")
+        self.pipe.update_components(**{tr_name: model})
+        self.transformer_resident = True
+        specs, self.lora_names = list(getattr(self, "lora_specs", []) or []), []
+        if specs:
+            self.set_loras(specs)
 
     @property
     def transformer(self):
@@ -130,17 +189,26 @@ class H3Runtime:
                                  if getattr(self.pipe, n, None) is not None})
         self.pipe, self.workflow = new, workflow
 
-    def _ensure_text_encoder(self) -> None:
-        """Each render releases the text encoder (B5-05); a warm worker reloads it (mmap) for the next shot."""
+    def _ensure_text_encoder(self, headroom_gb: float = 4.0, stream_all: bool = False) -> None:
+        """Each render releases the text encoder (B5-05); a warm worker reloads it (mmap) for the next shot.
+
+        v1.6 C16: VRAM first. The encoder goes on the card when it fits with `headroom_gb` left for activations
+        (NVFP4 dequantization and, for Ref2VA, the vision tokens of every reference). Otherwise only the tail of its
+        decoder layers is layer-streamed from RAM, and only within the RAM budget."""
         if self.loaded_text_encoder:
             return
-        import torch
-        from diffusers.hooks import apply_group_offloading
+        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, get_model_manager
 
+        te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
+        free_gb = free_vram_bytes() / GIB
+        budget = get_model_manager().ram_budget_gb()
+        excess = te_gb if stream_all else max(0.0, te_gb - (free_gb - headroom_gb))
+        if excess > budget:
+            raise InsufficientMemory("h3_text_encoder", te_gb, free_gb, budget)
         te = load_modelopt_component(self.ckpts.model_dir, "text_encoder", "Qwen3VLForConditionalGeneration",
                                      self.ckpts.text_encoder_ckpt)
-        apply_group_offloading(te, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                               offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+        offloaded = _place_split(te, excess)
+        self.te_placement = "gpu" if not offloaded else f"split ({offloaded} layers streamed, {excess:.1f} GB)"
         self.pipe.update_components(text_encoder=te)
         self.loaded_text_encoder = True
 
@@ -154,8 +222,9 @@ class H3Runtime:
         if self.lora_names:
             self.pipe.delete_adapters(self.lora_names)
             self.lora_names = []
-        if not loras:
-            return {}
+        self.lora_specs = list(loras or [])
+        if not loras or not getattr(self, "transformer_resident", True):
+            return {}  # attached (and counted) when render() loads the transformer
         ref = self.ckpts.partition == "ref2va"
         layers = {}
         for i, (path, scale) in enumerate(loras):
@@ -189,10 +258,25 @@ class H3Runtime:
 
         if self.pipe is None:
             raise RuntimeError("load() first")
+        from backend.model_manager import get_model_manager
+
+        mm = get_model_manager()
         if self.ckpts.partition == "fl2va":
             self.use_workflow("fl2va" if (first_frame is not None or last_frame is not None) else "t2va")
-        self._ensure_text_encoder()
         notes = []
+        # v1.6 C16: free the transformer (not parked in RAM), then load the text encoder for its own stage.
+        if getattr(self, "transformer_resident", False):
+            _release_module(self.transformer)
+            self.transformer_resident = False
+            gc.collect()
+            torch.cuda.empty_cache()
+        enc_stage = mm.stage("h3_text_encode", None)
+        enc_row = enc_stage.__enter__()
+        # Activation headroom: NVFP4 dequantization, plus the vision tokens of each Ref2VA reference.
+        headroom = 10.0 + 4.0 * len(references or []) if self.ckpts.partition == "ref2va" else 4.0
+        self._ensure_text_encoder(headroom)
+        enc_row["placement"] = getattr(self, "te_placement", None)
+        enc_row["activation_headroom_gb"] = headroom
         t0 = time.time()
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -208,28 +292,51 @@ class H3Runtime:
         stage1, blocks1 = self._sub_pipeline(lambda n: n in ENCODE_BLOCKS)
         carry = sorted({o.name for b in blocks1.sub_blocks.values() for o in getattr(b, "intermediate_outputs", [])
                         if getattr(o, "name", None)})
-        # Park the transformer in RAM while encoding (B5-05).
-        self.transformer.to("cpu")
-        gc.collect()
-        torch.cuda.empty_cache()
-        enc = stage1(**{k: v for k, v in enc_kwargs.items() if v is not None}, output=carry)
-        del stage1
-        peak_res, peak_alloc = torch.cuda.max_memory_reserved(), torch.cuda.max_memory_allocated()
-        _release_module(getattr(self.pipe, "text_encoder", None))
-        self.loaded_text_encoder = False
-        gc.collect()
-        torch.cuda.empty_cache()
-        self.transformer.to("cuda")
-        torch.cuda.synchronize()
+        try:
+            call = {k: v for k, v in enc_kwargs.items() if v is not None}
+            enc, oom = None, None
+            try:
+                enc = stage1(**call, output=carry)
+            except RuntimeError as exc:  # torch.OutOfMemoryError, or "CUDA driver error: out of memory"
+                if "out of memory" not in str(exc).lower():
+                    raise
+                oom = str(exc)[:200]
+            if oom is not None:
+                # Outside the except block, so the traceback no longer pins the failed activations. One retry with
+                # every decoder layer streamed from RAM, which C16 allows only when the encoder fits the budget.
+                del stage1
+                _release_module(getattr(self.pipe, "text_encoder", None))
+                self.loaded_text_encoder = False
+                gc.collect()
+                torch.cuda.empty_cache()
+                self._ensure_text_encoder(headroom, stream_all=True)
+                enc_row["first_attempt_oom"] = oom
+                enc_row["placement"] = f"retry after OOM: {getattr(self, 'te_placement', None)}"
+                stage1, blocks1 = self._sub_pipeline(lambda n: n in ENCODE_BLOCKS)
+                enc = stage1(**call, output=carry)
+            del stage1
+            peak_res, peak_alloc = torch.cuda.max_memory_reserved(), torch.cuda.max_memory_allocated()
+            _release_module(getattr(self.pipe, "text_encoder", None))
+            self.loaded_text_encoder = False
+        finally:
+            enc_stage.__exit__(None, None, None)
+        with mm.stage("h3_load_transformer", None):
+            self._reload_transformer()
+            torch.cuda.synchronize()
         notes.append(f"encode peak reserved {peak_res / 1e9:.2f} GB")
+        den_stage = mm.stage("h3_denoise_decode", None, release_after=False)
+        den_stage.__enter__()
 
         rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
         rest_kwargs = {k: enc[k] for k in carry if k in enc}
         for k, v in size.items():
             rest_kwargs.setdefault(k, v)
-        res = rest(**rest_kwargs, num_inference_steps=steps, generator=torch.Generator("cpu").manual_seed(seed),
-                   output=["videos", "audio", "sampling_rate"])
-        torch.cuda.synchronize()
+        try:
+            res = rest(**rest_kwargs, num_inference_steps=steps, generator=torch.Generator("cpu").manual_seed(seed),
+                       output=["videos", "audio", "sampling_rate"])
+            torch.cuda.synchronize()
+        finally:
+            den_stage.__exit__(None, None, None)
         peak_res = max(peak_res, torch.cuda.max_memory_reserved())
         peak_alloc = max(peak_alloc, torch.cuda.max_memory_allocated())
         videos = res["videos"]
@@ -270,6 +377,7 @@ class H3Runtime:
                     _release_module(module)
         self.lora_names = []
         self.loaded_text_encoder = False
+        self.transformer_resident = False
         del pipe
         gc.collect()
         torch.cuda.synchronize()

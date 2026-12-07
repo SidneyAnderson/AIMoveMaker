@@ -38,11 +38,50 @@ def parse_compute_apps(text: str) -> list[GpuApp]:
         if len(parts) < 3:
             continue
         try:
-            pid, name, mem = int(parts[0]), parts[1], int(float(parts[2]))
+            pid, name = int(parts[0]), parts[1]
         except ValueError:
             continue
+        try:
+            mem = int(float(parts[2]))
+        except ValueError:
+            # WSL 2 (and Windows WDDM) report "[N/A]" for per-process memory. Keep the row as unknown (-1):
+            # dropping it made the preflight blind to ComfyUI holding 25 GB on the owner's PC (Dec 6, 2026).
+            mem = UNKNOWN_MIB
         apps.append(GpuApp(pid=pid, process_name=name, used_memory_mib=mem))
     return apps
+
+
+UNKNOWN_MIB = -1
+
+
+def query_card_used_mib(runner=None) -> int | None:
+    """Total memory in use on GPU 0 (`nvidia-smi --query-gpu=memory.used`). None when unavailable."""
+    if runner is None:
+        def runner():
+            try:
+                out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                                     capture_output=True, text=True, timeout=10, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                return ""
+            return out.stdout or ""
+    text = (runner() or "").strip().splitlines()
+    try:
+        return int(float(text[0].strip()))
+    except (IndexError, ValueError):
+        return None
+
+
+def own_reserved_mib() -> int:
+    """Memory this process holds through torch (0 when torch or CUDA is not initialised)."""
+    try:
+        import sys
+
+        torch = sys.modules.get("torch")
+        if torch is None or not torch.cuda.is_initialized():
+            return 0
+        return int(torch.cuda.memory_reserved() / 1024**2)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def query_compute_apps(runner=None) -> list[GpuApp]:
@@ -69,21 +108,48 @@ def foreign_processes(apps: list[GpuApp], *, limit_gb: float, own_pids: set[int]
     for app in apps:
         if app.pid in own:
             continue
+        if app.used_memory_mib == UNKNOWN_MIB:
+            continue  # handled by the card-total estimate in check_gpu_preflight
         if app.used_memory_mib > limit_mib:
             found.append({"pid": app.pid, "process_name": app.process_name,
                           "used_memory_mib": app.used_memory_mib})
     return found
 
 
-def check_gpu_preflight(runner=None, *, limit_gb: float | None = None, own_pids: set[int] | None = None) -> list[dict]:
+def check_gpu_preflight(runner=None, *, limit_gb: float | None = None, own_pids: set[int] | None = None,
+                        card_used_mib: int | None = None) -> list[dict]:
     """Raise GpuBusyExternal when a foreign process is over the limit. Returns [] when the card is clear."""
     from backend.config import get_settings
 
-    limit = get_settings().GPU_FOREIGN_PROCESS_LIMIT_GB if limit_gb is None else limit_gb
-    offenders = foreign_processes(query_compute_apps(runner), limit_gb=limit, own_pids=own_pids)
+    settings = get_settings()
+    limit = settings.GPU_FOREIGN_PROCESS_LIMIT_GB if limit_gb is None else limit_gb
+    apps = query_compute_apps(runner)
+    offenders = foreign_processes(apps, limit_gb=limit, own_pids=own_pids)
+    own = own_pids if own_pids is not None else {os.getpid()}
+    unknown = [a for a in apps if a.used_memory_mib == UNKNOWN_MIB and a.pid not in own]
+    if not offenders and unknown:
+        offenders = unknown_memory_offenders(unknown, card_used_mib if card_used_mib is not None
+                                             else query_card_used_mib(), own_mib=own_reserved_mib(),
+                                             limit_gb=limit, host_reserved_gb=settings.GPU_HOST_RESERVED_GB)
     if offenders:
         raise GpuBusyExternal(offenders)
     return offenders
+
+
+def unknown_memory_offenders(unknown: list[GpuApp], card_used_mib: int | None, *, own_mib: int, limit_gb: float,
+                             host_reserved_gb: float) -> list[dict]:
+    """Per-process memory is hidden (WSL 2): estimate what other processes hold from the card total.
+
+    card used - this process - the desktop/compositor allowance (GPU_HOST_RESERVED_GB). When that is over the
+    limit, every process with hidden memory is named, with the estimate shared between them.
+    """
+    if card_used_mib is None or not unknown:
+        return []
+    foreign = card_used_mib - own_mib - int(host_reserved_gb * 1024)
+    if foreign <= limit_gb * 1024:
+        return []
+    return [{"pid": a.pid, "process_name": a.process_name or "unknown",
+             "used_memory_mib": int(foreign / len(unknown)), "estimated": True} for a in unknown]
 
 
 def slow_weight_warning(path: str | None) -> str | None:

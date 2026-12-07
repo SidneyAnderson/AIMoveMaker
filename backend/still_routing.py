@@ -1,13 +1,16 @@
 """Keyframe still routing and FLUX character-still defaults (v1.6 C1, C4, C9).
 
-Named characters with a FLUX.1 Dev keeper LoRA use flux1_dev. Plates stay on Krea 2. Z-Image is the
-fallback when Krea is not live. Klein does edits. flux1_dev is never the global default.
+Named characters with a FLUX.1 Dev keeper LoRA use flux1_dev. Every other text-to-image still (plates,
+backgrounds, props, non-character shots) uses MiniMax-H3-Image when it is installed, acknowledged and fits, else
+Z-Image Turbo (v1.6 C15, owner decision December 6, 2026). Krea 2 Turbo is an optional Admin-acknowledged pick, not a
+default. Klein does edits. flux1_dev is never the global default.
 """
 from __future__ import annotations
 
 FLUX_KEY = "flux1_dev"
 FLUX_BASE = "FLUX.1 Dev"
-KREA_KEY = "krea_2_turbo"
+KREA_KEY = "krea_2_turbo"  # optional (C15-04)
+H3_IMAGE_KEY = "minimax_h3_image"
 ZIMAGE_KEY = "z_image_turbo"
 KLEIN_KEY = "flux_3_image_klein"
 
@@ -95,13 +98,13 @@ class StackLimit(Exception):
 
 
 def preferred_model_key(*, is_edit: bool, characters: list[dict] | None) -> str:
-    """Routing intent. The live default still has to pass its own gates (Krea, else Z-Image)."""
+    """Routing intent. The live default still has to pass its own gates (MiniMax-H3-Image, else Z-Image, C15)."""
     characters = characters or []
     if any(keeper_flux_lora(c) for c in characters):
         return FLUX_KEY
     if is_edit:
         return KLEIN_KEY
-    return KREA_KEY
+    return H3_IMAGE_KEY
 
 
 def plan_flux_character_still(
@@ -187,10 +190,10 @@ def plan_flux_character_still(
 
 
 def plan_plate_or_edit(*, is_edit: bool, canvas_w: int, canvas_h: int, machine_key: str | None = None) -> dict:
-    """Krea (or the caller's live model) for plates, Klein for edits, with the C6-05 mapping recorded."""
+    """The caller's live model (else MiniMax-H3-Image, C15) for plates, Klein for edits, with the C6-05 mapping."""
     from backend.resolutions import map_still_to_canvas
 
-    key = machine_key or (KLEIN_KEY if is_edit else KREA_KEY)
+    key = machine_key or (KLEIN_KEY if is_edit else H3_IMAGE_KEY)
     mapped = map_still_to_canvas(key, canvas_w, canvas_h)
     if mapped is None and not is_edit:
         key = ZIMAGE_KEY

@@ -174,6 +174,12 @@ class H3Worker:
             self.metrics["warm"] = True
             return _WARM["rt"]
         left = unload_warm()  # B4-02: one partition on the card at a time
+        try:  # image jobs share this worker (v1.6 test run): drop a warm image pipeline before H3 loads
+            from backend.pipelines.image import get_image_pipeline
+
+            get_image_pipeline().unload()
+        except Exception:  # noqa: BLE001
+            pass
         if left is not None:
             self.metrics["swap_left_gb"] = left
         factory = self.ctx.runtime_factory

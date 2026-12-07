@@ -161,6 +161,46 @@ async def _create_family_video_job(db: AsyncSession, user_id: str, data: dict) -
 
 
 IMAGE_JOB_TYPES = {"image_generation", "inpaint", "outpaint"}
+# Image jobs run in the gpu_h3 worker: it is the venv on the pinned diffusers 0.43.0 with peft (v1.4 IMG-13).
+# The app venv's diffusers 0.33 has no Z-Image, Krea 2, FLUX 3 Klein or MiniMax-H3-Image pipelines and no peft,
+# so a FLUX character LoRA could not load there (found in the December 6, 2026 GPU test run).
+IMAGE_JOB_QUEUE = "gpu_h3"
+
+# Per-model sampling defaults for a keyframe still (vendor examples; FLUX per v1.6 C9).
+IMAGE_MODEL_DEFAULTS = {
+    "flux1_dev": {"steps": 28, "cfg_scale": 3.5},
+    "z_image_turbo": {"steps": 8, "cfg_scale": 0.0},
+    "krea_2_turbo": {"steps": 8, "cfg_scale": 0.0},
+    "flux_3_image_klein": {"steps": 16, "cfg_scale": 1.0},
+    "minimax_h3_image": {"steps": 6, "cfg_scale": 1.0},
+}
+
+
+def keyframe_exec_params(keyframe, model, *, prompt: str, width: int, height: int, route_trace: dict | None,
+                         lora_stack: list[dict] | None = None, seeds: list[int] | None = None,
+                         variation_count: int | None = None, mode: str = "t2i") -> dict:
+    """What the image worker needs to run a keyframe still. Not stored on the Job row (no such columns)."""
+    key = getattr(model, "machine_key", None) or ""
+    defaults = IMAGE_MODEL_DEFAULTS.get(key, {})
+    params = dict(keyframe.params or {})
+    seed = seeds[0] if seeds else keyframe.seed
+    return {
+        "model_path": getattr(model, "storage_path", None) or "",
+        "machine_key": key,
+        "mode": mode,
+        "positive_prompt": prompt,
+        "negative_prompt": "" if key in IMAGE_MODEL_DEFAULTS else (keyframe.negative_prompt or ""),
+        "width": int(width),
+        "height": int(height),
+        "steps": int(params.get("steps") or defaults.get("steps") or 30),
+        "cfg_scale": float(params.get("guidance") if params.get("guidance") is not None
+                           else defaults.get("cfg_scale", 7.0)),
+        "seed": seed if seed is not None else -1,
+        "seed_mode": "variation" if seeds else (keyframe.seed_mode or "random"),
+        "variation_count": int(variation_count or keyframe.variation_count or 1),
+        "lora_stack": list(lora_stack or []),
+        "route_trace": route_trace or {},
+    }
 
 
 async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, height: int | None) -> None:
@@ -218,12 +258,18 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
         keyframe.params = {**params, "width": plan["width"], "height": plan["height"],
                            "steps": plan["steps"], "guidance": plan["guidance"], "cfg": plan["cfg"],
                            "resize": plan.get("resize")}
+        data["_exec"] = keyframe_exec_params(
+            keyframe, flux, prompt=plan["prompt"], width=plan["width"], height=plan["height"],
+            route_trace=plan["route_trace"], lora_stack=plan["lora_stack"], seeds=plan["seeds"],
+            variation_count=plan["variation_count"])
         return
-    if width and height and keyframe.model_id and project is not None:
+    if keyframe.model_id and project is not None:
         model = await db.get(ModelRegistry, keyframe.model_id)
         key = model.machine_key if model and model.machine_key else ""
         if not key:
             return
+        if not (width and height):
+            width, height = canvas_w, canvas_h  # C6-05: the project canvas, mapped to the model's whitelist
         if params.get("mode") == "edit" or keyframe.mode in ("i2i", "inpaint"):
             try:
                 plate = plan_plate_or_edit(is_edit=True, canvas_w=canvas_w, canvas_h=canvas_h, machine_key=key)
@@ -239,6 +285,11 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
         data["route_trace"] = {"model": key, "width": resolved["generate_width"],
                                "height": resolved["generate_height"], "resize": resolved.get("resize")}
         keyframe.route_trace = data["route_trace"]
+        if data.get("type") == "image_generation":
+            data["_exec"] = keyframe_exec_params(
+                keyframe, model, prompt=keyframe.positive_prompt or "", width=resolved["generate_width"],
+                height=resolved["generate_height"], route_trace=data["route_trace"],
+                lora_stack=list(keyframe.lora_stack or []))
 
 
 async def start_item_edit(db: AsyncSession, user_id: str, project_id: str, keyframe_id: str, body: dict) -> dict:
@@ -281,6 +332,8 @@ async def start_item_edit(db: AsyncSession, user_id: str, project_id: str, keyfr
         "project_id": project_id, "type": "inpaint", "source_entity_type": "keyframe",
         "source_entity_id": keyframe.id, "model_id": klein.id,
         "route_trace": plan["route_trace"], "skip_character_still": True,
+        "_exec": {"steps": IMAGE_MODEL_DEFAULTS["flux_3_image_klein"]["steps"], "seed": body.get("seed", 42),
+                  "seed_mode": "fixed", "positive_prompt": body["prompt"], "machine_key": KLEIN_KEY},
     })
     trace = plan["route_trace"]
     return {
@@ -309,6 +362,7 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
     height = data.pop("height", None)
     if data.get("type") in IMAGE_JOB_TYPES:
         await _prepare_image_job(db, data, width, height)
+    exec_params = data.pop("_exec", None) or {}
     if data.get("type") in VIDEO_JOB_TYPES:
         return await _create_family_video_job(db, user_id, data)
     # VRAM profiling gate (per PRD §6.1.3)
@@ -351,7 +405,8 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
 
     task_name = TASK_REGISTRY.get(job.type)
     if task_name:
-        task_dispatch.dispatch(task_name, [job.id, data], queue=_get_queue(job.priority))
+        queue = IMAGE_JOB_QUEUE if job.type in IMAGE_JOB_TYPES else _get_queue(job.priority)
+        task_dispatch.dispatch(task_name, [job.id, {**data, **exec_params}], queue=queue)
 
     return job
 

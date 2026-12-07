@@ -68,6 +68,99 @@ def _flux_layout(model_path: str) -> bool:
     return "Flux" in str(data.get("_class_name") or "")
 
 
+def _index_class(model_path: str) -> str:
+    """`_class_name` from model_index.json, else from modular_model_index.json ("" when neither exists)."""
+    for name in ("model_index.json", "modular_model_index.json"):
+        index = Path(model_path) / name
+        if index.is_file():
+            try:
+                return str(json.loads(index.read_text()).get("_class_name") or "")
+            except (OSError, json.JSONDecodeError):
+                return ""
+    return ""
+
+
+def model_family(model_path: str) -> str:
+    """Which Diffusers runtime a registered image folder needs (v1.4 IMG-13, pinned diffusers 0.43.0).
+
+    flux: FLUX.1 Dev (FluxPipeline / FluxInpaintPipeline). zimage: Z-Image-Turbo. krea2: Krea 2.
+    flux3_modular: FLUX 3 Image Klein (Flux3 distilled modular blocks; edits are image-conditioned, no mask).
+    h3_image: MiniMax-H3-Image (modular; shares the H3 text encoder). sd: the v1 AutoPipeline path.
+    """
+    cls = _index_class(model_path)
+    if cls.startswith("Flux3") or cls.startswith("Flux2Klein"):
+        return "flux3_modular"
+    if "MiniMaxH3Image" in cls:
+        return "h3_image"
+    if cls.startswith("ZImage"):
+        return "zimage"
+    if cls.startswith("Krea2"):
+        return "krea2"
+    if "Flux" in cls:
+        return "flux"
+    return "sd"
+
+
+ACTIVATION_HEADROOM_GB = 4.0
+
+
+_DTYPE_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1,
+                "F8_E4M3": 1, "F8_E5M2": 1, "BOOL": 1}
+
+
+def _safetensors_bytes(path: Path, float_bytes: int | None) -> int:
+    """Bytes the tensors in one file take once loaded; floating tensors are counted at `float_bytes` (the load dtype)
+    when given. Falls back to the file size when the header cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            header = json.loads(f.read(n))
+    except Exception:  # noqa: BLE001
+        return path.stat().st_size
+    total = 0
+    for name, meta in header.items():
+        if name == "__metadata__":
+            continue
+        numel = 1
+        for d in meta.get("shape", []):
+            numel *= int(d)
+        dt = meta.get("dtype", "F32")
+        size = _DTYPE_BYTES.get(dt, 2)
+        if float_bytes and dt in ("F64", "F32", "F16", "BF16"):
+            size = float_bytes
+        total += numel * size
+    return total
+
+
+def component_sizes_gb(model_path: str, float_bytes: int | None = 2) -> dict[str, float]:
+    """Size of each component's weights once loaded (floats in bf16 by default), in GiB. A planning number, not a
+    measurement: an fp32 checkpoint loaded in bf16 needs half its file size."""
+    sizes: dict[str, float] = {}
+    root = Path(model_path)
+    if not root.is_dir():
+        return sizes
+    for sub in root.iterdir():
+        if not sub.is_dir():
+            continue
+        total = sum(_safetensors_bytes(f, float_bytes) for f in sub.glob("*.safetensors"))
+        if total:
+            sizes[sub.name] = total / 1024**3
+    return sizes
+
+
+def choose_placement(sizes: dict[str, float], free_gb: float, headroom_gb: float = ACTIVATION_HEADROOM_GB) -> str:
+    """gpu when every component fits with headroom; model_cpu_offload when the largest one does; else
+    leaf-level group offload. FLUX.1 Dev in bf16 is about 33 GB of weights, so on a 32 GB card it takes
+    model_cpu_offload (the transformer alone is about 22 GiB)."""
+    total = sum(sizes.values())
+    largest = max(sizes.values()) if sizes else 0.0
+    if total + headroom_gb <= free_gb:
+        return "gpu"
+    if largest + headroom_gb <= free_gb:
+        return "model_cpu_offload"
+    return "group_offload"
+
+
 def _adapter_name(lora: dict, index: int) -> str:
     job = str(lora.get("job_id") or uuid.uuid4().hex)
     raw = str(lora.get("name") or lora.get("lora_id") or index)
@@ -94,6 +187,9 @@ class ImagePipeline:
         self._controlnet_pipe = None
         self._active_adapters: list[str] = []
         self._is_flux = False
+        self._family = "sd"
+        self._modular = False
+        self.placement: str | None = None
 
     def _load_pipeline(
         self,
@@ -113,21 +209,30 @@ class ImagePipeline:
             StableDiffusionControlNetPipeline,
         )
 
-        dtype = _get_torch_dtype(precision)
-        flux = _flux_layout(model_path)
+        family = model_family(model_path)
+        flux = family == "flux"
+        # The v1.4 pack and FLUX.1 Dev are bf16 checkpoints; fp16 overflows FLUX activations.
+        dtype = torch.bfloat16 if family != "sd" else _get_torch_dtype(precision)
 
         # Reuse if same model already loaded for same mode
         if self._pipe is not None and self._current_model_path == f"{model_path}:{mode}":
             return
+        # One image model on the card at a time: free the previous pipeline before loading the next.
+        self.unload()
 
-        logger.info(f"Loading image pipeline: model={model_path}, mode={mode}, precision={precision}")
+        logger.info(f"Loading image pipeline: model={model_path}, family={family}, mode={mode}")
+        self._family = family
+        self._modular = False
 
-        if flux and not controlnet_path:
-            from diffusers import FluxInpaintPipeline, FluxPipeline
-
-            cls = FluxInpaintPipeline if mode in ("inpaint", "outpaint") else FluxPipeline
-            self._pipe = cls.from_pretrained(model_path, torch_dtype=dtype)
-            self._is_flux = True
+        if family == "h3_image":
+            raise RuntimeError(
+                "image_runtime_unavailable: MiniMax-H3-Image is registered but its local runtime is not wired "
+                "into the image worker yet (Phase 0 recorded fail_vram at 1920x1088).")
+        if family in ("flux3_modular", "flux", "zimage", "krea2") and not controlnet_path:
+            self._load_family(model_path, family, mode, dtype)
+            return
+        if False:
+            pass
         elif controlnet_path and mode == "t2i":
             self._is_flux = False
             # ControlNet pipeline
@@ -163,6 +268,231 @@ class ImagePipeline:
             self._current_model_path = f"{model_path}:{mode}"
             if not flux:
                 self._is_flux = False
+
+    def _load_family(self, model_path: str, family: str, mode: str, dtype) -> None:
+        """Load one v1.4-pack image model through the shared model manager (v1.6 C16).
+
+        VRAM first: components that fit go straight to the GPU (device_map, mmap-backed safetensors, no full RAM
+        copy). Only the excess is layer-offloaded from RAM, within the RAM budget; otherwise insufficient_memory.
+        """
+        from backend.model_manager import get_model_manager
+
+        mm = get_model_manager()
+        key = ("image", model_path, mode)
+        sizes = component_sizes_gb(model_path)
+        if family == "flux3_modular":
+            sizes = {k: v for k, v in sizes.items() if k in ("transformer", "text_encoder", "vae")}
+
+        def loader():
+            with mm.stage(f"{family}_load", sizes) as row:
+                pipe = self._build_family(model_path, family, mode, dtype, row)
+            return pipe
+
+        self._pipe = mm.acquire(key, loader, release=_release_pipeline)
+        self._family = family
+        self._modular = family == "flux3_modular"
+        self._is_flux = family == "flux"
+        self._current_model_path = f"{model_path}:{mode}"
+
+    def _build_family(self, model_path: str, family: str, mode: str, dtype, plan: dict):
+        import diffusers
+        import torch
+
+        on_gpu = set(plan.get("gpu") or [])
+        offload = set(plan.get("cpu") or [])
+        self.placement = plan.get("placement")
+        if family == "flux3_modular":
+            from diffusers import ModularPipeline
+
+            pipe = ModularPipeline.from_pretrained(model_path)
+            blocks = pipe.blocks
+            if "prompt_upsampler" in blocks.sub_blocks:
+                blocks.sub_blocks.pop("prompt_upsampler")
+            pipe = blocks.init_pipeline(model_path)
+            pipe.load_components(names=["transformer", "text_encoder", "tokenizer", "vae"], dtype=dtype)
+            components = {n: getattr(pipe, n, None) for n in ("transformer", "text_encoder", "vae")}
+        else:
+            names = {
+                "flux": ("FluxPipeline", "FluxImg2ImgPipeline", "FluxInpaintPipeline"),
+                "zimage": ("ZImagePipeline", "ZImageImg2ImgPipeline", "ZImageInpaintPipeline"),
+                "krea2": ("Krea2Pipeline", "Krea2Pipeline", "Krea2Pipeline"),
+            }[family]
+            cls_name = names[2] if mode in ("inpaint", "outpaint") else names[1] if mode == "i2i" else names[0]
+            cls = getattr(diffusers, cls_name)
+            if plan.get("placement") == "gpu":
+                try:  # stream weights from the mmap'd safetensors straight onto the card
+                    pipe = cls.from_pretrained(model_path, torch_dtype=dtype, device_map="cuda")
+                    return pipe
+                except (TypeError, ValueError, NotImplementedError) as exc:
+                    logger.warning(f"device_map load unavailable ({exc}); loading then moving to the GPU")
+            pipe = cls.from_pretrained(model_path, torch_dtype=dtype, low_cpu_mem_usage=True)
+            components = {n: getattr(pipe, n, None) for n in pipe.components}
+        from diffusers.hooks import apply_group_offloading
+
+        for name, module in components.items():
+            if not isinstance(module, torch.nn.Module):
+                continue
+            if name in offload:
+                apply_group_offloading(module, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                                       offload_type="leaf_level", use_stream=False, low_cpu_mem_usage=True)
+            else:
+                module.to("cuda")
+        return pipe
+
+    # --- FLUX.1 Dev, resident with the text encoders offloaded (v1.6 C16-06) --------------------------------------
+    def _flux_mode(self, model_path: str, sizes: dict, mm) -> str:
+        """"resident" when the transformer and VAE fit on the card and only text encoders spill, within the RAM
+        budget (like ComfyUI: the diffusion model stays loaded, the text encoder is offloaded). Else "staged"."""
+        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes, plan_stage
+
+        modes = self.__dict__.setdefault("_flux_modes", {})
+        if model_path in modes:
+            return modes[model_path]
+        if mm.resident_key() is not None:  # a FLUX group of the other mode is resident; keep its mode
+            return "resident" if mm.resident_key()[0] == "flux_resident" else "staged"
+        want = {k: sizes[k] for k in ("transformer", "vae", "text_encoder", "text_encoder_2") if k in sizes}
+        try:
+            plan = plan_stage("flux_resident", want, vram_free_gb=free_vram_bytes() / GIB,
+                              ram_budget_gb=mm.ram_budget_gb())
+            ok = set(plan.get("cpu") or []) <= {"text_encoder", "text_encoder_2"} and "transformer" in (
+                plan.get("gpu") or [])
+        except InsufficientMemory:
+            ok = False
+        if ok:  # only the resident decision is cached; "staged" is re-planned while nothing is resident
+            modes[model_path] = "resident"
+        logger.info(f"FLUX memory mode for {model_path}: {'resident' if ok else 'staged'}")
+        return "resident" if ok else "staged"
+
+    def _flux_t2i_resident(self, model_path: str, prompt: str, sizes: dict, *, width: int, height: int, steps: int,
+                           guidance: float, seed: int, lora_stack, output_dir: str, progress_callback=None):
+        import torch
+        from diffusers import FluxPipeline
+        from diffusers.hooks import apply_group_offloading
+        from transformers import AutoTokenizer, CLIPTextModel, T5EncoderModel
+
+        from backend.model_manager import get_model_manager
+
+        mm = get_model_manager()
+        want = {k: sizes[k] for k in ("transformer", "vae", "text_encoder", "text_encoder_2") if k in sizes}
+
+        def load_all():
+            with mm.stage("flux_load_resident", want) as row:
+                gpu = set(row.get("gpu") or [])
+                base = FluxPipeline.from_pretrained(model_path, text_encoder=None, text_encoder_2=None,
+                                                    tokenizer=None, tokenizer_2=None, torch_dtype=torch.bfloat16,
+                                                    device_map="cuda")
+                encoders = {}
+                for name, cls in (("text_encoder", CLIPTextModel), ("text_encoder_2", T5EncoderModel)):
+                    on_gpu = name in gpu
+                    m = cls.from_pretrained(os.path.join(model_path, name), dtype=torch.bfloat16,
+                                            device_map="cuda" if on_gpu else "cpu")
+                    if not on_gpu:  # layer-streamed to the card for each encode; stays in RAM within the budget
+                        apply_group_offloading(m, onload_device=torch.device("cuda"),
+                                               offload_device=torch.device("cpu"), offload_type="leaf_level",
+                                               use_stream=False, low_cpu_mem_usage=True)
+                    encoders[name] = m
+                row["text_encoders_offloaded"] = sorted(set(encoders) - gpu)
+                return FluxPipeline(scheduler=base.scheduler, vae=base.vae, transformer=base.transformer,
+                                    text_encoder=encoders["text_encoder"],
+                                    tokenizer=AutoTokenizer.from_pretrained(os.path.join(model_path, "tokenizer")),
+                                    text_encoder_2=encoders["text_encoder_2"],
+                                    tokenizer_2=AutoTokenizer.from_pretrained(os.path.join(model_path, "tokenizer_2")))
+
+        pipe = mm.acquire(("flux_resident", model_path), load_all, release=_release_pipeline)
+        self._pipe, self._is_flux, self._family, self._modular = pipe, True, "flux", False
+        self._current_model_path = f"{model_path}:t2i"
+        self.placement = "gpu_resident_te_offload"
+        cached = getattr(self, "_flux_embeds", None)
+        if not cached or cached[0] != (model_path, prompt):
+            with mm.stage("flux_text_encode", None, check_gpu=False), torch.no_grad():
+                pe, pooled, _ids = pipe.encode_prompt(prompt=prompt, prompt_2=None, device="cuda",
+                                                      max_sequence_length=512)
+                self._flux_embeds = ((model_path, prompt), pe.cpu(), pooled.cpu())
+        return self._flux_denoise(pipe, width=width, height=height, steps=steps, guidance=guidance, seed=seed,
+                                  lora_stack=lora_stack, output_dir=output_dir, progress_callback=progress_callback)
+
+    def _flux_denoise(self, pipe, *, width, height, steps, guidance, seed, lora_stack, output_dir,
+                      progress_callback=None):
+        import torch
+
+        from backend.model_manager import get_model_manager
+
+        _key, pe, pooled = self._flux_embeds
+        with get_model_manager().stage("flux_denoise_decode", None, check_gpu=False), self._bound_loras(lora_stack):
+            generator = torch.Generator(device="cuda").manual_seed(seed)
+            kwargs = {}
+            if progress_callback:
+                def cb(p, i, t, k):
+                    progress_callback(i + 1, steps)
+                    return k
+                kwargs["callback_on_step_end"] = cb
+            image = pipe(prompt_embeds=pe.to("cuda"), pooled_prompt_embeds=pooled.to("cuda"), width=width,
+                         height=height, num_inference_steps=steps, guidance_scale=guidance, generator=generator,
+                         **kwargs).images[0]
+        os.makedirs(output_dir, exist_ok=True)
+        output_path = os.path.join(output_dir, f"{uuid.uuid4()}.png")
+        image.save(output_path)
+        return ImageGenResult(output_path=output_path, width=image.width, height=image.height, seed_used=seed,
+                              file_size_bytes=os.path.getsize(output_path))
+
+    # --- FLUX.1 Dev, staged (v1.6 C16) ---------------------------------------------------------------------------
+    def flux_t2i_staged(self, model_path: str, prompt: str, *, width: int, height: int, steps: int,
+                        guidance: float, seed: int, lora_stack: list[dict] | None, output_dir: str,
+                        progress_callback: Callable | None = None) -> "ImageGenResult":
+        """Stage 1 loads only CLIP-L + T5 onto the card, encodes, and frees them. Stage 2 loads the transformer and
+        VAE onto the card (about 22 GiB), denoises, decodes. FLUX bf16 weights (about 33 GB) never sit in system RAM:
+        both stages stream from the mmap'd safetensors with device_map. Embeddings are cached per prompt so a
+        job's candidates reuse one encode and one resident transformer."""
+        import torch
+        from diffusers import FluxPipeline
+
+        from backend.model_manager import get_model_manager
+
+        mm = get_model_manager()
+        sizes = component_sizes_gb(model_path)
+        dkey = ("flux_denoise", model_path)
+        rkey = ("flux_resident", model_path)
+        if mm.resident_key() not in (rkey, dkey, ("flux_encode", model_path)):
+            mm.release_all()  # plan against a card that holds no other model group
+        mode = self._flux_mode(model_path, sizes, mm)
+        if mode == "resident":
+            return self._flux_t2i_resident(model_path, prompt, sizes, width=width, height=height, steps=steps,
+                                           guidance=guidance, seed=seed, lora_stack=lora_stack,
+                                           output_dir=output_dir, progress_callback=progress_callback)
+        if mm.resident_key() == rkey:
+            mm.release_all()
+        cached = getattr(self, "_flux_embeds", None)
+        if not cached or cached[0] != (model_path, prompt):
+            if mm.resident_key() == dkey:
+                mm.release_all()  # free the transformer before planning the encode stage
+            enc_sizes = {k: sizes[k] for k in ("text_encoder", "text_encoder_2") if k in sizes}
+
+            def load_encoders():
+                return FluxPipeline.from_pretrained(model_path, transformer=None, vae=None, torch_dtype=torch.bfloat16,
+                                                    device_map="cuda")
+
+            with mm.stage("flux_text_encode", enc_sizes):
+                enc = mm.acquire(("flux_encode", model_path), load_encoders, release=_release_pipeline)
+                with torch.no_grad():
+                    pe, pooled, _ids = enc.encode_prompt(prompt=prompt, prompt_2=None, device="cuda",
+                                                         max_sequence_length=512)
+                self._flux_embeds = ((model_path, prompt), pe.cpu(), pooled.cpu())
+                del enc
+                mm.release_all()  # free the encoders before the transformer loads
+        den_sizes = {k: sizes[k] for k in ("transformer", "vae") if k in sizes}
+
+        def load_denoiser():
+            with mm.stage("flux_load_transformer", den_sizes):
+                return FluxPipeline.from_pretrained(model_path, text_encoder=None, text_encoder_2=None,
+                                                    tokenizer=None, tokenizer_2=None, torch_dtype=torch.bfloat16,
+                                                    device_map="cuda")
+
+        pipe = mm.acquire(dkey, load_denoiser, release=_release_pipeline)
+        self._pipe, self._is_flux, self._family, self._modular = pipe, True, "flux", False
+        self._current_model_path = f"{model_path}:t2i"
+        self.placement = "gpu_staged"
+        return self._flux_denoise(pipe, width=width, height=height, steps=steps, guidance=guidance, seed=seed,
+                                  lora_stack=lora_stack, output_dir=output_dir, progress_callback=progress_callback)
 
     def _load_loras(self, lora_stack: list[dict]):
         """Load this job's LoRAs as named adapters. Never fuse them onto a warm pipeline (C3-01).
@@ -244,11 +574,21 @@ class ImagePipeline:
         """Text-to-Image generation."""
         import torch
 
+        if model_family(model_path) == "flux" and not controlnet_path:
+            actual_seed = _resolve_seed(seed, seed_mode, kwargs.pop("variation_index", 0))
+            guidance = kwargs.pop("guidance_scale", None)
+            return self.flux_t2i_staged(model_path, positive_prompt, width=width, height=height, steps=steps,
+                                        guidance=cfg_scale if guidance is None else guidance, seed=actual_seed,
+                                        lora_stack=lora_stack, output_dir=output_dir,
+                                        progress_callback=progress_callback)
         self._load_pipeline(
             model_path, "t2i", precision, use_xformers,
             controlnet_path=controlnet_path
         )
-        with self._bound_loras(lora_stack):
+        from backend.model_manager import get_model_manager
+
+        with get_model_manager().stage(f"{self._family}_generate", None, check_gpu=False), \
+                self._bound_loras(lora_stack):
             return self._generate_t2i_body(
                 positive_prompt, negative_prompt, width, height, steps, cfg_scale, seed, seed_mode,
                 scheduler, output_dir, progress_callback, controlnet_image, controlnet_strength, **kwargs)
@@ -259,7 +599,7 @@ class ImagePipeline:
     ) -> ImageGenResult:
         import torch
 
-        actual_seed = _resolve_seed(seed, seed_mode)
+        actual_seed = _resolve_seed(seed, seed_mode, kwargs.pop("variation_index", 0))
         generator = torch.Generator(device="cuda").manual_seed(actual_seed)
 
         # FLUX keeps the pipeline's flow-match Euler scheduler (euler/simple). Do not swap it.
@@ -274,8 +614,9 @@ class ImagePipeline:
             "num_inference_steps": steps,
             "generator": generator,
         }
-        if self._is_flux:
-            # Distilled guidance embedding. True CFG stays off and no negative prompt is sent (C1-03).
+        if self._is_flux or self._family in ("zimage", "krea2"):
+            # FLUX: distilled guidance embedding, true CFG off, no negative prompt (C1-03).
+            # Z-Image Turbo / Krea 2 Turbo: distilled, guidance 0 per the vendor examples, no negative prompt.
             gen_kwargs["guidance_scale"] = cfg_scale if guidance is None else guidance
         else:
             gen_kwargs["negative_prompt"] = negative_prompt or None
@@ -292,8 +633,12 @@ class ImagePipeline:
                 return callback_kwargs
             gen_kwargs["callback_on_step_end"] = callback_on_step_end
 
-        result = self._pipe(**gen_kwargs)
-        image = result.images[0]
+        if self._modular:
+            image = self._pipe(prompt=positive_prompt, height=height, width=width, num_inference_steps=steps,
+                               generator=generator, output="images")[0]
+        else:
+            result = self._pipe(**gen_kwargs)
+            image = result.images[0]
 
         # Save output
         os.makedirs(output_dir, exist_ok=True)
@@ -412,10 +757,13 @@ class ImagePipeline:
 
         self._load_pipeline(model_path, "inpaint", precision, use_xformers)
         self._load_loras(lora_stack or [])
+        from backend.model_manager import get_model_manager
+
         try:
-            return self._generate_inpaint_loaded(
-                positive_prompt, source_image_path, mask_image_path, negative_prompt, denoise_strength,
-                steps, cfg_scale, seed, seed_mode, output_dir, progress_callback, **kwargs)
+            with get_model_manager().stage(f"{self._family}_inpaint_or_edit", None, check_gpu=False):
+                return self._generate_inpaint_loaded(
+                    positive_prompt, source_image_path, mask_image_path, negative_prompt, denoise_strength,
+                    steps, cfg_scale, seed, seed_mode, output_dir, progress_callback, **kwargs)
         finally:
             self._unload_adapters()
 
@@ -430,6 +778,20 @@ class ImagePipeline:
         mask = Image.open(mask_image_path).convert("L")
         actual_seed = _resolve_seed(seed, seed_mode)
         generator = torch.Generator(device="cuda").manual_seed(actual_seed)
+
+        if self._modular:
+            # Klein edits are image-conditioned and take no mask. The protect-faces mask (255 = editable) is
+            # applied after the edit: pixels outside the editable region are restored from the source (C14-03).
+            edited = self._pipe(prompt=positive_prompt, image=[source], height=source.height, width=source.width,
+                                num_inference_steps=steps, generator=generator, output="images")[0]
+            if edited.size != source.size:
+                edited = edited.resize(source.size, getattr(Image, "Resampling", Image).LANCZOS)
+            image = Image.composite(edited.convert("RGB"), source, mask.resize(source.size))
+            os.makedirs(output_dir, exist_ok=True)
+            output_path = os.path.join(output_dir, f"{uuid.uuid4()}.png")
+            image.save(output_path)
+            return ImageGenResult(output_path=output_path, width=image.width, height=image.height,
+                                  seed_used=actual_seed, file_size_bytes=os.path.getsize(output_path))
 
         guidance = kwargs.pop("guidance_scale", None)
         gen_kwargs: dict[str, Any] = {
@@ -594,16 +956,44 @@ class ImagePipeline:
             logger.warning(f"Failed to set scheduler {scheduler_name}: {e}")
 
     def unload(self):
-        """Free GPU memory."""
+        """Free GPU memory (and the shared model manager's resident group)."""
+        try:
+            from backend.model_manager import get_model_manager
+
+            get_model_manager().release_all()
+        except Exception:  # noqa: BLE001
+            pass
+        self._flux_embeds = None
         if self._pipe is not None:
+            self._unload_adapters()
             del self._pipe
             self._pipe = None
             self._current_model_path = None
+            self._modular = False
+            self._is_flux = False
+            self.placement = None
+            import gc
+
+            gc.collect()
             try:
                 import torch
                 torch.cuda.empty_cache()
             except Exception:
                 pass
+
+
+def _release_pipeline(pipe) -> None:
+    """Drop every torch module of a pipeline from the GPU and RAM (ModelManager release callback)."""
+    try:
+        import torch
+
+        comps = getattr(pipe, "components", {}) or {}
+        for module in list(comps.values()):
+            if isinstance(module, torch.nn.Module):
+                for t in list(module.parameters()) + list(module.buffers()):
+                    t.data = torch.empty(0, dtype=t.dtype, device="cpu")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # Singleton

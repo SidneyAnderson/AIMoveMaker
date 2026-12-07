@@ -86,15 +86,23 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
         logger.info(f"H3 job {job_id}: {pct}% {note}")
 
     out_dir = Path(s.STORAGE_BASE_PATH) / "outputs" / req.project_id / "video" / job_id
+    from backend.model_manager import InsufficientMemory, get_model_manager
+
+    stage_log = get_model_manager().start_job()  # v1.6 C16: RAM budget fixed at job start
     ctx = RunContext(session=session, job_id=job_id, project_id=req.project_id, out_dir=str(out_dir),
                      progress=progress, runtime_factory=runtime_factory, upscale_runner=upscale_runner)
     try:
         result = get_adapter(family).run(parse_core_operation(operation), req, ctx)
     except RoutingError as exc:
         return _fail(session, job, clip, exc.error_code, exc.message)
+    except InsufficientMemory as exc:
+        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}
+        return _fail(session, job, clip, exc.error_code, str(exc))
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"H3 job {job_id} failed")
-        return _fail(session, job, clip, "runtime_load_failed", f"{type(exc).__name__}: {exc}")
+        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}  # C16-05, failures too
+        code = "insufficient_vram" if "out of memory" in str(exc).lower() else "runtime_load_failed"
+        return _fail(session, job, clip, code, f"{type(exc).__name__}: {exc}")
 
     assets = []
     for f in result.files:
@@ -107,6 +115,8 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
 
     trace = result.trace.to_dict()
     trace["metrics"] = result.metrics
+    trace["stages"] = list(stage_log.stages)
+    trace["ram_budget_gb"] = round(stage_log.job_ram_budget / 1024**3, 2)
     peak = result.metrics.get("peak_reserved_gb")
     if clip is not None:
         clip.mode = result.trace.mode or clip.mode

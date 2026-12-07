@@ -43,7 +43,8 @@ async def test_flux_is_local_acknowledged_and_not_the_default(client, db_session
 
 
 @pytest.mark.asyncio
-async def test_resolution_whitelist_and_character_still(client, db_session, h3_profile, tmp_path, monkeypatch):
+async def test_resolution_whitelist_and_character_still(client, db_session, h3_profile, tmp_path, monkeypatch,
+                                                        dispatched):
     admin = await make_user(db_session)
     await db_session.commit()
     act_as(admin)
@@ -96,6 +97,17 @@ async def test_resolution_whitelist_and_character_still(client, db_session, h3_p
     assert trace["lora_strength"] == 1.0 and trace["trigger"] == "DEB"
     assert trace["seeds"] == [1101, 1102, 1103, 1104]
     assert "profile_unverified" in trace["warnings"]
+    # The worker gets what it needs to render (Dec 6, 2026 GPU run: the job used to carry no model path,
+    # prompt or LoRA), on the queue whose venv has diffusers 0.43 and peft.
+    sent = dispatched[-1]
+    assert sent["task"] == "tasks.image_generation" and sent["queue"] == "gpu_h3"
+    params = sent["args"][1]
+    assert params["model_path"] == str(flux_dir) and params["machine_key"] == "flux1_dev"
+    assert params["positive_prompt"] == "DEB, standing in a kitchen"
+    assert (params["width"], params["height"], params["steps"], params["cfg_scale"]) == (1344, 768, 28, 3.5)
+    assert (params["seed"], params["seed_mode"], params["variation_count"]) == (1101, "variation", 4)
+    assert params["lora_stack"][0]["storage_path"] == str(tmp_path / "loras" / "FRIENDS/DEB.safetensors")
+    assert params["lora_stack"][0]["weight"] == 1.0 and params["negative_prompt"] == ""
 
     plain = (await client.post(f"/api/projects/{pid}/keyframes/", json={
         "prompt": "a plate", "model_id": zimage.id})).json()
@@ -117,6 +129,9 @@ async def test_resolution_whitelist_and_character_still(client, db_session, h3_p
     assert mapped.status_code == 201, mapped.text
     resize = mapped.json()["route_trace"]["resize"]
     assert (resize["source_width"], resize["source_height"]) == (1536, 864)
+    plate = dispatched[-1]["args"][1]
+    assert plate["machine_key"] == "z_image_turbo" and (plate["width"], plate["height"]) == (1536, 864)
+    assert (plate["steps"], plate["cfg_scale"], plate["lora_stack"]) == (8, 0.0, [])
     assert resize["upscale"] is False
     assert "1536x864" in allowed or True
 
