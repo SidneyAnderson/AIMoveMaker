@@ -22,6 +22,8 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const original = error.config
+    // Single-user mode has no tokens to refresh and no login to return to.
+    if (useAuthStore.getState().singleUser) return Promise.reject(error)
     if (error.response?.status === 401 && !original._retry) {
       original._retry = true
       const refreshToken = useAuthStore.getState().refreshToken

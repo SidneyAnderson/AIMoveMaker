@@ -108,6 +108,7 @@ export default function AppShell({ children }: AppShellProps) {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  const singleUser = useAuthStore((s) => s.singleUser)
   const queryClient = useQueryClient()
   const [cmdOpen, setCmdOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -260,13 +261,19 @@ export default function AppShell({ children }: AppShellProps) {
 
         {/* User */}
         <div className="border-t border-border p-3">
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-2 text-sm text-text-muted hover:text-error w-full"
-          >
-            <LogOut className="w-4 h-4" />
-            {!sidebarCollapsed && 'Logout'}
-          </button>
+          {singleUser ? (
+            <div className="text-xs text-text-muted" title="Single-user local mode (MM_SINGLE_USER): no login">
+              {!sidebarCollapsed && 'Local user'}
+            </div>
+          ) : (
+            <button
+              onClick={handleLogout}
+              className="flex items-center gap-2 text-sm text-text-muted hover:text-error w-full"
+            >
+              <LogOut className="w-4 h-4" />
+              {!sidebarCollapsed && 'Logout'}
+            </button>
+          )}
         </div>
       </aside>
 
