@@ -81,6 +81,9 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
 
     s = get_settings()
     job = session.get(Job, job_id)
+    if job is not None and job.status == "cancelled":
+        # Cancelled while it waited in the queue (DELETE /jobs/{id}): do not take the GPU for it (NaughtyList run).
+        return {"status": "cancelled"}
     req = ShotRequest(**request)
     clip = session.get(VideoClip, req.clip_id) if req.clip_id else None
     job.status, job.started_at, job.progress_pct = "running", _now(), 0

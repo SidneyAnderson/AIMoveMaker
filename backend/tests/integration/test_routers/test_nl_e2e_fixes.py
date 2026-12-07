@@ -114,3 +114,21 @@ async def test_a_shot_imported_before_its_still_starts_from_the_still_picked_lat
     clip.first_frame_asset_id = "other"
     await _sync_linked_still(db_session, clip)
     assert clip.first_frame_asset_id == "other"
+
+
+@pytest.mark.asyncio
+async def test_a_video_job_cancelled_in_the_queue_never_runs(client, db_session, test_engine, h3_profile, tmp_path,
+                                                            monkeypatch, dispatched):
+    from backend.tests.integration.test_routers.test_phase3_operations import _clip, _run_last
+    from backend.tests.integration.test_routers.test_phase3_operations import _setup as _p3_setup
+
+    env = await _p3_setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="a quiet lounge")
+    job = (await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                                 "source_entity_type": "videoclip",
+                                                 "source_entity_id": clip["id"]})).json()
+    assert (await client.delete(f"/api/jobs/{job['id']}")).status_code == 204
+    log: list = []
+    assert (await _run_last(test_engine, dispatched, log))["status"] == "cancelled"
+    assert log == []   # the runtime was never asked to render
+    assert (await client.get(f"/api/jobs/{job['id']}")).json()["status"] == "cancelled"
