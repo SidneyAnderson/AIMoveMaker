@@ -1,0 +1,8 @@
+# Optional: Kokoro-82M narration for the gpu_audio worker (trailer feature 5). Install into the audio venv after
+# audio.txt:  .venvs/audio/bin/pip install --no-deps -r requirements/tts-kokoro.txt
+# --no-deps keeps audio.txt's torch / transformers pins (Kokoro runs on the torch already there). Not yet measured on
+# MesaAI. Weights: hexgrad/Kokoro-82M (Apache-2.0, not gated) placed in $AUDIO_MODEL_ROOT/Kokoro-82M with
+# config.json, kokoro-v1_0.pth and voices/*.pt. The English G2P (misaki) needs the spaCy model en_core_web_sm in the
+# same venv; the worker runs with HF_HUB_OFFLINE=1 so nothing is fetched at render time.
+kokoro==0.9.4
+misaki[en]==0.9.4
