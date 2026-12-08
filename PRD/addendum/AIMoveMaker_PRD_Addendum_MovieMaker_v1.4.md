@@ -519,7 +519,7 @@ IMPORT-07. In the same import pass, the system MUST quantize the converted (or a
 
 IMPORT-08. Conversion and quantization of large checkpoints SHOULD be CPU-staged / streamed so a roughly 37-60 GB BF16 file does not need to reside fully in the 32 GB GPU VRAM. This is a SHOULD for Phase 0 if a streaming path is not yet proven; OOM is a failed import, not a deleted source.
 
-IMPORT-09. ComfyUI `int8_HQ` / ConvRot sources MUST NOT be treated as standard weights. The default behavior is to reject them with `error_code` `unsupported_comfy_quant` and instruct the user to supply the BF16 counterpart. A dequantize-and-convert path is TBD (Phase 0/2) and MUST be disabled until verified.
+IMPORT-09. (Amended by v1.6 Section C17-04, December 8, 2026: these sources are now converted, not rejected; only pruned checkpoints and LyCORIS or DoRA terms fail, with a reason.) ComfyUI `int8_HQ` / ConvRot sources MUST NOT be treated as standard weights. The default behavior is to reject them with `error_code` `unsupported_comfy_quant` and instruct the user to supply the BF16 counterpart. A dequantize-and-convert path is TBD (Phase 0/2) and MUST be disabled until verified.
 
 IMPORT-10. After writing the converted/quantized artifact to library storage, the system MUST test-load it in the target non-ComfyUI runtime (Diffusers or SGLang) and run a short sample render (a small frame count and, for H3, a short joint audio check when companions are present). This is the safety gate. Sample render is a mutex-holding `gpu_*` job (QUEUE-04).
 

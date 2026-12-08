@@ -266,33 +266,43 @@ user. The startup backfill re-rates imported rows whose source is `default`, `ci
 
 ## 7. Open items waiting on Sid
 
-a. **Three "Synthetic H3 VRAM-test" LoRAs** (`c1b22527…`, `ef528a6a…`, `23b9379d…`) are still active. Deleting them
-   returns 409 because two shots in the draft project **"v1.6 GPU test run 2026-12-06"** use all three in their
-   `lora_stack`. Sid must choose: delete that test project, or remove the LoRAs from those shots in the app; then
-   delete the LoRAs in Library (Find duplicate LoRAs / delete with confirm). Their files are at
-   `/mnt/a/MovieMakerTests/2026-12-07/synthetic_loras` (not app storage; leave them alone unless Sid says otherwise).
-b. **Orphan SIERRA2 row `5d2c50b6`**: its file `SIERRA2.safetensors` was renamed to `T-WHITEY.safetensors`
-   (the T-Whitey LoRA, DJ Bonefish). Not merged or deleted; ask Sid what to do.
-c. **`scripts/install.sh` is mode 100644** on `main` (it was 100755 before PR #41). The GitHub-xai `push_files`
-   tool drops executable bits. Run it as `bash scripts/install.sh`. The fix needs a git push from a clone with
-   push credentials: `git update-index --chmod=+x scripts/install.sh`, then commit and push. **Do not include
-   `scripts/install.sh` in a `push_files` upload**, or the bit stays lost.
+Updated December 8, 2026 (evening).
+
+a. **Three "Synthetic H3 VRAM-test" LoRAs** (`c1b22527…`, `ef528a6a…`, `23b9379d…`). Sid decided: delete the draft
+   test project **"v1.6 GPU test run 2026-12-06"** (`388d6f47…`) if it is no longer valid, then the three LoRAs. Its
+   four stale jobs were cancelled through the app on December 8 (DB backup
+   `aimm.db.before-stale-job-cancel-20261208-153211`). Nothing in the other projects uses its 54 assets (61 MB, under
+   `/mnt/a/MovieMakerTests/2026-12-06/storage`). Project delete is done after the deploy of the fix that removes a
+   project's jobs and other rows with it (before that fix it left them as orphans). The LoRA files at
+   `/mnt/a/MovieMakerTests/2026-12-07/synthetic_loras` and the test storage files are not app storage; leave them
+   unless Sid says otherwise.
+b. **Orphan SIERRA2 row `5d2c50b6`**: its file `SIERRA2.safetensors` was renamed to `T-WHITEY.safetensors`, which has
+   its own row (`6a7f55ff`). Sid asked for more information before deciding.
+c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored by a git push).
 
 ---
 
 ## 8. Backlog
 
-- 4 stale `video_generation` jobs from December 7 stuck in `running` (orphaned rows; Celery shows nothing active).
+- ~~4 stale `video_generation` jobs from December 7~~ Cancelled through the app on December 8. All four belonged to
+  the test project in 7a. Project delete now refuses a project with queued or running jobs (409
+  `project_has_active_jobs`) and removes its jobs, characters, overlays, mix and prompt history.
 - The D: entry in MesaAI's `LIBRARY_ALLOWED_ROOTS` (`/mnt/d/AI_Projects/AIMoveMaker/library`).
 - Hugging Face description fetch is not wired: `backend/descriptions.py` can read
   `source_metadata["huggingface"]["card"]`, but imports only accept `source` `civitai` or `local`.
-- PRD docs: IMPORT-09 (addendum v1.4) still says ComfyUI int8 ConvRot sources must be rejected; since PR #40 the
-  importer converts them (only pruned checkpoints fail). Update the PRD text.
-- turbo4 renders report `total_steps` as 3 in the progress bar.
-- The import safety gate shows no progress while it runs (the status sits at "Safety gate: test load and short
-  render"; the Dec 8 Retro Fantasy gate took a 21 s test load plus a 243 s render).
+- ~~PRD docs: IMPORT-09~~ Amended by v1.6 Section C17-04 (December 8).
+- turbo4 renders report 3 steps: **this is correct, not a display bug.** In the installed Diffusers,
+  `MiniMaxH3Scheduler.set_timesteps(n)` builds `n` sigma points including the terminal 0, so `num_inference_steps=4`
+  runs 3 model evaluations (`timesteps = 1 - sigmas[:-1]`), and turbo8 runs 7. Whether MiniMax's 4-step turbo LoRA
+  was meant for 4 evaluations (`num_inference_steps=5`) is a quality question for Sid; the render settings were not
+  changed.
+- ~~The import safety gate shows no progress~~ Fixed December 8: the gate reports "Safety gate: test load", "test
+  render" with the denoise step counter (70 to 95 percent) and "checking the render", with a heartbeat, and the
+  Library import list shows the job's progress bar.
 - The NSFW blur is client-side only: `GET /api/loras/{id}/preview` always returns the original image. Fine for a
   single-user app; revisit if that ever matters.
+- The `.docx` copies of the v1.5 and v1.6 addenda predate the December 8 text (v1.5 B7-05 and B13, v1.6 C17); the
+  `.md` files are current. Regenerate them where pandoc is available.
 
 ---
 

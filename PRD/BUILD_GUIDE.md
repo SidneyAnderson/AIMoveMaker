@@ -22,7 +22,7 @@
 
 > **v1.5 note (December 2, 2026):** MiniMax H3 is the only core video family (`PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md`). Wherever this guide lists `ltx_2_5`, `wan_bernini`, `gpu_ltx`, `gpu_wan`, LTX IC-LoRAs, Wan Animate 2, Bernini-R, or `.venvs/bernini`, skip them. Phase 1 adds `Project.h3_base_variant` (`turbo4`, `turbo8`, `quality`) and ships one adapter, `MiniMaxH3Adapter`.
 
-> **Build status (December 2, 2026):** Phases 0 to 5 are built and merged (pull requests #3 to #14). This guide is the plan the build followed; where the build differs, the code and the v1.5 amendment win. What was built beyond this guide:
+> **Build status (December 8, 2026):** Phases 0 to 5 and the v1.6 amendment are built and merged (pull requests #3 to #47). This guide is the plan the build followed; where the build differs, the code and the v1.5 and v1.6 amendments win. For current work start from `docs/AGENT_HANDOFF.md`. What was built beyond this guide:
 >
 > | Area | What exists now | Where it is specified |
 > |---|---|---|
