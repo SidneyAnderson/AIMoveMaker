@@ -24,8 +24,13 @@ def test_classify_h3_layouts():
         "comfyui_packed"
     quant = {"blocks.0.attn.qkv_proj.weight": T([1, 1], "I8"), "blocks.0.attn.qkv_proj.comfy_quant": T([1])}
     assert classify_header(quant, {})["detected_layout"] == "comfyui_quant"
+    # Metadata alone never makes a file "quantized": a LoRA trained on the int8 ConvRot base is plain float.
     assert classify_header({"w": T([1])}, {"h3_native_hq.topology": "bf16_edges_int8_interiors"})[
-        "detected_layout"] == "comfyui_quant"
+        "detected_layout"] == "unknown"
+    kohya_on_convrot = {"lora_unet_blocks_0_attn_qkv_proj.lora_down.weight": T([32, 5376], "F32"),
+                        "lora_unet_blocks_0_attn_qkv_proj.lora_up.weight": T([21504, 32], "F32")}
+    assert classify_header(kohya_on_convrot, {"ss_sd_model_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+                                              "ss_minimax_h3_convrot_int8": "True"})["detected_layout"] == "lora"
     kohya = {"lora_unet_blocks_0_attn_qkv_proj.lora_down.weight": T([16, 5376]),
              "lora_unet_blocks_0_attn_qkv_proj.lora_up.weight": T([21504, 16])}
     res = classify_header(kohya, {})
