@@ -333,3 +333,44 @@ async def test_int8_convrot_checkpoint_converts_then_quantizes(client, db_sessio
         assert "LOSSY" in row.lora_compatibility_notes and row.source_layout == "comfyui_quant"
     assert "config.json" in seen["files"] and "diffusion_pytorch_model.safetensors.index.json" in seen["files"]
     assert src.exists()
+
+
+@pytest.mark.asyncio
+async def test_safety_gate_reports_live_progress(client, db_session, test_engine, lib, tmp_path, monkeypatch):
+    """December 8, 2026: the gate sat on one label for minutes. It now reports a stage, the render's denoise steps
+    (70 to 95 percent) and a final check, through the job reporter the Celery task makes current."""
+    from backend.services.job_progress import job_progress, report_step
+
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    src = lib / "progress.safetensors"
+    h3_lora(src)
+    act_as(eng)
+    iid = (await client.post("/api/models/imports", json={"source": "local", "local_path": str(src)})).json()["import_id"]
+    with _sync(test_engine) as s:
+        assert pipeline.run_import(s, iid, dispatch=lambda _i: None) == "safety_gate"
+
+    base = fake_runtime()
+
+    class SteppingRuntime(base):
+        def render(self, prompt, **kw):
+            for k in (1, 2, 3):  # what the H3 runtime's modular step hook does during the denoise
+                report_step(k, 3, stage="denoising")
+            return super().render(prompt, **kw)
+
+    writes = []
+    with _sync(test_engine) as s:
+        job_id = s.get(ModelImport, iid).job_id
+        with job_progress(job_id, heartbeat=False, db_writer=writes.append, publisher=lambda _p: None):
+            assert pipeline.run_safety_gate(s, iid, runtime_factory=SteppingRuntime) is True
+
+    stages = [w.get("progress_stage") for w in writes]
+    assert stages[0] == "Safety gate: test load"
+    assert "Safety gate: test render" in stages
+    assert "Safety gate: denoising" in stages
+    assert stages[-1] == "Safety gate: checking the render"
+    steps = [(w["current_step"], w["total_steps"], w["progress_pct"]) for w in writes
+             if w.get("progress_stage") == "Safety gate: denoising"]
+    assert steps == [(1, 3, 78), (2, 3, 87), (3, 3, 95)]
+    pcts = [w["progress_pct"] for w in writes]
+    assert pcts == sorted(pcts) and pcts[-1] == 96

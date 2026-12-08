@@ -47,12 +47,17 @@ def import_safety_gate(import_id: str) -> bool:
     from backend.models.job import Job
     from backend.models.model_import import ModelImport
 
+    from backend.services.job_progress import job_progress
+
     s = get_settings()
     with _session() as session:
+        job_id = session.get(ModelImport, import_id).job_id
         try:
             with gpu_mutex(redis.Redis.from_url(s.REDIS_URL), holder=f"import-{import_id}", ttl_s=s.GPU_MUTEX_TTL_S,
                            heartbeat_s=s.GPU_MUTEX_HEARTBEAT_S, wait_s=s.GPU_MUTEX_WAIT_S):
-                return run_safety_gate(session, import_id, publish=_publish)
+                # Stage label, step counter and heartbeat for the gate (the import list shows the job's progress).
+                with job_progress(job_id):
+                    return run_safety_gate(session, import_id, publish=_publish)
         except GpuMutexTimeout as exc:
             imp = session.get(ModelImport, import_id)
             _fail(session, imp, session.get(Job, imp.job_id), exc.error_code, str(exc), _publish)

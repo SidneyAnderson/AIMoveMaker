@@ -127,6 +127,7 @@ export default function ProjectsView() {
       refresh()
       toast.success('Project deleted')
     },
+    onError: (err) => toast.error(apiMessage(err, 'Could not delete the project')),
   })
 
   const projects = data?.items || []

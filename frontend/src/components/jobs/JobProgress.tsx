@@ -58,7 +58,7 @@ function useTicker(active: boolean, ms = 1000) {
 }
 
 export default function JobProgress({
-  jobId, projectId, label, onFinished, download = false, compact = false,
+  jobId, projectId, label, onFinished, download = false, compact = false, cancellable = true,
 }: {
   jobId: string
   projectId?: string
@@ -66,6 +66,8 @@ export default function JobProgress({
   onFinished?: (job: any) => void
   download?: boolean
   compact?: boolean
+  /** False hides the Cancel button (an import cannot be stopped part way). */
+  cancellable?: boolean
 }) {
   const { data: job, refetch } = useQuery({
     queryKey: ['job', jobId],
@@ -119,7 +121,7 @@ export default function JobProgress({
           <span className="text-text-primary truncate" title={stage} data-testid="job-stage">{stage}</span>
         )}
         <span className="ml-auto font-mono text-text-secondary shrink-0" data-testid="job-pct">{pct}%</span>
-        {(status === 'queued' || status === 'running') && (
+        {cancellable && (status === 'queued' || status === 'running') && (
           <button
             onClick={() => cancel.mutate()}
             disabled={cancel.isPending}
