@@ -845,11 +845,12 @@ def _audio_generation_body(self, job_id: str, params: dict, reporter):
 
         def progress_cb(step, total):
             if reporter._units != total:
-                reporter.phase(stage_names.get(step, kind), base=5, span=90, units=total)
+                reporter.phase(kind, base=5, span=90, units=total)
             reporter.step(step, total, stage=stage_names.get(step, f"{kind}: step {step} of {total}"))
             self.update_state(
                 state="PROGRESS",
-                meta={"progress_pct": pct, "current_step": step, "total_steps": total},
+                meta={"progress_pct": reporter.pct, "current_step": reporter.current_step,
+                      "total_steps": reporter.total_steps},
             )
 
         if subtype == "music":
