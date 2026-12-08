@@ -6,6 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { AlertTriangle } from 'lucide-react'
 import { apiProblems, loraCheck, setLoraStack } from '@/api/promptIde'
+import { listLoras } from '@/api/loras'
+import LoraPreview from '@/components/loras/LoraPreview'
 
 const SLOTS = [
   { value: 'stage12', label: 'Stage 1+2' },
@@ -22,6 +24,9 @@ export default function LoraSlots({ projectId, clip }: { projectId: string; clip
     enabled: stack.length > 0,
   })
   const warnings = check.data?.warnings || []
+  // Names and (blurred, when NSFW) previews for the LoRAs in this stack
+  const { data: library } = useQuery({ queryKey: ['loras', 'all'], queryFn: () => listLoras() })
+  const byId: Record<string, any> = Object.fromEntries((library?.items || []).map((l: any) => [l.id, l]))
 
   const update = async (next: any[]) => {
     try {
@@ -41,7 +46,10 @@ export default function LoraSlots({ projectId, clip }: { projectId: string; clip
         const mine = warnings.filter((w: any) => w.lora_id === entry.lora_id)
         return (
           <div key={`${entry.lora_id}-${i}`} className="flex items-center gap-2">
-            <span className="font-mono text-text-muted w-24 truncate" title={entry.lora_id}>{entry.lora_id.slice(0, 8)}</span>
+            {byId[entry.lora_id] && <LoraPreview lora={byId[entry.lora_id]} className="w-8 h-8" />}
+            <span className="text-text-muted w-32 truncate" title={entry.lora_id}>
+              {byId[entry.lora_id]?.display_name || entry.lora_id.slice(0, 8)}
+            </span>
             <span className="font-mono">@ {Number(entry.weight ?? 1).toFixed(2)}</span>
             <select
               value={entry.slot || 'stage12'}

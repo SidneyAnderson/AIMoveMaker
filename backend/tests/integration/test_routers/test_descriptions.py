@@ -47,7 +47,7 @@ def test_migration_adds_nullable_description_and_reverses(tmp_path):
     db = tmp_path / "desc.db"
     _alembic(db, "upgrade", "a7c3e9d1b4f2")
     assert "description" not in _cols(db, "model_registry") and "description" not in _cols(db, "lora_registry")
-    _alembic(db, "upgrade", "head")
+    _alembic(db, "upgrade", HEAD)  # this migration's own revision, so later migrations cannot break the test
     for table in ("model_registry", "lora_registry"):
         col = _cols(db, table)["description"]
         assert col[2].upper() == "TEXT" and col[3] == 0  # nullable Text

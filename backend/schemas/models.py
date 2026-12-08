@@ -140,6 +140,7 @@ class LoRARegistryCreate(BaseModel):
     civitai_id: str | None = None
     trigger_words: list | None = None
     nsfw_flag: bool = False
+    content_rating: str | None = None  # PG, PG-13, R, X, XXX; R and up is NSFW (nsfw_flag follows)
     weight_default: float = 1.0
     file_size_bytes: int | None = None
     sha256_hash: str | None = None
@@ -156,6 +157,8 @@ class LoRARegistryCreate(BaseModel):
 class LoRARegistryUpdate(BaseModel):
     display_name: str | None = None
     description: str | None = Field(default=None, max_length=DESCRIPTION_FIELD_MAX)  # "" clears it
+    content_rating: str | None = None  # override: PG, PG-13, R, X, XXX (nsfw_flag follows unless nsfw_flag is also sent)
+    nsfw_flag: bool | None = None  # override: marks the LoRA NSFW or SFW (the rating moves to R or PG-13 to match)
     visibility: str | None = None
     core_video_model: str | None = None
     base_model: str | None = None
@@ -179,6 +182,10 @@ class LoRARegistryResponse(BaseModel):
     civitai_id: str | None = None
     trigger_words: list | None = None
     nsfw_flag: bool
+    content_rating: str = "PG"
+    rating_source: str = "default"
+    has_preview: bool = False
+    preview_source: str | None = None
     weight_default: float
     file_size_bytes: int | None = None
     sha256_hash: str | None = None
@@ -202,6 +209,8 @@ class LoRARegistryResponse(BaseModel):
 class LoRARegistryListResponse(BaseModel):
     items: list[LoRARegistryResponse]
     total: int
+    sfw_count: int = 0  # with the same filters, ignoring the nsfw filter: the numbers on the SFW / NSFW tabs
+    nsfw_count: int = 0
     page: int = 1
     page_size: int = 100
     pages: int = 1

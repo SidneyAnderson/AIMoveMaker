@@ -97,6 +97,12 @@ def resolve_version(ref: CivitaiRef, api_key: str | None, client: httpx.Client |
         "format": (primary.get("metadata") or {}).get("format"),
         "trained_words": data.get("trainedWords") or [], "description": (data.get("description") or "")[:4000],
         "model_name": (data.get("model") or {}).get("name"), "model_type": (data.get("model") or {}).get("type"),
+        # Content rating data (owner request December 8, 2026): the creator's NSFW flag, the version's nsfwLevel bit
+        # mask, and the example images (url, level, type) that previews are picked from.
+        "model_nsfw": bool((data.get("model") or {}).get("nsfw")), "nsfw_level": data.get("nsfwLevel"),
+        "images": [{"url": i["url"], "nsfwLevel": i.get("nsfwLevel"), "type": i.get("type") or "image",
+                    "width": i.get("width"), "height": i.get("height")}
+                   for i in (data.get("images") or []) if i.get("url")][:40],
     }
 
 
@@ -128,6 +134,26 @@ def download(version_id: str, dest_dir: Path, file_name: str | None, api_key: st
     except BaseException:
         part.unlink(missing_ok=True)
         raise
+    finally:
+        if own:
+            client.close()
+
+
+MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+
+
+def fetch_preview(url: str, client: httpx.Client | None = None) -> tuple[bytes, str]:
+    """Download one still preview (a Civitai CDN image URL). Returns (bytes, media type). The API key is not sent:
+    the image CDN is public. Raises CivitaiError when the response is not a small image."""
+    own = client is None
+    client = client or httpx.Client(timeout=httpx.Timeout(30, read=60), follow_redirects=True)
+    try:
+        resp = client.get(url, headers={"User-Agent": USER_AGENT})
+        _raise_for(resp)
+        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if not ctype.startswith("image/") or len(resp.content) > MAX_PREVIEW_BYTES or not resp.content:
+            raise CivitaiError("civitai_unavailable", "Civitai did not return a usable preview image.")
+        return resp.content, ctype
     finally:
         if own:
             client.close()

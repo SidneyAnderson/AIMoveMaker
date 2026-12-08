@@ -207,6 +207,8 @@ async def list_loras(
     base_model: str | None = None,
     target_partition: str | None = None,
     project_id: str | None = None,
+    nsfw: bool | None = None,
+    counts: dict | None = None,
 ) -> tuple[list[LoRARegistry], int]:
     conds = [LoRARegistry.is_active == True, _visible(LoRARegistry, user)]  # noqa: E712
     if project_id:
@@ -223,6 +225,12 @@ async def list_loras(
         conds.append(LoRARegistry.base_model == base_model)
     if target_partition:
         conds.append(LoRARegistry.target_partition.in_([target_partition, "both"]))
+    if counts is not None:  # per-tab counts: the same filters, with and without NSFW
+        for flag, name in ((False, "sfw_count"), (True, "nsfw_count")):
+            counts[name] = (await db.execute(select(func.count()).select_from(LoRARegistry).where(
+                *conds, LoRARegistry.nsfw_flag == flag))).scalar() or 0  # noqa: E712
+    if nsfw is not None:
+        conds.append(LoRARegistry.nsfw_flag == nsfw)
     q = select(LoRARegistry).where(*conds)
     cq = select(func.count()).select_from(LoRARegistry).where(*conds)
     total = (await db.execute(cq)).scalar() or 0
@@ -251,7 +259,13 @@ async def register_lora(db: AsyncSession, user_id: str, data: dict, user: User |
     if user is not None:
         _apply_owner_defaults(user, data)
     data = {k: v for k, v in data.items() if v is not None}
+    rating_fields = {k: data.pop(k) for k in ("content_rating", "nsfw_flag") if k in data}
+    if rating_fields.get("nsfw_flag") is False:
+        rating_fields.pop("nsfw_flag")  # False is the schema default (SFW); a rating or an explicit True overrides
     lora = LoRARegistry(added_by=user_id, **data)
+    from backend.services.lora_media_service import apply_rating_change
+
+    apply_rating_change(lora, rating_fields)
     db.add(lora)
     await db.flush()
     return lora
@@ -273,6 +287,9 @@ async def update_lora(db: AsyncSession, lora_id: str, data: dict, user: User | N
     _check_visibility_value(data.get("visibility"))
     if isinstance(data.get("description"), str):
         data["description"] = data["description"].strip()  # "" clears it on purpose; the app never refills ""
+    from backend.services.lora_media_service import apply_rating_change
+
+    apply_rating_change(lora, data)  # content_rating / nsfw_flag overrides: rating_source becomes "user"
     for key, value in data.items():
         if value is not None and hasattr(lora, key):
             setattr(lora, key, value)
