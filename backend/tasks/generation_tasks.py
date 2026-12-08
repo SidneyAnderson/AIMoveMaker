@@ -38,11 +38,13 @@ def _publish_progress(
     total_steps: int,
     status: str = "running",
     eta_seconds: int | None = None,
+    stage: str | None = None,
 ):
     """Publish job progress to Redis pub/sub for WebSocket streaming.
 
     Channel: job:{job_id}
     Update interval: every call (tasks should call every 500ms during generation).
+    Also stores the numbers and a heartbeat (last_progress_at) on the Job row, which the progress bar polls.
     """
     try:
         import redis
@@ -55,10 +57,29 @@ def _publish_progress(
             "eta_seconds": eta_seconds,
             "status": status,
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "progress_stage": stage,
         })
         r.publish(f"job:{job_id}", payload)
     except Exception as e:
         logger.warning(f"Failed to publish progress for job {job_id}: {e}")
+    try:
+        from sqlalchemy import update
+        from sqlalchemy.orm import Session
+
+        from backend.models.job import Job
+        from backend.services.job_progress import _sync_engine
+
+        values = {"current_step": current_step, "total_steps": total_steps, "eta_seconds": eta_seconds,
+                  "last_progress_at": datetime.now(timezone.utc)}
+        if status == "running":
+            values["progress_pct"] = progress_pct
+        if stage:
+            values["progress_stage"] = stage
+        with Session(_sync_engine()) as session:
+            session.execute(update(Job).where(Job.id == job_id).values(**values))
+            session.commit()
+    except Exception as e:
+        logger.warning(f"Failed to store progress for job {job_id}: {e}")
 
 
 def _update_batch_counters(job_id: str, terminal_status: str) -> None:
@@ -485,7 +506,23 @@ def image_generation_task(self, job_id: str, params: dict):
     """
     logger.info(f"Image generation job {job_id} started", extra={"job_id": job_id})
     _update_job_status(job_id, "running")
-    _publish_progress(job_id, 0, 0, params.get("steps", 30), "running")
+    from backend.services.job_progress import job_progress
+
+    with job_progress(job_id) as reporter:
+        reporter.stage_update("starting", pct=0)
+        return _image_generation_body(self, job_id, params, reporter)
+
+
+def _image_job_label(params: dict) -> str:
+    mode = params.get("mode", "t2i")
+    if mode == "inpaint" and params.get("face_box"):
+        return "face pass"
+    if mode == "inpaint" and (params.get("route_trace") or {}).get("operation") == "item_edit":
+        return "item edit"
+    return {"t2i": "still", "i2i": "image to image", "inpaint": "inpaint", "outpaint": "outpaint"}.get(mode, mode)
+
+
+def _image_generation_body(self, job_id: str, params: dict, reporter):
 
     _resolve_asset_paths(params)
 
@@ -519,13 +556,21 @@ def image_generation_task(self, job_id: str, params: dict):
 
         asset_ids = []
 
+        label = _image_job_label(params)
+        steps = int(params.get("steps", 30) or 30)
         for var_idx in range(variation_count):
-            def progress_cb(step, total):
-                pct = int(step / total * 100)
-                _publish_progress(job_id, pct, step, total, "running")
+            prefix = f"candidate {var_idx + 1} of {variation_count}: " if variation_count > 1 else ""
+            reporter.phase(f"{prefix}{label}: loading model", base=5 + 90 * var_idx / variation_count,
+                           span=90 / variation_count, units=steps, unit_offset=var_idx * steps,
+                           total_units=variation_count * steps)
+
+            def progress_cb(step, total, _prefix=prefix):
+                reporter.step(step, total, stage=f"{_prefix}denoising")
+                pct = reporter.pct
                 self.update_state(
                     state="PROGRESS",
-                    meta={"progress_pct": pct, "current_step": step, "total_steps": total},
+                    meta={"progress_pct": pct, "current_step": reporter.current_step,
+                          "total_steps": reporter.total_steps},
                 )
 
             gen_kwargs = {
@@ -578,6 +623,7 @@ def image_generation_task(self, job_id: str, params: dict):
             else:
                 raise ValueError(f"Unknown image mode: {mode}")
 
+            reporter.stage_update(f"{prefix}{label}: saving", reset_steps=False)
             # Determine subtype
             subtype_map = {"t2i": "still", "i2i": "i2i", "inpaint": "inpaint", "outpaint": "outpaint"}
             asset_subtype = subtype_map.get(mode, "still")
@@ -600,7 +646,7 @@ def image_generation_task(self, job_id: str, params: dict):
 
         _record_stages(job_id, stage_log)
         _update_job_status(job_id, "done", progress_pct=100)
-        _publish_progress(job_id, 100, params.get("steps", 30), params.get("steps", 30), "done")
+        reporter.finish("done")
 
         # Advanced notification + prompt history (medium items as advanced features)
         try:
@@ -678,7 +724,7 @@ def image_generation_task(self, job_id: str, params: dict):
             error_msg=error_msg[:1000],
             progress_pct=0,
         )
-        _publish_progress(job_id, 0, 0, 0, "failed")
+        reporter.finish("failed")
 
         # A failed LoRA or a busy GPU is a hard stop. Retrying would repeat the same failure.
         if error_code == "image_generation_error" and self.request.retries < self.max_retries:
@@ -779,8 +825,14 @@ def audio_generation_task(self, job_id: str, params: dict):
     """Audio generation — music, sfx, tts, lipsync."""
     logger.info(f"Audio generation job {job_id} started", extra={"job_id": job_id})
     _update_job_status(job_id, "running")
-    _publish_progress(job_id, 0, 0, 3, "running")
+    from backend.services.job_progress import job_progress
 
+    with job_progress(job_id) as reporter:
+        reporter.stage_update("starting", pct=0)
+        return _audio_generation_body(self, job_id, params, reporter)
+
+
+def _audio_generation_body(self, job_id: str, params: dict, reporter):
     try:
         from backend.pipelines.audio import get_audio_pipeline
 
@@ -788,10 +840,13 @@ def audio_generation_task(self, job_id: str, params: dict):
         project_id = params["project_id"]
         output_dir = _get_output_dir(project_id, "audio")
         subtype = params.get("subtype", "music")
+        kind = {"music": "music", "sfx": "sound effect", "tts": "speech", "lipsync": "lipsync"}.get(subtype, subtype)
+        stage_names = {1: f"loading {kind} model", 2: f"generating {kind}", 3: f"saving {kind}"}
 
         def progress_cb(step, total):
-            pct = int(step / total * 100)
-            _publish_progress(job_id, pct, step, total, "running")
+            if reporter._units != total:
+                reporter.phase(stage_names.get(step, kind), base=5, span=90, units=total)
+            reporter.step(step, total, stage=stage_names.get(step, f"{kind}: step {step} of {total}"))
             self.update_state(
                 state="PROGRESS",
                 meta={"progress_pct": pct, "current_step": step, "total_steps": total},
@@ -847,7 +902,7 @@ def audio_generation_task(self, job_id: str, params: dict):
                 duration_ms=lip_result.duration_ms,
             )
             _update_job_status(job_id, "done", progress_pct=100)
-            _publish_progress(job_id, 100, 4, 4, "done")
+            reporter.finish("done")
             return {"job_id": job_id, "status": "done", "asset_id": asset_id}
         else:
             raise ValueError(f"Unknown audio subtype: {subtype}")
@@ -864,7 +919,7 @@ def audio_generation_task(self, job_id: str, params: dict):
         )
 
         _update_job_status(job_id, "done", progress_pct=100)
-        _publish_progress(job_id, 100, 3, 3, "done")
+        reporter.finish("done")
 
         logger.info(f"Audio generation job {job_id} completed, asset {asset_id}")
         return {"job_id": job_id, "status": "done", "asset_id": asset_id}

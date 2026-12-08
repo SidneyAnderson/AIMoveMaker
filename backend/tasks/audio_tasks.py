@@ -79,14 +79,21 @@ def _run(session: Session, job_id: str, body: Callable[..., dict], publish) -> d
     job = session.get(Job, job_id)
     job.status, job.started_at, job.progress_pct = "running", _now(), 0
     session.commit()
-    try:
-        trace = body(job)
-    except RoutingError as exc:
-        return _fail(session, job, exc.error_code, exc.message)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception(f"Audio job {job_id} failed")
-        return _fail(session, job, "runtime_load_failed", f"{type(exc).__name__}: {exc}")
-    _finish(session, job, trace, publish)
+    from backend.services.job_progress import job_progress
+
+    with job_progress(job_id) as reporter:
+        reporter.stage_update("starting", pct=0)
+        try:
+            trace = body(job)
+        except RoutingError as exc:
+            reporter.finish("failed")
+            return _fail(session, job, exc.error_code, exc.message)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"Audio job {job_id} failed")
+            reporter.finish("failed")
+            return _fail(session, job, "runtime_load_failed", f"{type(exc).__name__}: {exc}")
+        _finish(session, job, trace, publish)
+        reporter.finish("done")
     return {"status": "done", **{k: v for k, v in trace.items() if k in ("cues", "assets")}}
 
 
@@ -113,8 +120,12 @@ def execute_transcription(session: Session, job_id: str, params: dict, publish=N
         src = _asset_path(session, job.project_id, params["asset_id"])
         model_dir = _tool(session, ASR_ENGINES[engine])
         aligner_dir = _tool(session, ALIGNER_KEY) if params.get("align", True) else None
+        from backend.services.job_progress import report_stage
+
+        report_stage("extracting audio", pct=5)
         wav = media.extract_audio(src, str(_out_dir(job.project_id, job.id, "audio") / "speech_16k.wav"))
         duration = media.audio_duration(wav)
+        report_stage(f"transcribing ({engine})", pct=15)
         if engine == "qwen3_asr":
             asr = factory("qwen3_asr", model_dir, aligner_dir=aligner_dir)
             result = asr.transcribe(wav, params.get("language"), duration)
@@ -179,9 +190,16 @@ def execute_narration(session: Session, job_id: str, params: dict, publish=None,
         out = _out_dir(job.project_id, job.id, "audio")
         voice_wav = media.extract_audio(voice, str(out / "voice_16k.wav")) if voice else None
         ids = []
-        for i in range(max(1, min(int(params.get("takes") or 1), 3))):
+        from backend.services.job_progress import report_stage
+
+        takes = max(1, min(int(params.get("takes") or 1), 3))
+        report_stage(f"loading {engine} voice model", pct=5)
+        for i in range(takes):
             path = out / f"take_{i + 1}.wav"
+            report_stage(f"generating voice take {i + 1} of {takes}" if takes > 1 else "generating voice",
+                         pct=10 + int(80 * i / takes))
             _write_wav(tts.generate(params["text"], voice_wav), tts.sample_rate, path)
+            report_stage(f"saving take {i + 1} of {takes}" if takes > 1 else "saving", pct=10 + int(80 * (i + 1) / takes))
             asset = Asset(project_id=job.project_id, job_id=job.id, type="audio", subtype="dialogue",
                           storage_path=str(path), mime_type="audio/wav", file_size_bytes=os.path.getsize(path),
                           duration_ms=int(media.audio_duration(str(path)) * 1000))
@@ -225,7 +243,11 @@ def execute_segmentation(session: Session, job_id: str, params: dict, publish=No
         from PIL import Image
 
         src = _asset_path(session, job.project_id, params["asset_id"])
+        from backend.services.job_progress import report_stage
+
+        report_stage("loading segmentation model", pct=5)
         masker = factory("segmenter", _tool(session, SEGMENTER_KEY))
+        report_stage("segmenting", pct=20)
         masks, scores = masker.mask(src, params.get("text"), params.get("points"), params.get("box"))
         masker.unload()
         masks, scores = _np(masks), _np(scores)

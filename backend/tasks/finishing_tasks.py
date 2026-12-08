@@ -165,83 +165,109 @@ def execute_render(session: Session, job_id: str, params: dict, *, upscale_runne
     job.status, job.started_at = "running", _now()
     session.commit()
     upscale_info = None
+    from backend.services.job_progress import job_progress
+
+    progress_cm = job_progress(job_id)
+    reporter = progress_cm.__enter__()
+    reporter.stage_update("preparing export", pct=0)
+    outer_progress = progress
+
+    def progress(pct: int, message: str) -> None:  # noqa: F811 - every progress note becomes the stage label
+        reporter.stage_update(message, pct=pct, reset_steps=False)
+        if outer_progress:
+            outer_progress(pct, message)
+
+    def clip_progress(done: int, total: int) -> None:
+        if done >= total:
+            reporter.stage_update("joining clips and mixing audio", pct=80, reset_steps=False)
+            return
+        if reporter._units != total or not (reporter.stage or "").startswith("rendering clip"):
+            reporter.phase(f"rendering clip {done + 1} of {total}", base=5, span=75, units=total)
+        reporter.step(done, total, stage=f"rendering clip {done + 1} of {total}")
     try:
-        clips, audio, notes = build_render_plan(session, params["project_id"])
-        overlays = load_overlays(session, params["project_id"])
-        base_gain = clip_audio_gain(session, params["project_id"])
-        w, h = (int(v) for v in str(params.get("resolution") or "1920x1080").split("x"))
-        out = Path(get_settings().STORAGE_BASE_PATH) / "outputs" / params["project_id"] / "exports" / \
-            f"render_{job_id[:12]}.mp4"
-        fps = int(params.get("fps") or 24)
-        native_h = int(params.get("native_h") or 0)
-        if params.get("upscale") == "relayvsr" and 0 < native_h < h:
-            from backend.engines import relayvsr
 
-            native = out.with_name(f"render_{job_id[:12]}_native.mp4")
-            video = out.with_name(f"render_{job_id[:12]}_video.mp4")
-            if progress:
-                progress(5, "render at the project size")
-            base = render_timeline(clips, audio, str(native), size=native_size_for((w, h), native_h), fps=fps,
-                                   native_audio_rate=bool(params.get("native_audio_rate")), clip_audio_gain=base_gain)
-            with gpu_section():
-                upscale_info = relayvsr.upscale(str(native), str(video), final_size=(w, h), progress=progress,
-                                                runner=upscale_runner)
-            # Upscaled picture, the render's own audio stream (EDIT-07: 48 kHz stereo AAC, or the native rate).
-            mux = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(native), "-map", "0:v",
-                                  "-map", "1:a?", "-c", "copy", "-movflags", "+faststart", str(out)],
-                                 capture_output=True, text=True)
-            if mux.returncode != 0:
-                raise RuntimeError(f"could not join the upscaled picture and the audio: {mux.stderr.strip()[-300:]}")
-            for f in (native, video):
-                f.unlink(missing_ok=True)
-            info = {**base, "width": w, "height": h}
-            upscale_info = {**upscale_info, "rendered_at": f"{base['width']}x{base['height']}"}
-        else:
-            info = render_timeline(clips, audio, str(out), size=(w, h), fps=fps,
-                                   native_audio_rate=bool(params.get("native_audio_rate")), clip_audio_gain=base_gain)
-            if params.get("upscale") == "relayvsr":
-                notes.append("the export size is not larger than the project size, so nothing was upscaled")
-        overlay_info = None
-        if overlays:
-            # Burned after any upscale so the text is drawn at the export size, not upscaled.
-            from backend.overlays import burn_overlays
-
-            titled = out.with_name(f"render_{job_id[:12]}_titled.mp4")
-            overlay_info = burn_overlays(str(out), str(titled), overlays, (info["width"], info["height"]), fps=fps)
-            os.replace(titled, out)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception(f"Render {job_id} failed")
-        code = getattr(exc, "error_code", None) or "render_error"
-        message = getattr(exc, "message", None) or str(exc)
-        job.status, job.error_code, job.error_msg, job.completed_at = "failed", code, message[:1000], _now()
-        session.commit()
-        return {"status": "failed", "error_code": code}
-    mime = "video/mp4"
-    if params.get("export_format") == "png_sequence":
         try:
-            out = png_sequence_zip(out, fps=int(params.get("fps") or 24))
-        except Exception as exc:  # noqa: BLE001
-            logger.exception(f"Render {job_id}: PNG sequence failed")
-            job.status, job.error_code, job.error_msg, job.completed_at = (
-                "failed", "render_error", f"PNG sequence failed: {exc}"[:1000], _now())
-            session.commit()
-            return {"status": "failed", "error_code": "render_error"}
-        mime = "application/zip"
-        notes.append("exported as a PNG sequence (one ZIP)")
-    asset = Asset(project_id=params["project_id"], job_id=job_id, type="video", subtype="export",
-                  storage_path=str(out), mime_type=mime, width=info["width"], height=info["height"],
-                  duration_ms=int(info["duration_s"] * 1000), file_size_bytes=os.path.getsize(out))
-    session.add(asset)
-    session.flush()
-    job.status, job.progress_pct, job.completed_at = "done", 100, _now()
-    job.route_trace = {"tool_id": "finishing.render_timeline", "clips": len(clips), "audio_clips": len(audio),
-                       "notes": notes, **info, "asset_id": asset.id,
-                       **({"upscale": upscale_info} if upscale_info else {}),
-                       **({"text_overlays": overlay_info} if overlay_info else {}),
-                       **({"clip_audio_gain": round(base_gain, 4)} if base_gain != 1.0 else {})}
-    session.commit()
-    return {"status": "done", "asset_id": asset.id, **info}
+            clips, audio, notes = build_render_plan(session, params["project_id"])
+            overlays = load_overlays(session, params["project_id"])
+            base_gain = clip_audio_gain(session, params["project_id"])
+            w, h = (int(v) for v in str(params.get("resolution") or "1920x1080").split("x"))
+            out = Path(get_settings().STORAGE_BASE_PATH) / "outputs" / params["project_id"] / "exports" / \
+                f"render_{job_id[:12]}.mp4"
+            fps = int(params.get("fps") or 24)
+            native_h = int(params.get("native_h") or 0)
+            if params.get("upscale") == "relayvsr" and 0 < native_h < h:
+                from backend.engines import relayvsr
 
+                native = out.with_name(f"render_{job_id[:12]}_native.mp4")
+                video = out.with_name(f"render_{job_id[:12]}_video.mp4")
+                if progress:
+                    progress(5, "render at the project size")
+                base = render_timeline(clips, audio, str(native), size=native_size_for((w, h), native_h), fps=fps,
+                                       native_audio_rate=bool(params.get("native_audio_rate")), clip_audio_gain=base_gain,
+                                       clip_progress=clip_progress)
+                with gpu_section():
+                    upscale_info = relayvsr.upscale(str(native), str(video), final_size=(w, h), progress=progress,
+                                                    runner=upscale_runner)
+                # Upscaled picture, the render's own audio stream (EDIT-07: 48 kHz stereo AAC, or the native rate).
+                mux = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(native), "-map", "0:v",
+                                      "-map", "1:a?", "-c", "copy", "-movflags", "+faststart", str(out)],
+                                     capture_output=True, text=True)
+                if mux.returncode != 0:
+                    raise RuntimeError(f"could not join the upscaled picture and the audio: {mux.stderr.strip()[-300:]}")
+                for f in (native, video):
+                    f.unlink(missing_ok=True)
+                info = {**base, "width": w, "height": h}
+                upscale_info = {**upscale_info, "rendered_at": f"{base['width']}x{base['height']}"}
+            else:
+                info = render_timeline(clips, audio, str(out), size=(w, h), fps=fps,
+                                       native_audio_rate=bool(params.get("native_audio_rate")), clip_audio_gain=base_gain,
+                                       clip_progress=clip_progress)
+                if params.get("upscale") == "relayvsr":
+                    notes.append("the export size is not larger than the project size, so nothing was upscaled")
+            overlay_info = None
+            if overlays:
+                # Burned after any upscale so the text is drawn at the export size, not upscaled.
+                from backend.overlays import burn_overlays
+
+                titled = out.with_name(f"render_{job_id[:12]}_titled.mp4")
+                overlay_info = burn_overlays(str(out), str(titled), overlays, (info["width"], info["height"]), fps=fps)
+                os.replace(titled, out)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"Render {job_id} failed")
+            code = getattr(exc, "error_code", None) or "render_error"
+            message = getattr(exc, "message", None) or str(exc)
+            job.status, job.error_code, job.error_msg, job.completed_at = "failed", code, message[:1000], _now()
+            session.commit()
+            return {"status": "failed", "error_code": code}
+        mime = "video/mp4"
+        if params.get("export_format") == "png_sequence":
+            try:
+                out = png_sequence_zip(out, fps=int(params.get("fps") or 24))
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(f"Render {job_id}: PNG sequence failed")
+                job.status, job.error_code, job.error_msg, job.completed_at = (
+                    "failed", "render_error", f"PNG sequence failed: {exc}"[:1000], _now())
+                session.commit()
+                return {"status": "failed", "error_code": "render_error"}
+            mime = "application/zip"
+            notes.append("exported as a PNG sequence (one ZIP)")
+        asset = Asset(project_id=params["project_id"], job_id=job_id, type="video", subtype="export",
+                      storage_path=str(out), mime_type=mime, width=info["width"], height=info["height"],
+                      duration_ms=int(info["duration_s"] * 1000), file_size_bytes=os.path.getsize(out))
+        session.add(asset)
+        session.flush()
+        job.status, job.progress_pct, job.completed_at = "done", 100, _now()
+        job.route_trace = {"tool_id": "finishing.render_timeline", "clips": len(clips), "audio_clips": len(audio),
+                           "notes": notes, **info, "asset_id": asset.id,
+                           **({"upscale": upscale_info} if upscale_info else {}),
+                           **({"text_overlays": overlay_info} if overlay_info else {}),
+                           **({"clip_audio_gain": round(base_gain, 4)} if base_gain != 1.0 else {})}
+        session.commit()
+        reporter.finish("done")
+        return {"status": "done", "asset_id": asset.id, **info}
+
+    finally:
+        progress_cm.__exit__(None, None, None)
 
 @celery_app.task(name="finishing.render_timeline", queue="default")
 def render_timeline_task(job_id: str, params: dict) -> dict:
