@@ -66,3 +66,19 @@ class LoRARegistry(Base):
     original_disposition: Mapped[str] = mapped_column(
         Enum(*DISPOSITIONS, name="original_disposition_enum"), default="not_applicable", nullable=False
     )
+
+    # --- Content rating and preview image (owner request December 8, 2026) ---
+    # content_rating: PG, PG-13, R, X or XXX (Civitai's browsing levels). R and up is NSFW; nsfw_flag follows it
+    # unless the user overrides. rating_source: "default" (nothing known), "civitai" (set on import or refresh) or
+    # "user" (set in the app; a Civitai refresh never changes it).
+    content_rating: Mapped[str] = mapped_column(String(8), default="PG", server_default="PG", nullable=False)
+    rating_source: Mapped[str] = mapped_column(String(16), default="default", server_default="default", nullable=False)
+    civitai_version_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Preview image file under STORAGE_BASE_PATH/lora_previews. Never returned by the API (only has_preview is).
+    preview_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preview_source: Mapped[str | None] = mapped_column(String(16), nullable=True)  # "civitai" | "upload"
+    preview_media_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+    @property
+    def has_preview(self) -> bool:
+        return bool(self.preview_path)

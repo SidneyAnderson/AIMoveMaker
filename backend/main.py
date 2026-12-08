@@ -56,9 +56,30 @@ async def lifespan(app: FastAPI):
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Description backfill skipped: {type(e).__name__}: {e}")
 
+    async def _backfill_lora_ratings():
+        """Civitai LoRAs never rated (rating_source "default") get their rating and preview from Civitai once.
+        Best effort: offline or a missing key just leaves them PG with no preview; the LoRA view can refresh."""
+        try:
+            from backend.database import async_session_factory
+            from backend.models.lora_registry import LoRARegistry
+            from backend.services import lora_media_service
+            from sqlalchemy import select
+
+            async with async_session_factory() as db:
+                rows = (await db.execute(select(LoRARegistry).where(
+                    LoRARegistry.is_active == True, LoRARegistry.civitai_id.is_not(None),  # noqa: E712
+                    LoRARegistry.rating_source == "default"))).scalars().all()
+                for lora in rows:
+                    result = await lora_media_service.refresh_from_civitai(db, lora)
+                    logger.info(f"LoRA rating backfill {lora.id}: {result.get('status')} {result.get('rating', '')}")
+                await db.commit()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"LoRA rating backfill skipped: {type(e).__name__}")
+
     if settings.ENVIRONMENT != "test":
         asyncio.get_event_loop().create_task(_reap_paid_orphans())
         await _backfill_descriptions()
+        asyncio.get_event_loop().create_task(_backfill_lora_ratings())
     yield
     # Shutdown
     logger.info("AI Movie Maker shutting down")

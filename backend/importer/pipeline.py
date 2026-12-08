@@ -351,6 +351,20 @@ def run_safety_gate(session: Session, import_id: str, publish: Publish | None = 
         return False
 
 
+def _rate_and_preview(row: LoRARegistry, civ: dict) -> None:
+    """Content rating and preview image from the Civitai version the LoRA came from. Best effort: a Civitai or
+    network problem leaves the LoRA at PG with no preview (the user can set both in the app) and never fails the
+    import."""
+    if not civ or "images" not in civ:
+        return
+    try:
+        from backend.services.lora_media_service import apply_civitai_meta
+
+        apply_civitai_meta(row, civ)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("LoRA rating / preview from Civitai skipped", extra={"error": type(exc).__name__})
+
+
 def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float) -> None:
     """IMPORT-15/16: library row with layout, quant, notes, visibility, owner and the converted artifact's hash."""
     from backend.h3_registry import H3_COMPANIONS, minimax_license_status
@@ -391,9 +405,11 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
                            target_partition=lora.get("partition_hint", "both"), key_layout=lora.get("key_layout"),
                            converted=bool(prov.get("conversion")), trigger_words=civ.get("trained_words") or [],
                            lora_compatibility_notes=notes, **common)
+        row.civitai_version_id = imp.civitai_version_id
         session.add(row)
         session.flush()
         imp.lora_id = row.id
+        _rate_and_preview(row, civ)
     else:
         partition = opts.get("h3_partition") or ("ref2va" if det.get("component") == "transformer_ref" else "fl2va")
         mb = int(round(peak_gb * 1024))
