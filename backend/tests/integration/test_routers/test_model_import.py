@@ -86,12 +86,18 @@ def _old(path):
     os.utime(path, (t, t))
 
 
-def h3_lora(path):
-    # Metadata carries the file name so each test file has its own bytes (the importer dedups by hash).
-    write_safetensors(path, {"lora_unet_blocks_0_attn_qkv_proj.lora_down.weight": T([16, 5376]),
-                             "lora_unet_blocks_0_attn_qkv_proj.lora_up.weight": T([21504, 16]),
-                             "lora_unet_token_refiner_blocks_0_mlp_fc1.lora_down.weight": T([16, 5376])},
-                      {"name": f"{path.name}-{time.time_ns()}"})
+def h3_lora(path, metadata: dict | None = None):
+    """A small real musubi-tuner (`lora_unet_`) H3 LoRA. Metadata carries the file name so each test file has its own
+    bytes (the importer dedups by hash)."""
+    import torch
+    from safetensors.torch import save_file
+
+    g = torch.Generator().manual_seed(time.time_ns() % (2 ** 31))  # distinct weights: the converted file is deduped
+    save_file({"lora_unet_blocks_0_attn_qkv_proj.lora_down.weight": torch.randn(4, 64, generator=g),
+               "lora_unet_blocks_0_attn_qkv_proj.lora_up.weight": torch.randn(192, 4, generator=g),
+               "lora_unet_token_refiner_blocks_0_mlp_fc1.lora_down.weight": torch.randn(4, 64, generator=g),
+               "lora_unet_token_refiner_blocks_0_mlp_fc1.lora_up.weight": torch.randn(256, 4, generator=g)},
+              str(path), metadata={"name": f"{path.name}-{time.time_ns()}", **(metadata or {})})
 
 
 async def _engineer(db_session):
@@ -201,7 +207,7 @@ async def test_duplicate_artifact_is_refused(client, db_session, test_engine, li
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind,code", [("packed", "conversion_failed"), ("quant", "unsupported_comfy_quant"),
+@pytest.mark.parametrize("kind,code", [("packed", "conversion_failed"), ("quant", "conversion_failed"),
                                        ("other_lora", "lora_architecture_mismatch")])
 async def test_unsupported_sources_fail_closed(client, db_session, test_engine, lib, kind, code):
     admin, eng = await _engineer(db_session)
@@ -210,7 +216,10 @@ async def test_unsupported_sources_fail_closed(client, db_session, test_engine, 
         write_safetensors(src, {"blocks.0.attn.qkv_proj.weight": T([21504, 5376]), "adaln_basis": T([8, 2688])},
                           {"converted_from": "diffusers MiniMax-H3 transformer"})
     elif kind == "quant":
-        write_safetensors(src, {"blocks.0.attn.qkv_proj.weight": T([1, 1], "I8")},
+        # A pruned int8 ConvRot checkpoint: dequantizable, but the pruned AdaLN expansion is not verified (R2).
+        write_safetensors(src, {"blocks.0.attn.qkv_proj.weight": T([1, 1], "I8"),
+                                "blocks.0.attn.qkv_proj.weight_scale": T([1, 1], "F32"),
+                                "adaln_t_table": T([1025, 8], "F32")},
                           {"h3_native_hq.topology": "bf16_edges_int8_interiors"})
     else:
         write_safetensors(src, {"lora_unet_down_blocks_0_attentions_0_proj_in.lora_down.weight": T([8, 320])})
@@ -221,6 +230,8 @@ async def test_unsupported_sources_fail_closed(client, db_session, test_engine, 
         assert pipeline.run_import(s, iid) == "failed"
     view = (await client.get(f"/api/models/imports/{iid}")).json()
     assert view["error_code"] == code and src.exists()
+    if kind == "quant":
+        assert "pruned" in (view.get("error_msg") or view.get("gate_log") or json.dumps(view))
 
 
 @pytest.mark.asyncio
@@ -284,3 +295,41 @@ async def test_import_api_rules(client, db_session, lib, tmp_path):
     resp = await client.post("/api/models/imports", json={"source": "civitai",
                                                           "civitai_url": "https://civitai.com/models/1"})
     assert resp.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_int8_convrot_checkpoint_converts_then_quantizes(client, db_session, test_engine, lib, tmp_path,
+                                                                monkeypatch):
+    """Dec 7, 2026: a ComfyUI int8 ConvRot H3 checkpoint is converted (not rejected) and keeps its original."""
+    from backend.tests.unit.test_services.test_comfy_quant import _comfy_checkpoint
+
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    h3 = tmp_path / "h3dir"
+    (h3 / "transformer").mkdir(parents=True)
+    (h3 / "transformer" / "config.json").write_text("{}")
+    monkeypatch.setattr(get_settings(), "H3_MODEL_DIR", str(h3))
+    src = lib / "minimax_h3_fl2va_int8_convrot.safetensors"
+    _comfy_checkpoint(src)
+    seen = {}
+
+    def fake_quant(model_dir, sub, out):
+        seen["files"] = sorted(p.name for p in (model_dir / sub).iterdir())
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "modelopt_nvfp4.pth").write_bytes(b"nvfp4")
+        return {"recipe": "ModelOpt W4A16_NVFP4"}
+
+    monkeypatch.setattr(pipeline, "quantize_nvfp4", fake_quant)
+    act_as(admin)
+    iid = (await client.post("/api/models/imports", json={"source": "local", "local_path": str(src),
+                                                           "name": "int8", "target_quant": "nvfp4"})).json()["import_id"]
+    with _sync(test_engine) as s:
+        assert pipeline.run_import(s, iid) == "safety_gate"
+        imp = s.get(ModelImport, iid)
+        prov = imp.source_metadata["provenance"]
+        assert imp.detected_layout == "comfyui_quant" and prov["lossy"] is True and prov["dequantized_layers"] == 4
+        assert pipeline.run_safety_gate(s, iid, runtime_factory=fake_runtime()) is True
+        row = s.get(ModelRegistry, s.get(ModelImport, iid).model_id)
+        assert "LOSSY" in row.lora_compatibility_notes and row.source_layout == "comfyui_quant"
+    assert "config.json" in seen["files"] and "diffusion_pytorch_model.safetensors.index.json" in seen["files"]
+    assert src.exists()
