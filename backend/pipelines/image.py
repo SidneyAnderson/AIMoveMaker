@@ -25,6 +25,8 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from backend.services.job_progress import hook_current_steps, report_stage
+
 
 @dataclass
 class ImageGenResult:
@@ -221,6 +223,7 @@ class ImagePipeline:
         self.unload()
 
         logger.info(f"Loading image pipeline: model={model_path}, family={family}, mode={mode}")
+        report_stage(f"loading {family} model")
         self._family = family
         self._modular = False
 
@@ -471,6 +474,7 @@ class ImagePipeline:
                 return FluxPipeline.from_pretrained(model_path, transformer=None, vae=None, torch_dtype=torch.bfloat16,
                                                     device_map="cuda")
 
+            report_stage("loading FLUX text encoders")
             with mm.stage("flux_text_encode", enc_sizes):
                 enc = mm.acquire(("flux_encode", model_path), load_encoders, release=_release_pipeline)
                 with torch.no_grad():
@@ -482,6 +486,7 @@ class ImagePipeline:
         den_sizes = {k: sizes[k] for k in ("transformer", "vae") if k in sizes}
 
         def load_denoiser():
+            report_stage("loading FLUX transformer")
             with mm.stage("flux_load_transformer", den_sizes):
                 return FluxPipeline.from_pretrained(model_path, text_encoder=None, text_encoder_2=None,
                                                     tokenizer=None, tokenizer_2=None, torch_dtype=torch.bfloat16,
@@ -634,6 +639,7 @@ class ImagePipeline:
             gen_kwargs["callback_on_step_end"] = callback_on_step_end
 
         if self._modular:
+            hook_current_steps(self._pipe)
             image = self._pipe(prompt=positive_prompt, height=height, width=width, num_inference_steps=steps,
                                generator=generator, output="images")[0]
         else:
@@ -782,6 +788,7 @@ class ImagePipeline:
         if self._modular:
             # Klein edits are image-conditioned and take no mask. The protect-faces mask (255 = editable) is
             # applied after the edit: pixels outside the editable region are restored from the source (C14-03).
+            hook_current_steps(self._pipe)  # modular Klein has no callback_on_step_end; count its denoise loop
             edited = self._pipe(prompt=positive_prompt, image=[source], height=source.height, width=source.width,
                                 num_inference_steps=steps, generator=generator, output="images")[0]
             if edited.size != source.size:

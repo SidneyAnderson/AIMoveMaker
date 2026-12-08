@@ -659,6 +659,9 @@ class H3Runtime:
             self.transformer_resident = False
             gc.collect()
             torch.cuda.empty_cache()
+        from backend.services.job_progress import hook_current_steps, report_stage
+
+        report_stage("encoding prompt", pct=6)
         enc_stage = mm.stage("h3_text_encode", None)
         enc_row = enc_stage.__enter__()
         headroom = text_encode_headroom_gb(self.ckpts.partition, len(references or []), getattr(self, "lean_encode", False))
@@ -710,6 +713,7 @@ class H3Runtime:
             enc_stage.__exit__(None, None, None)
         den_headroom = denoise_headroom_gb(self.ckpts.partition, width, height, frames, len(references or []))
         self._size_scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
+        report_stage("loading H3 transformer", pct=8)
         with mm.stage("h3_load_transformer", None) as tr_row:
             self._reload_transformer(den_headroom)
             torch.cuda.synchronize()
@@ -726,6 +730,7 @@ class H3Runtime:
             extra, res = 0.0, None
             for attempt in range(DENOISE_OOM_RETRIES + 1):
                 rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
+                hook_current_steps(rest)  # per-step progress bar: the H3 modular loop has no callback_on_step_end
                 oom = None
                 try:
                     res = rest(**rest_kwargs, num_inference_steps=steps,

@@ -172,6 +172,7 @@ class H3Worker:
         key = (ckpts.model_dir, ckpts.text_encoder_ckpt, ckpts.transformer_ckpt, ckpts.partition)
         if self.s.H3_WARM_WORKER and _WARM["key"] == key and self.ctx.runtime_factory is None:
             self.metrics["warm"] = True
+            self._progress(3, f"H3 {ckpts.partition} ready (warm)")
             return _WARM["rt"]
         left = unload_warm()  # B4-02: one partition on the card at a time
         try:  # image jobs share this worker (v1.6 test run): drop a warm image pipeline before H3 loads
@@ -186,7 +187,7 @@ class H3Worker:
         if factory is None:
             from backend.engines.h3_runtime import H3Runtime as factory  # noqa: N813
         rt = factory(ckpts)
-        self._progress(5, f"loading H3 {ckpts.partition}")
+        self._progress(3, f"loading H3 {ckpts.partition}")
         try:
             self.metrics["load_s"] = round(rt.load(), 1)
         except Exception:
@@ -286,9 +287,21 @@ class H3Worker:
         seeds = self._seeds(request)
         previews = bool(request.options.get("previews"))
         files = []
+        from backend.services.job_progress import current_reporter
+
+        rep = current_reporter()
         for i, seed in enumerate(seeds):
-            self._progress(10 + int(80 * i / len(seeds)), f"render {i + 1} of {len(seeds)} (seed {seed})")
+            take = f"take {i + 1} of {len(seeds)}: " if len(seeds) > 1 else ""
+            steps = int(request.steps or 0)
+            if rep is not None and steps:
+                # The denoise steps of all takes share one counter (take 2 of 3, step 5 of 12).
+                rep.phase(f"{take}preparing", base=10 + 80 * i / len(seeds), span=80 / len(seeds), units=steps,
+                          unit_offset=i * steps, total_units=len(seeds) * steps)
+            if not (rep is not None and steps):
+                self._progress(10 + int(80 * i / len(seeds)), f"{take}preparing" if take else "preparing")
             path = self._force_audio(request, render_one(seed))
+            if rep is not None:
+                rep.stage_update(f"{take}saving", pct=10 + int(80 * (i + 1) / len(seeds)) - 1, reset_steps=False)
             files.append(RenderedFile(path=path, role="preview" if previews else "output", seed=seed,
                                       subtype="preview" if previews else subtype))
         return files
