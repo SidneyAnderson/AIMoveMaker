@@ -380,3 +380,45 @@ async def test_fallback_routes_rbac_and_failures(client, db_session, test_engine
     clip_row = await db_session.get(VideoClip, cont["id"])
     await db_session.refresh(clip_row)
     assert clip_row.render_state == "error"
+
+
+@pytest.mark.asyncio
+async def test_h3_job_records_stage_steps_eta_and_heartbeat(client, db_session, test_engine, h3_profile, tmp_path,
+                                                            monkeypatch, dispatched, refs_passthrough):
+    """The H3 job writes stage labels, a step counter and a heartbeat to its Job row (render progress bar)."""
+    from sqlalchemy import create_engine as _ce
+
+    from backend.services import job_progress as jp
+
+    monkeypatch.setattr(jp, "_sync_engine", lambda: _ce(str(test_engine.url).replace("+aiosqlite", "")))
+    seen: list[dict] = []
+
+    class SteppingRuntime(fake_runtime([])):
+        def render(self, prompt, *, frames, width, height, steps, **kw):
+            rep = jp.current_reporter()
+            jp.report_stage("encoding prompt", pct=6)
+            jp.report_stage("loading H3 transformer", pct=8)
+            jp.report_phase("denoising", base=10, span=80, units=steps)  # what the modular step hook does
+            for k in range(1, steps + 1):
+                jp.report_step(k, steps)
+            seen.append({"history": list(rep.history)})
+            return super().render(prompt, frames=frames, width=width, height=height, steps=steps, **kw)
+
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="a lighthouse at dusk")
+    resp = await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                                 "source_entity_type": "videoclip", "source_entity_id": clip["id"]})
+    assert resp.status_code == 201, resp.text
+    sent = dispatched[-1]
+    with _sync(test_engine) as s:
+        assert execute_job(s, *sent["args"], runtime_factory=SteppingRuntime)["status"] == "done"
+    job = await _job(db_session, resp.json()["id"])
+    assert job.status == "done" and job.progress_pct == 100
+    assert job.progress_stage == "done" and job.last_progress_at is not None
+    assert job.current_step == job.total_steps and job.total_steps >= 1
+    history = seen[0]["history"]
+    stages = [h["progress_stage"] for h in history]
+    assert "encoding prompt" in stages and "loading H3 transformer" in stages
+    assert any(h["progress_stage"] == "denoising" and h["current_step"] for h in history)
+    pcts = [h["progress_pct"] for h in history]
+    assert pcts == sorted(pcts)  # the bar never goes backwards
