@@ -19,6 +19,9 @@ import PromptIDE from '@/components/prompt/PromptIDE'
 import { getAssetDownloadUrl } from '@/api/assets'
 import { createTemplate, listHistory, listTemplates, applyTemplate, createHistory } from '@/api/prompts'
 import { toast } from 'sonner'
+import LoraPreview from '@/components/loras/LoraPreview'
+import LoraTabs from '@/components/loras/LoraTabs'
+import type { LoraTab } from '@/api/loras'
 
 interface KeyframeFormData {
   prompt: string
@@ -134,6 +137,8 @@ export default function StoryboardView() {
     enabled: !!projectId,
   })
 
+  // SFW / NSFW tab of the LoRA picker below (NSFW LoRAs are kept apart; their previews are blurred)
+  const [loraTab, setLoraTab] = useState<LoraTab>('sfw')
   // LoRA registry for advanced editor (#10)
   const { data: lorasData } = useQuery({
     queryKey: ['loras'],
@@ -142,6 +147,15 @@ export default function StoryboardView() {
       return res.data
     },
   })
+
+  const allLoras: any[] = lorasData?.items || []
+  const loraById: Record<string, any> = Object.fromEntries(allLoras.map((l: any) => [l.id, l]))
+  // The open tab's LoRAs; a LoRA already in the stack always stays in its own select so it never shows as blank.
+  const tabLoras = allLoras.filter((l: any) => !!l.nsfw_flag === (loraTab === 'nsfw'))
+  const pickerLoras = (selectedId: string) =>
+    selectedId && loraById[selectedId] && !tabLoras.some((l: any) => l.id === selectedId)
+      ? [loraById[selectedId], ...tabLoras]
+      : tabLoras
 
   const keyframes: any[] = data?.items || []
   const selectedKeyframe = keyframes.find((kf: any) => kf.id === selectedKeyframeId)
@@ -409,10 +423,17 @@ export default function StoryboardView() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs text-text-secondary flex items-center gap-1"><Layers className="w-3 h-3" /> LoRA Stack</label>
+                    <LoraTabs
+                      tab={loraTab}
+                      onChange={setLoraTab}
+                      sfwCount={lorasData?.sfw_count ?? 0}
+                      nsfwCount={lorasData?.nsfw_count ?? 0}
+                      compact
+                    />
                     <button
                       type="button"
                       onClick={() => {
-                        const firstLora = lorasData?.items?.[0]
+                        const firstLora = tabLoras[0]
                         if (firstLora) {
                           setForm({
                             ...form,
@@ -443,10 +464,11 @@ export default function StoryboardView() {
                             className="flex-1 bg-bg-surface border border-border rounded px-2 py-1 text-xs"
                           >
                             <option value="">Select LoRA...</option>
-                            {(lorasData?.items || []).map((l: any) => (
+                            {pickerLoras(entry.lora_id).map((l: any) => (
                               <option key={l.id} value={l.id}>{l.name || l.id} ({l.architecture || 'sd'})</option>
                             ))}
                           </select>
+                          {loraById[entry.lora_id] && <LoraPreview lora={loraById[entry.lora_id]} className="w-8 h-8" />}
                           <input
                             type="range"
                             min="0"
