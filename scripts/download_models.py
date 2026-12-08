@@ -213,6 +213,12 @@ def download_cli(root: Path) -> list[str] | None:
     return [found, "download"] if found else None
 
 
+def display_cli(cli: list[str] | None) -> list[str]:
+    if not cli:
+        return ["hf", "download"]
+    return [Path(cli[0]).name, *cli[1:]]
+
+
 def download_command(cli: list[str], model: Model, target: Path) -> list[str]:
     # Each pattern gets its own flag: with several values after one --include the CLI reads the rest as file names
     # (see backend/tasks/vastai_tasks.py, third live run, December 2, 2026).
@@ -363,7 +369,8 @@ def main(argv: list[str] | None = None) -> int:
                 skipped.append(m.key)
                 continue
         if args.dry_run:
-            print("  + " + " ".join(download_command(cli or ["hf", "download"], m, r["target"])))
+            # Show the CLI by name only, so the listing does not depend on where `hf` happens to be installed.
+            print("  + " + " ".join(download_command(display_cli(cli), m, r["target"])))
             continue
         if cli is None:
             print(f"  FAIL {m.key}: neither `hf` nor `huggingface-cli` was found (huggingface_hub).")

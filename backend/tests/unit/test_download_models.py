@@ -1,12 +1,16 @@
 """Installer foundation-model downloads (owner request, December 8, 2026). Dry runs only: nothing is downloaded."""
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+# The download CLI is `hf` (huggingface_hub >= 1.0) or `huggingface-cli` (older), depending on the machine.
+HF = r"(?:hf|huggingface-cli)"
 
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("download_models", ROOT / "scripts" / "download_models.py")
@@ -68,7 +72,7 @@ def test_dry_run_lists_planned_downloads_in_default_folders(clone):
         "lightx2v/RelayVSR_X2": "models/upscalers/RelayVSR_X2",
     }
     for repo, rel in expected.items():
-        assert f"+ hf download {repo} --local-dir {clone}/{rel} " in text, repo
+        assert re.search(rf"\+ {HF} download {re.escape(repo)} --local-dir {re.escape(str(clone))}/{rel} ", text), repo
     assert "Total still to download" in text
     assert "LoRAs are not downloaded" in text
     assert not (clone / "models").exists()          # dry run writes nothing
@@ -97,14 +101,14 @@ def test_gated_models_skipped_without_token(clone):
                       ("sam3.1", "facebook/sam3.1")):
         assert f"SKIP {key}: {repo} is gated and HF_TOKEN is not set" in text
         assert f"https://huggingface.co/{repo}" in text
-        assert f"+ hf download {repo} " not in text
-    assert "+ hf download openai/whisper-large-v3-turbo " in text
+        assert not re.search(rf"\+ {HF} download {repo} ", text)
+    assert re.search(rf"\+ {HF} download openai/whisper-large-v3-turbo ", text)
 
 
 def test_gated_models_planned_with_token_and_token_not_printed(clone):
     secret = "hf_fake_token_for_test_only"
     out = run_dl(clone, "--dry-run", "--models", "flux1-dev", env={"HF_TOKEN": secret})
-    assert "+ hf download black-forest-labs/FLUX.1-dev " in out.stdout
+    assert re.search(rf"\+ {HF} download black-forest-labs/FLUX.1-dev ", out.stdout)
     assert "--token" not in out.stdout
     assert secret not in out.stdout and secret not in out.stderr
 
@@ -117,7 +121,7 @@ def test_complete_model_is_skipped(clone):
     (target / dm.COMPLETE_MARKER).write_text("{}")
     out = run_dl(clone, "--dry-run", "--models", "whisper")
     assert "complete" in out.stdout
-    assert "+ hf download openai/whisper-large-v3-turbo" not in out.stdout
+    assert not re.search(rf"\+ {HF} download openai/whisper-large-v3-turbo", out.stdout)
 
 
 def test_h3_conversion_planned_with_opt_out(clone):
@@ -137,9 +141,9 @@ def test_install_dry_run_model_options(clone):
     shutil.copy(ROOT / ".env.example", clone / ".env.example")
     base = ["bash", str(ROOT / "scripts" / "install.sh"), "--dry-run", "--root", str(clone)]
     out = subprocess.run(base, capture_output=True, text=True, timeout=60).stdout
-    assert "Foundation models" in out and "+ hf download MiniMaxAI/MiniMax-H3 " in out
+    assert "Foundation models" in out and re.search(rf"\+ {HF} download MiniMaxAI/MiniMax-H3 ", out)
     assert out.index("Foundation models") < out.index("Seeding the bootstrap Admin")   # download before the seed
     none = subprocess.run([*base, "--skip-models"], capture_output=True, text=True, timeout=60).stdout
-    assert "Model downloads skipped" in none and "+ hf download" not in none
+    assert "Model downloads skipped" in none and not re.search(rf"\+ {HF} download", none)
     some = subprocess.run([*base, "--models", "kokoro"], capture_output=True, text=True, timeout=60).stdout
-    assert "+ hf download hexgrad/Kokoro-82M " in some and "MiniMaxAI/MiniMax-H3 --local-dir" not in some
+    assert re.search(rf"\+ {HF} download hexgrad/Kokoro-82M ", some) and "MiniMaxAI/MiniMax-H3 --local-dir" not in some
