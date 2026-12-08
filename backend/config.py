@@ -1,5 +1,16 @@
-from pydantic_settings import BaseSettings
 from functools import lru_cache
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings
+
+from backend.repo_paths import (
+    REPO_ROOT,
+    DEFAULT_LAYOUT,
+    REPO_RELATIVE_PATH_KEYS,
+    REPO_RELATIVE_PATH_LIST_KEYS,
+    resolve_repo_path,
+    resolve_repo_path_list,
+)
 
 
 class Settings(BaseSettings):
@@ -8,7 +19,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     ENVIRONMENT: str = "development"
     LOG_LEVEL: str = "INFO"
-    STORAGE_BASE_PATH: str = "./storage"
+    STORAGE_BASE_PATH: str = DEFAULT_LAYOUT["STORAGE_BASE_PATH"]
 
     # Single-user local mode (owner decision, Dec 7, 2026). True: no login, no password and no bearer token; every
     # API and WebSocket request runs as one built-in local Admin who may take every persona action (Engineer,
@@ -44,14 +55,14 @@ class Settings(BaseSettings):
     # MiniMax H3 artifacts registered by the seed (v1.5 B5). H3_MODEL_DIR is the official MiniMaxAI/MiniMax-H3 repo
     # (VAE, audio VAE); H3_CONVERTED_DIR holds the ModelOpt NVFP4 checkpoints written by phase0/modelopt_convert.py.
     # Prefer the WSL Linux filesystem; paths under /mnt/ work but read slowly (INSTALL-03).
-    H3_MODEL_DIR: str = ""
-    H3_CONVERTED_DIR: str = ""
+    H3_MODEL_DIR: str = DEFAULT_LAYOUT["H3_MODEL_DIR"]
+    H3_CONVERTED_DIR: str = DEFAULT_LAYOUT["H3_CONVERTED_DIR"]
 
     # Import Model (v1.4 A6.2, INSTALL-07): staging, converted-library storage and the python that runs ModelOpt
     # quantization (the import / GPU venv; the API venv has no torch). Empty dirs default under STORAGE_BASE_PATH.
     IMPORT_STAGING_DIR: str = ""
     LIBRARY_STORAGE_DIR: str = ""
-    IMPORT_QUANT_PYTHON: str = "~/.venvs/aimm-modelopt/bin/python"
+    IMPORT_QUANT_PYTHON: str = ""    # empty: <repo>/.venvs/import/bin/python (installer), then ~/.venvs/aimm-modelopt/bin/python
     # Safety-gate sample render (IMPORT-10): the shortest clip H3 renders (124 frames = 17*7+5, 5 s at 24 fps; the
     # Diffusers pipeline refuses anything outside 124 to 345, measured 2026-12-02).
     IMPORT_GATE_FRAMES: int = 124
@@ -134,26 +145,26 @@ class Settings(BaseSettings):
     # the weights folder (wan_x2.safetensors, flash_x2.safetensors from lightx2v/RelayVSR_X2), a checkout of
     # github.com/ModelTC/LightX2V and a Python environment with it installed must exist. When any is missing, upscales
     # use the labeled ffmpeg lanczos fallback. Block offload trades speed for memory on a busy card.
-    UPSCALER_MODEL_DIR: str = ""
+    UPSCALER_MODEL_DIR: str = DEFAULT_LAYOUT["UPSCALER_MODEL_DIR"]
     LIGHTX2V_DIR: str = ""       # empty: <repo>/.vendor/LightX2V (installer), then ~/src/LightX2V
     UPSCALER_PYTHON: str = ""    # empty: <repo>/.venvs/upscale/bin/python (installer), then ~/.venvs/aimm-upscale
     UPSCALER_BLOCK_OFFLOAD: bool = False
 
     # Phase 4 audio and mask tools (Note N5 to N7): folder holding whisper-large-v3-turbo, Qwen3-ASR-1.7B,
     # Qwen3-ForcedAligner-0.6B, VoxCPM2, sam3.1. Run in the audio venv (gpu_audio queue).
-    AUDIO_MODEL_ROOT: str = ""
+    AUDIO_MODEL_ROOT: str = DEFAULT_LAYOUT["AUDIO_MODEL_ROOT"]
     # Caption cue shaping (Note N5): a cue closes at sentence end, at this many characters, or this many seconds.
     CAPTION_MAX_CHARS: int = 84
     CAPTION_MAX_S: float = 6.0
 
     # Keyframe image models (v1.4 A18): folder holding Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein, ...
-    IMAGE_MODEL_ROOT: str = ""
+    IMAGE_MODEL_ROOT: str = DEFAULT_LAYOUT["IMAGE_MODEL_ROOT"]
     # FLUX.1 Dev (v1.6 C1). Local Diffusers layout (model_index.json, transformer, text encoders, VAE).
     # The owner's copies live on A:\\AIModelsProd (HOT shortcut diffusion_models/HOT/FLUX1D). Set this to
     # that folder. The app does not download the gated black-forest-labs/FLUX.1-dev repo.
-    FLUX1_DEV_DIR: str = ""
+    FLUX1_DEV_DIR: str = DEFAULT_LAYOUT["FLUX1_DEV_DIR"]
     # Character LoRAs (v1.6 C2). A FLUX/FRIENDS-style folder. Relative LoRA file names resolve under it.
-    FLUX_LORA_ROOT: str = ""
+    FLUX_LORA_ROOT: str = DEFAULT_LAYOUT["FLUX_LORA_ROOT"]
     # v1.6 C7-03 / C13-03: shots that name two or more Characters route to Ref2VA keep_consistent. The owner turned
     # this on December 7, 2026 after the 1344x768 C6-07 measurements. Set false to route them to FL2VA again.
     REF2VA_MULTI_CHARACTER_AVAILABLE: bool = True
@@ -188,7 +199,21 @@ class Settings(BaseSettings):
 
     # extra="ignore": the Admin .env also holds provider secrets (CIVITAI_API_KEY, HF_TOKEN, ...) that are read
     # through backend/secrets_store.py, not as Settings fields (v1.4 A4.5).
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
+    # The clone's own .env, whatever the working directory (workers and scripts may start elsewhere).
+    model_config = {"env_file": str(REPO_ROOT / ".env"), "env_file_encoding": "utf-8", "extra": "ignore"}
+
+    @model_validator(mode="after")
+    def _resolve_repo_relative_paths(self):
+        # A relative value resolves against the repo root; an absolute value is kept as written. An explicit empty
+        # value (KEY= in .env) stays empty, which keeps its old meaning of "not configured", so an existing install
+        # whose .env blanks a key is not moved to the clone's default folder.
+        for key in REPO_RELATIVE_PATH_KEYS:
+            # STORAGE_BASE_PATH always had a default (./storage), so an empty value falls back to <repo>/storage.
+            default = DEFAULT_LAYOUT["STORAGE_BASE_PATH"] if key == "STORAGE_BASE_PATH" else ""
+            setattr(self, key, resolve_repo_path(getattr(self, key), default))
+        for key in REPO_RELATIVE_PATH_LIST_KEYS:
+            setattr(self, key, resolve_repo_path_list(getattr(self, key)))
+        return self
 
 
 @lru_cache
