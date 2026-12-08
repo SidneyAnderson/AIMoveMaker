@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 from backend.config import get_settings
+from backend.repo_paths import resolve_import_quant_python
 
 REPO = Path(__file__).resolve().parents[2]
 MODELOPT_SCRIPT = REPO / "phase0" / "modelopt_convert.py"
@@ -67,7 +68,7 @@ def component_dir_for(src: str, detection: dict, partition: str, work_dir: Path)
 
 def quantize_nvfp4(model_dir: Path, subfolder: str, out_dir: Path, timeout_s: int = 6 * 3600) -> dict:
     """Run ModelOpt NVFP4 conversion; returns its manifest. Raises ImportStepError on failure."""
-    py = os.path.expanduser(get_settings().IMPORT_QUANT_PYTHON)
+    py = resolve_import_quant_python(get_settings().IMPORT_QUANT_PYTHON)
     cmd = [py, str(MODELOPT_SCRIPT), "--model-dir", str(model_dir), "--subfolder", subfolder,
            "--cls", "MiniMaxH3Transformer3DModel", "--out", str(out_dir)]
     try:
