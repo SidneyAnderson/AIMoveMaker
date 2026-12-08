@@ -11,12 +11,13 @@ from backend.database import get_db
 from backend.dependencies import get_current_active_user
 from backend.models.user import User
 from backend.schemas.models import (
-    LoRARegistryCreate, LoRARegistryListResponse, LoRARegistryResponse, LoRARegistryUpdate,
+    LoRAMergeRequest, LoRARegistryCreate, LoRARegistryListResponse, LoRARegistryResponse, LoRARegistryUpdate,
 )
 from backend.lora_previews import MAX_BYTES
 from backend.services import lora_media_service
+from backend.services import lora_cleanup
 from backend.services.registry_service import (
-    _check_can_manage, delete_lora, get_lora, list_loras, register_lora, update_lora,
+    _check_can_manage, get_lora, list_loras, register_lora, update_lora,
 )
 
 router = APIRouter(prefix="/loras", tags=["LoRA Registry"])
@@ -65,6 +66,41 @@ async def register_lora_endpoint(
     return await register_lora(db, current_user.id, body.model_dump(), user=current_user)
 
 
+# --- Duplicates and merge (owner request December 8, 2026) ---
+
+@router.get("/duplicates")
+async def list_duplicate_loras_endpoint(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Groups of LoRA rows that are the same file or the same content, with a suggested row to keep."""
+    return {"groups": await lora_cleanup.find_duplicate_groups(db, current_user)}
+
+
+@router.get("/{lora_id}/references")
+async def lora_references_endpoint(
+    lora_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """What references this LoRA, and whether it can be deleted."""
+    lora = await get_lora(db, lora_id, current_user)
+    return await lora_cleanup.lora_references(db, lora.id)
+
+
+@router.post("/merge")
+async def merge_loras_endpoint(
+    body: LoRAMergeRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Merge duplicate LoRA rows into `keep_id`: repoint character links, imports, shots, keyframes and history to the
+    kept row, then remove the duplicates from the library. Refused unless the rows are the same file or content."""
+    result = await lora_cleanup.merge_loras(db, current_user, body.keep_id, body.merge_ids)
+    await db.commit()
+    return result
+
+
 @router.get("/{lora_id}", response_model=LoRARegistryResponse)
 async def get_lora_endpoint(
     lora_id: str,
@@ -90,7 +126,9 @@ async def delete_lora_endpoint(
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    await delete_lora(db, lora_id, current_user)
+    """Remove the LoRA from the library (soft delete). 409 resource_in_use while a character, shot, keyframe, prompt
+    template or queued/running job references it. The LoRA file on disk is never deleted."""
+    await lora_cleanup.delete_lora_checked(db, lora_id, current_user)
     return None
 
 
