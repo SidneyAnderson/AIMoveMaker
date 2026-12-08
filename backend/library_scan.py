@@ -35,16 +35,27 @@ def read_safetensors_header(path: str) -> tuple[dict, dict]:
     return header, metadata
 
 
+def is_comfy_quantized(tensors: dict) -> bool:
+    """True only when the tensors themselves are quantized: ComfyUI `comfy_quant` markers, `weight_scale` /
+    `scale_weight` side tensors, or int8 weights. Training metadata that merely names a ConvRot base (a LoRA trained
+    on `minimax_h3_*_int8_convrot`, `ss_minimax_h3_convrot_int8`) does not count: such LoRAs are plain float."""
+    for k, v in tensors.items():
+        if k.endswith((".comfy_quant", ".weight_scale", ".scale_weight")):
+            return True
+        if isinstance(v, dict) and str(v.get("dtype", "")).upper() == "I8":
+            return True
+    return False
+
+
 def classify_header(tensors: dict, metadata: dict) -> dict:
     keys = list(tensors)
-    meta_text = json.dumps(metadata).lower()
     out = {"tensor_count": len(keys), "quant_format": None, "notes": None}
     dtypes = {str(v.get("dtype", "")).upper() for v in tensors.values() if isinstance(v, dict)}
-    if any("comfy_quant" in k or "convrot" in k.lower() for k in keys) or "h3_native_hq" in meta_text \
-            or "convrot" in meta_text:
+    quantized = is_comfy_quantized(tensors)
+    if quantized and not any(_LORA_KEY.search(k) for k in keys):
         out.update(detected_layout="comfyui_quant", role="generator",
-                   notes="ComfyUI-specific quantization (comfy_quant / ConvRot): import needs the BF16 source "
-                         "(IMPORT-09).")
+                   notes="ComfyUI-quantized H3 (int8 / ConvRot / fp8 scaled): import dequantizes it to BF16, undoes "
+                         "the rotation and renames it to Diffusers (lossy relative to the BF16 original).")
     elif any(_LORA_KEY.search(k) for k in keys):
         layout = "kohya" if any(k.startswith("lora_unet_") for k in keys) else (
             "comfyui" if any(k.startswith("diffusion_model.") for k in keys) else "diffusers")
@@ -52,7 +63,8 @@ def classify_header(tensors: dict, metadata: dict) -> dict:
                        if ("lora_A" in k or "lora_down" in k) and isinstance(v, dict) and v.get("shape")})
         out.update(detected_layout="lora", role=None,
                    notes=f"LoRA keys: {layout}; ranks {rank[:4]}; AdaLN keys: "
-                         f"{sum('adaln' in k.lower() for k in keys)}")
+                         f"{sum('adaln' in k.lower() for k in keys)}"
+                         + ("; ComfyUI-quantized tensors (dequantized on import)" if quantized else ""))
     elif any(_PACKED_H3.search(k) for k in keys):
         out.update(detected_layout="comfyui_packed", role="generator",
                    notes="ComfyUI-packed H3 (fused qkv_proj / pruned AdaLN): import converts it (IMPORT-06).")

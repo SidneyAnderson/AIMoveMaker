@@ -7,7 +7,9 @@ import json
 import re
 from pathlib import Path
 
-from backend.library_scan import _directory_finding, classify_header, read_safetensors_header
+from backend.library_scan import _directory_finding, classify_header, is_comfy_quantized, read_safetensors_header
+
+PRUNED_MARKERS = ("adaln_t_table", "adaln_basis", "adaln_mean")
 
 H3_KEY = re.compile(r"(transformer_blocks\.\d+|blocks[._]\d+[._](attn|mlp)|token_refiner|refiner_blocks|"
                     r"qkv_proj|adaln)")
@@ -30,7 +32,7 @@ def _lora_details(tensors: dict, name_hint: str) -> dict:
     hint = name_hint.lower()
     partition = "ref2va" if ("ref2v" in hint or "transformer_ref" in json.dumps(keys[:50])) else "both"
     return {"key_layout": layout, "ranks": ranks[:8], "adaln_keys": adaln, "family_hint": family,
-            "partition_hint": partition, "tensor_count": len(keys)}
+            "partition_hint": partition, "tensor_count": len(keys), "comfy_quant": is_comfy_quantized(tensors)}
 
 
 def detect(path: str) -> dict:
@@ -50,15 +52,15 @@ def detect(path: str) -> dict:
     c = classify_header(tensors, metadata)
     out = {"layout": c["detected_layout"], "role": c["role"], "quant_format": c["quant_format"],
            "notes": c["notes"], "tensor_count": c["tensor_count"], "is_dir": False,
-           "metadata_keys": sorted(metadata)[:20]}
+           "metadata_keys": sorted(metadata)[:20], "comfy_quantized": is_comfy_quantized(tensors),
+           "pruned": any(m in k for k in tensors for m in PRUNED_MARKERS)}
     if c["detected_layout"] == "lora":
         out["lora"] = _lora_details(tensors, p.name)
     return out
 
 
 def lora_compatibility_notes(lora: dict) -> str:
-    notes = [f"Key layout {lora['key_layout']} (loads through the Diffusers H3 LoRA loader without conversion, "
-             "v1.5 B6-01)", f"ranks {lora['ranks']}"]
+    notes = [f"Source key layout {lora['key_layout']}", f"ranks {lora['ranks']}"]
     if lora["adaln_keys"]:
         notes.append(f"{lora['adaln_keys']} AdaLN-targeted keys: behaviour on converted H3 bases is untested "
                      "(LORA-08 / v1.5 B6-05)")
