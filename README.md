@@ -76,16 +76,29 @@ Then open http://localhost:8000. If the app is already running, starting it agai
 
 ### Model weights
 
-The app never downloads weights. Put them on disk and point `.env` at the folders. Some Hugging Face repositories are gated: accept the license on the model page with your own account first.
+The app never downloads weights. Put them in the default folders inside the clone (see Default layout below), or point `.env` at folders elsewhere with absolute paths. Some Hugging Face repositories are gated: accept the license on the model page with your own account first.
 
-| Setting | Holds |
-|---|---|
-| `H3_MODEL_DIR` | The MiniMax H3 Diffusers folder |
-| `H3_CONVERTED_DIR` | The ModelOpt NVFP4 checkpoints made from it |
-| `IMAGE_MODEL_ROOT` | Keyframe image models |
-| `AUDIO_MODEL_ROOT` | `whisper-large-v3-turbo`, `Qwen3-ASR-1.7B`, `Qwen3-ForcedAligner-0.6B`, `VoxCPM2`, `sam3.1` |
-| `UPSCALER_MODEL_DIR` | `wan_x2.safetensors` and `flash_x2.safetensors` from `lightx2v/RelayVSR_X2` |
-| `LIBRARY_STORAGE_DIR` | Imported models and LoRAs |
+### Default layout
+
+A fresh install keeps every model and storage folder inside the clone (owner decision, December 8, 2026). `scripts/install.sh` creates these folders and prints this table at the end. In `.env`, a relative path is resolved against the clone's root folder, not the working directory, so the API, the workers and the seed agree wherever they are started. An absolute path is used as written, so an existing install that points at another disk keeps its paths. A model folder written as empty (`H3_MODEL_DIR=` and the like) stays empty, meaning "not configured", as before; only a key that is absent gets the clone default. An empty `STORAGE_BASE_PATH` falls back to `<clone>/storage`.
+
+| Setting | Default (relative to the clone) | What goes there |
+|---|---|---|
+| `H3_MODEL_DIR` | `models/h3` | The official MiniMaxAI/MiniMax-H3 Diffusers repo (transformer, VAEs, text encoder) |
+| `H3_CONVERTED_DIR` | `models/h3-converted` | The ModelOpt NVFP4 H3 checkpoints made from it |
+| `IMAGE_MODEL_ROOT` | `models/image` | Keyframe image models: `Krea-2-Turbo`, `Z-Image-Turbo`, `flux-3-image-klein`, `MiniMax-H3-Image` |
+| `AUDIO_MODEL_ROOT` | `models/audio` | `whisper-large-v3-turbo`, `Qwen3-ASR-1.7B`, `Qwen3-ForcedAligner-0.6B`, `VoxCPM2`, `Kokoro-82M`, `sam3.1` |
+| `UPSCALER_MODEL_DIR` | `models/upscalers/RelayVSR_X2` | `wan_x2.safetensors` and `flash_x2.safetensors` from `lightx2v/RelayVSR_X2` |
+| `FLUX1_DEV_DIR` | `models/flux1-dev` | The FLUX.1 Dev Diffusers folder, used for character stills with a FLUX LoRA |
+| `FLUX_LORA_ROOT` | `models/loras/flux` | FLUX character LoRAs (a `FLUX/FRIENDS`-style folder) |
+| `STORAGE_BASE_PATH` | `storage` | Assets, outputs, snapshots, bundles |
+| `LIBRARY_STORAGE_DIR` | `storage/library` (empty: under `STORAGE_BASE_PATH`) | The converted library. Imported models go to `storage/library/models/<import id>/` and imported LoRAs to `storage/library/loras/<import id>/`, two sibling folders |
+| `IMPORT_STAGING_DIR` | `storage/import_staging` (empty: under `STORAGE_BASE_PATH`) | Staging folder used during an import |
+| `LIBRARY_ALLOWED_ROOTS` | empty: `models` and `storage` in the clone, plus the configured storage and H3 folders | Roots that scan and import paths must sit under |
+
+Point `LIBRARY_STORAGE_DIR` at the library folder itself (for example `storage/library`), not at its `models` subfolder; otherwise imported LoRAs land in `.../models/loras`, nested inside `models`.
+
+The import Python environment that runs ModelOpt quantization (`IMPORT_QUANT_PYTHON`) defaults to the installer's `.venvs/import/bin/python` in the clone, then `~/.venvs/aimm-modelopt/bin/python`.
 
 A model with no measured Phase 0 result, or whose folder is missing, stays inactive in the registry.
 

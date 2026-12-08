@@ -239,13 +239,61 @@ fi
 # 5. .env (Admin-managed secrets, mode 0600, never in git)
 # ---------------------------------------------------------------------------
 if [[ ! -f .env ]]; then
-    info "Creating .env from .env.example (mode 0600). Fill in SECRET_KEY and the model paths."
+    info "Creating .env from .env.example (mode 0600). Fill in SECRET_KEY; the model folders default to the clone."
     run cp .env.example .env
 fi
 run chmod 600 .env
-for key in H3_MODEL_DIR H3_CONVERTED_DIR AUDIO_MODEL_ROOT IMAGE_MODEL_ROOT UPSCALER_MODEL_DIR LIBRARY_STORAGE_DIR         STORAGE_BASE_PATH; do
-    warn_mnt "$key" "$(env_value "$key")"
+
+# ---------------------------------------------------------------------------
+# 5b. Default layout (owner decision, December 8, 2026): model and storage folders inside the clone
+# ---------------------------------------------------------------------------
+# A relative value in .env is resolved against the install root by backend/repo_paths.py; an absolute value is used
+# as written. Empty LIBRARY_STORAGE_DIR / IMPORT_STAGING_DIR sit under STORAGE_BASE_PATH.
+resolve_layout_value() {  # one configured path -> absolute, the same rules as backend/repo_paths.resolve_repo_path
+    local v="$1"
+    case "$v" in
+        /*) printf '%s' "$v" ;;
+        "~") printf '%s' "$HOME" ;;
+        "~/"*) printf '%s' "$HOME/${v#\~/}" ;;
+        *) printf '%s' "$(realpath -m -s "$ROOT/$v")" ;;   # relative to the clone, with . and .. collapsed
+    esac
+}
+layout_path() {  # absolute folder for KEY, falling back to the default relative folder
+    local key="$1" default_rel="$2" v
+    v="$(env_value "$key")"
+    [[ -z "$v" ]] && v="$default_rel"
+    resolve_layout_value "$v"
+}
+STORAGE_DIR="$(layout_path STORAGE_BASE_PATH storage)"
+# LIBRARY_STORAGE_DIR / IMPORT_STAGING_DIR: empty means a folder under STORAGE_BASE_PATH, wherever that is.
+lib_default="$STORAGE_DIR/library"; stage_default="$STORAGE_DIR/import_staging"
+declare -a LAYOUT=(
+    "H3_MODEL_DIR|$(layout_path H3_MODEL_DIR models/h3)|MiniMax H3 Diffusers repo (transformer, VAEs, text encoder)"
+    "H3_CONVERTED_DIR|$(layout_path H3_CONVERTED_DIR models/h3-converted)|ModelOpt NVFP4 H3 checkpoints"
+    "IMAGE_MODEL_ROOT|$(layout_path IMAGE_MODEL_ROOT models/image)|Keyframe image models (Krea-2-Turbo, Z-Image-Turbo, Klein, H3-Image)"
+    "AUDIO_MODEL_ROOT|$(layout_path AUDIO_MODEL_ROOT models/audio)|whisper-large-v3-turbo, Qwen3-ASR, ForcedAligner, VoxCPM2, Kokoro-82M, sam3.1"
+    "UPSCALER_MODEL_DIR|$(layout_path UPSCALER_MODEL_DIR models/upscalers/RelayVSR_X2)|RelayVSR X2: wan_x2.safetensors, flash_x2.safetensors"
+    "FLUX1_DEV_DIR|$(layout_path FLUX1_DEV_DIR models/flux1-dev)|FLUX.1 Dev Diffusers folder (character stills)"
+    "FLUX_LORA_ROOT|$(layout_path FLUX_LORA_ROOT models/loras/flux)|FLUX character LoRAs"
+    "STORAGE_BASE_PATH|$STORAGE_DIR|Assets, outputs, snapshots, bundles"
+    "LIBRARY_STORAGE_DIR|$(layout_path LIBRARY_STORAGE_DIR "$lib_default")|Converted library root"
+    "  imported models|$(layout_path LIBRARY_STORAGE_DIR "$lib_default")/models|Imported and converted models (<import id>/)"
+    "  imported LoRAs|$(layout_path LIBRARY_STORAGE_DIR "$lib_default")/loras|Imported LoRAs (<import id>/), sibling of models"
+    "IMPORT_STAGING_DIR|$(layout_path IMPORT_STAGING_DIR "$stage_default")|Import staging"
+)
+info "Creating the default model and storage folders inside the clone..."
+for row in "${LAYOUT[@]}"; do
+    IFS='|' read -r key path _ <<< "$row"
+    # Only folders inside the clone are created; a folder configured elsewhere in .env is left to its owner.
+    if [[ "$path" == "$ROOT"/* ]]; then
+        run mkdir -p "$path"
+    else
+        info "  $key is outside the clone ($path); not created by the installer."
+    fi
+    warn_mnt "$key" "$path"
 done
+ALLOWED_ROOTS="$(env_value LIBRARY_ALLOWED_ROOTS)"
+[[ -z "$ALLOWED_ROOTS" ]] && ALLOWED_ROOTS="<clone>/models, <clone>/storage (plus the storage and H3 folders if elsewhere)"
 
 # ---------------------------------------------------------------------------
 # 6. Database and seed (v1 2.4.1 bootstrap Admin, H3 / image / audio packs)
@@ -261,5 +309,16 @@ else
 fi
 
 echo ""
+info "Default layout (relative paths are resolved against the clone: $ROOT)"
+printf '  %-20s %-48s %s\n' "SETTING" "FOLDER" "WHAT GOES THERE"
+for row in "${LAYOUT[@]}"; do
+    IFS='|' read -r key path desc <<< "$row"
+    shown="${path/#$ROOT\//<clone>/}"
+    printf '  %-20s %-48s %s\n' "$key" "$shown" "$desc"
+done
+echo "  LIBRARY_ALLOWED_ROOTS  $ALLOWED_ROOTS"
+info "Put the model weights in those folders (the app downloads nothing), or set an absolute path in .env to use"
+info "  another disk. A model whose folder is empty stays inactive in the registry."
+
 info "Install complete. Start everything with:  ./start.sh"
 info "start.sh starts Redis if needed, the Celery workers (main, gpu_h3, gpu_audio, import_cpu) and FastAPI."
