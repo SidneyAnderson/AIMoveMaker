@@ -27,6 +27,7 @@ class CivitaiError(Exception):
 class CivitaiRef:
     model_id: str | None = None
     version_id: str | None = None
+    file_id: str | None = None  # `?fileId=` on a download URL: one specific file of a multi-file version
 
 
 _URL = re.compile(r"civitai\.(?:com|red)/(?:models/(?P<model>\d+)(?:/[^?#]*)?(?:\?[^#]*modelVersionId=(?P<v1>\d+))?"
@@ -39,8 +40,9 @@ def parse_reference(url: str | None = None, model_id: str | None = None, version
         m = _URL.search(url)
         if not m:
             raise CivitaiError("civitai_not_found", "That does not look like a Civitai model or download URL.")
+        fid = re.search(r"[?&]fileId=(\d+)", url)
         return CivitaiRef(model_id=m.group("model") or model_id, version_id=m.group("v1") or m.group("v2")
-                          or version_id)
+                          or version_id, file_id=fid.group(1) if fid else None)
     if not (model_id or version_id):
         raise CivitaiError("civitai_not_found", "A Civitai URL, model id or version id is required.")
     return CivitaiRef(model_id=model_id, version_id=version_id)
@@ -82,10 +84,16 @@ def resolve_version(ref: CivitaiRef, api_key: str | None, client: httpx.Client |
             client.close()
     files = data.get("files") or []
     primary = next((f for f in files if f.get("primary")), files[0] if files else {})
+    if ref.file_id:
+        primary = next((f for f in files if str(f.get("id")) == str(ref.file_id)), None)
+        if primary is None:
+            raise CivitaiError("civitai_not_found", f"Version {ref.version_id} has no file {ref.file_id}.")
     return {
         "version_id": str(data.get("id", ref.version_id)), "model_id": str(data.get("modelId", ref.model_id or "")),
         "version_name": data.get("name"), "base_model": data.get("baseModel"),
         "file_name": primary.get("name"), "size_kb": primary.get("sizeKB"),
+        "file_id": str(primary["id"]) if primary.get("id") is not None else None,
+        "sha256": ((primary.get("hashes") or {}).get("SHA256") or "").lower() or None,
         "format": (primary.get("metadata") or {}).get("format"),
         "trained_words": data.get("trainedWords") or [], "description": (data.get("description") or "")[:4000],
         "model_name": (data.get("model") or {}).get("name"), "model_type": (data.get("model") or {}).get("type"),
@@ -93,7 +101,8 @@ def resolve_version(ref: CivitaiRef, api_key: str | None, client: httpx.Client |
 
 
 def download(version_id: str, dest_dir: Path, file_name: str | None, api_key: str | None,
-             progress: Callable[[int, int | None], None] | None = None, client: httpx.Client | None = None) -> Path:
+             progress: Callable[[int, int | None], None] | None = None, client: httpx.Client | None = None,
+             file_id: str | None = None) -> Path:
     """Stream a version's primary file into `dest_dir` (staging). Writes to a .part file, renamed when complete."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", file_name or f"civitai_{version_id}.safetensors")[:200]
@@ -102,7 +111,9 @@ def download(version_id: str, dest_dir: Path, file_name: str | None, api_key: st
     own = client is None
     client = client or httpx.Client(timeout=httpx.Timeout(60, read=300), follow_redirects=True)
     try:
-        with client.stream("GET", DOWNLOAD.format(version_id=version_id), headers=_headers(api_key)) as resp:
+        url = DOWNLOAD.format(version_id=version_id)
+        with client.stream("GET", url, params={"fileId": file_id} if file_id else None,
+                           headers=_headers(api_key)) as resp:
             _raise_for(resp)
             total = int(resp.headers.get("content-length") or 0) or None
             done = 0

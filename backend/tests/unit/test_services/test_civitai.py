@@ -46,3 +46,25 @@ def test_error_codes_hide_the_key(tmp_path, code, expected):
         civitai.download("9", tmp_path, "f.safetensors", KEY)
     assert exc.value.error_code == expected and KEY not in exc.value.message
     assert not list(tmp_path.iterdir())  # no partial file left
+
+
+@respx.mock
+def test_file_id_picks_that_file_not_the_primary(tmp_path):
+    """A download URL with ?fileId= (Civitai retro-fantasy: the primary file is an earlier training checkpoint)."""
+    r = civitai.parse_reference("https://civitai.com/api/download/models/3388934?fileId=3278075")
+    assert (r.version_id, r.file_id) == ("3388934", "3278075")
+    respx.get("https://civitai.com/api/v1/model-versions/3388934").mock(return_value=httpx.Response(200, json={
+        "id": 3388934, "modelId": 2988830, "name": "v1.0", "baseModel": "MiniMax H3",
+        "files": [{"id": 3278858, "name": "retro-fantasy-step00003750.safetensors", "primary": True,
+                   "hashes": {"SHA256": "48C1"}},
+                  {"id": 3278075, "name": "retro-fantasy.safetensors", "primary": False,
+                   "hashes": {"SHA256": "27EF"}}],
+        "model": {"name": "Retro", "type": "LORA"}}))
+    meta = civitai.resolve_version(r, KEY)
+    assert (meta["file_name"], meta["file_id"], meta["sha256"]) == ("retro-fantasy.safetensors", "3278075", "27ef")
+    route = respx.get("https://civitai.com/api/download/models/3388934").mock(
+        return_value=httpx.Response(200, content=b"y" * 10))
+    path = civitai.download("3388934", tmp_path, meta["file_name"], KEY, file_id=meta["file_id"])
+    assert path.name == "retro-fantasy.safetensors" and route.calls[0].request.url.params["fileId"] == "3278075"
+    with pytest.raises(civitai.CivitaiError):
+        civitai.resolve_version(civitai.CivitaiRef(version_id="3388934", file_id="1"), KEY)

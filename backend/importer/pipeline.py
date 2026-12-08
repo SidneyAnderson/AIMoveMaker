@@ -90,7 +90,14 @@ def _intake_civitai(session: Session, imp: ModelImport, job: Job, publish: Publi
         if total:
             job.progress_pct = min(30, int(30 * done / total))
 
-    path = civitai.download(meta["version_id"], staging_dir() / imp.id, meta.get("file_name"), key, progress)
+    path = civitai.download(meta["version_id"], staging_dir() / imp.id, meta.get("file_name"), key, progress,
+                            file_id=meta.get("file_id") if ref.file_id else None)
+    if meta.get("sha256"):
+        got = sha256_file(path)
+        if got != meta["sha256"]:
+            path.unlink(missing_ok=True)
+            raise ImportStepError("conversion_failed", f"The download's SHA-256 {got[:12]} does not match Civitai's "
+                                                       f"{meta['sha256'][:12]} for {meta.get('file_name')}.")
     imp.local_path = str(path)
     session.commit()
     return path
@@ -131,8 +138,14 @@ def run_import(session: Session, import_id: str, publish: Publish | None = None,
             _set(session, imp, job, "converting", 40, publish)
             dest = library_dir() / "loras" / imp.id
             dest.mkdir(parents=True, exist_ok=True)
-            artifact = dest / src.name
-            shutil.copy2(src, artifact)  # B6-01: ComfyUI / kohya keys load without conversion
+            artifact = dest / f"{src.stem}.diffusers.safetensors"
+            # Every source layout (musubi `lora_unet_`, ComfyUI, `diffusion_model.`, Diffusers) is written out with
+            # Diffusers names; ComfyUI-quantized tensors are dequantized first. The original stays where it was.
+            from backend.importer.comfy_quant import convert_lora
+
+            prov = convert_lora(str(src), str(artifact), qkv_order=opts.get("qkv_order") or "concat")
+            imp.source_metadata = {**imp.source_metadata, "provenance": {**prov, "original_path": str(src),
+                                                                         "original_file": src.name}}
         else:
             check_convertible(det)
             if det.get("role") != "generator":
@@ -141,6 +154,20 @@ def run_import(session: Session, import_id: str, publish: Publish | None = None,
             if imp.target_quant != "nvfp4":
                 raise ImportStepError("quantization_failed",
                                       "H3 checkpoints are imported as NVFP4 (the only format measured to fit 32 GB).")
+            if det["layout"] in ("comfyui_quant", "comfyui_packed"):
+                from backend.importer.comfy_quant import convert_checkpoint
+
+                partition = opts.get("h3_partition") or "fl2va"
+                sub = "transformer_ref" if partition == "ref2va" else "transformer"
+                _set(session, imp, job, "converting", 20, publish)
+                comp = work / "diffusers" / sub
+                cfg = Path(get_settings().H3_MODEL_DIR or "") / sub / "config.json"
+                prov = convert_checkpoint(str(src), comp, cfg, qkv_order=opts.get("qkv_order") or "concat")
+                imp.source_metadata = {**imp.source_metadata, "provenance": {**prov, "original_path": str(src),
+                                                                             "original_file": src.name}}
+                session.commit()
+                det = {**det, "layout": "standard_diffusers", "is_dir": True, "component": sub, "quant_format": None}
+                src = comp
             if det.get("quant_format") == "nvfp4":
                 _set(session, imp, job, "converting", 40, publish)
                 dest = library_dir() / "models" / imp.id
@@ -156,6 +183,7 @@ def run_import(session: Session, import_id: str, publish: Publish | None = None,
                 imp.source_metadata = {**imp.source_metadata, "quantize": {
                     k: manifest.get(k) for k in ("recipe", "bf16_gb", "nvfp4_gb", "seconds_total", "modelopt")}}
                 artifact = out
+                shutil.rmtree(work / "diffusers", ignore_errors=True)  # BF16 intermediate; the original is kept
 
         digest = sha256_file(_artifact_files(artifact)[0] if artifact.is_dir() else artifact)
         imp.source_metadata = {**imp.source_metadata, "artifact_sha256": digest}
@@ -334,6 +362,14 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
     name = opts.get("name") or (civ.get("model_name") or Path(meta.get("file_name") or imp.id).stem)
     display = opts.get("display_name") or name
     visibility = opts.get("visibility") or "user"
+    prov = meta.get("provenance") or {}
+    prov_note = None
+    if prov:
+        prov_note = (f"Converted from {prov.get('source_format')} ({', '.join(prov.get('conversion') or []) or 'no change'}"
+                     f"); {'LOSSY' if prov.get('lossy') else 'lossless'}: {prov.get('lossy_note')} Original kept: "
+                     f"{prov.get('original_file')}")
+        opts = {**opts, "lora_compatibility_notes": "; ".join(
+            n for n in (opts.get("lora_compatibility_notes"), prov_note) if n)}
     common = dict(display_name=display, storage_path=imp.artifact_path, source_url=imp.source_url,
                   civitai_id=imp.civitai_id, sha256_hash=meta.get("artifact_sha256"), added_by=imp.imported_by,
                   visibility=visibility, owner_id=imp.imported_by, core_video_model="minimax_h3",
@@ -344,7 +380,7 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
         row = LoRARegistry(name=f"{name}-{imp.id[:8]}", architecture="minimax_h3",
                            base_model=civ.get("base_model") or "MiniMax H3",
                            target_partition=lora.get("partition_hint", "both"), key_layout=lora.get("key_layout"),
-                           converted=False, trigger_words=civ.get("trained_words") or [],
+                           converted=bool(prov.get("conversion")), trigger_words=civ.get("trained_words") or [],
                            lora_compatibility_notes=notes, **common)
         session.add(row)
         session.flush()
