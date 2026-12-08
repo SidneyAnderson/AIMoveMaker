@@ -2,7 +2,7 @@
 
 A multi-user, local-first AI film studio that runs in the browser. Creatives build a storyboard and canvas; Engineers turn it into shots on a multitrack timeline with one video model, MiniMax H3, then finish, upscale, and export. Everything runs on your own GPU, with an optional paid burst to a rented GPU on Vast.ai.
 
-> **For coding agents:** read [`AGENTS.md`](AGENTS.md) first. The build contract is the PRD addendum v1.4 as amended by v1.5; the index is [`PRD/README.md`](PRD/README.md).
+> **For coding agents:** read [`AGENTS.md`](AGENTS.md) first. To pick up current testing and development, read the handoff [`docs/AGENT_HANDOFF.md`](docs/AGENT_HANDOFF.md). The build contract is the PRD addendum v1.4 as amended by v1.5; the index is [`PRD/README.md`](PRD/README.md).
 
 ## Status (December 2, 2026)
 
@@ -260,6 +260,7 @@ Latest full run (December 2, 2026): 111 backend tests passed, both v1 scripts ex
 | [`PRD/addendum/AIMoveMaker_PRD_Phase4_Note_v1.0.md`](PRD/addendum/AIMoveMaker_PRD_Phase4_Note_v1.0.md) | Prompt IDE, LoRA slots, captions, narration, masks |
 | [`PRD/UI_UX_SPEC.md`](PRD/UI_UX_SPEC.md) | Screens and controls |
 | [`phase0/README.md`](phase0/README.md) | The GPU test kit and its results |
+| [`docs/AGENT_HANDOFF.md`](docs/AGENT_HANDOFF.md) | Agent handoff (December 8, 2026): rules, layout, installer, MesaAI deployment, recent PRs, library state, open items, backlog, smoke tests |
 
 ## License
 
