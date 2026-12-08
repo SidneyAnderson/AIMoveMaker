@@ -48,6 +48,13 @@ class JobResponse(BaseModel):
     current_step: int | None = None
     total_steps: int | None = None
     eta_seconds: int | None = None
+    progress_stage: str | None = None
+    last_progress_at: datetime | None = None
+    # Derived (backend.services.job_progress.progress_fields): heartbeat age and the stalled flag.
+    seconds_since_progress: int | None = None
+    progress_stale: bool = False
+    progress_stale_after_s: int | None = None
+    server_time: datetime | None = None
     retry_count: int
     max_retries: int
     error_code: str | None = None

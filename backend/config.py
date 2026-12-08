@@ -182,6 +182,8 @@ class Settings(BaseSettings):
     # GPU mutex (v1.4 QUEUE-03): lock TTL, heartbeat interval, and how long a task waits to acquire.
     GPU_MUTEX_TTL_S: int = 120
     GPU_MUTEX_HEARTBEAT_S: int = 30
+    # A running job whose progress heartbeat is older than this is shown as "may be stalled".
+    JOB_PROGRESS_STALE_S: int = 120
     GPU_MUTEX_WAIT_S: int = 3600
 
     # extra="ignore": the Admin .env also holds provider secrets (CIVITAI_API_KEY, HF_TOKEN, ...) that are read

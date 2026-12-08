@@ -95,80 +95,85 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
         captured = capture_before_render(session, clip)  # save/load: the inputs this render is made from
     session.commit()
 
-    def progress(pct: int, note: str) -> None:
-        job.progress_pct = pct
-        session.commit()
-        if publish:
-            publish(job_id, pct, pct, 100)
-        logger.info(f"H3 job {job_id}: {pct}% {note}")
+    from backend.services.job_progress import job_progress
 
-    out_dir = Path(s.STORAGE_BASE_PATH) / "outputs" / req.project_id / "video" / job_id
-    from backend.model_manager import InsufficientMemory, get_model_manager
-
-    stage_log = get_model_manager().start_job()  # v1.6 C16: RAM budget fixed at job start
-    ctx = RunContext(session=session, job_id=job_id, project_id=req.project_id, out_dir=str(out_dir),
-                     progress=progress, runtime_factory=runtime_factory, upscale_runner=upscale_runner)
+    progress_cm = job_progress(job_id)
+    reporter = progress_cm.__enter__()
+    reporter.stage_update("starting", pct=0)
     try:
-        result = get_adapter(family).run(parse_core_operation(operation), req, ctx)
-    except RoutingError as exc:
-        return _fail(session, job, clip, exc.error_code, exc.message)
-    except InsufficientMemory as exc:
-        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}
-        return _fail(session, job, clip, exc.error_code, str(exc))
-    except Exception as exc:  # noqa: BLE001
-        logger.exception(f"H3 job {job_id} failed")
-        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}  # C16-05, failures too
-        code = "insufficient_vram" if "out of memory" in str(exc).lower() else "runtime_load_failed"
-        return _fail(session, job, clip, code, f"{type(exc).__name__}: {exc}")
+        def progress(pct: int, note: str) -> None:
+            # Stage label (loading H3, upscaling ...) plus the percent; the denoise steps report through the reporter.
+            reporter.stage_update(note, pct=pct, reset_steps=False)
+            logger.info(f"H3 job {job_id}: {pct}% {note}")
 
-    assets = []
-    for f in result.files:
-        asset = Asset(project_id=req.project_id, job_id=job_id, type=f.kind, subtype=f.subtype, storage_path=f.path,
-                      mime_type="image/png" if f.kind == "image" else "video/mp4", width=f.width, height=f.height,
-                      duration_ms=f.duration_ms, file_size_bytes=os.path.getsize(f.path))
-        session.add(asset)
-        session.flush()
-        assets.append((f, asset))
+        out_dir = Path(s.STORAGE_BASE_PATH) / "outputs" / req.project_id / "video" / job_id
+        from backend.model_manager import InsufficientMemory, get_model_manager
 
-    trace = result.trace.to_dict()
-    trace["metrics"] = result.metrics
-    trace["stages"] = list(stage_log.stages)
-    trace["ram_budget_gb"] = round(stage_log.job_ram_budget / 1024**3, 2)
-    peak = result.metrics.get("peak_reserved_gb")
-    if clip is not None:
-        clip.mode = result.trace.mode or clip.mode
-        previews = [(f, a) for f, a in assets if f.role == "preview"]
-        if previews:  # PREVIEW-02: takes are stored on the clip, not yet its output
-            clip.preview_asset_ids = [a.id for _, a in previews]
-            clip.preview_seed_base = previews[0][0].seed
-            clip.promoted_preview_index = None
-            clip.stage1_cache_key = None  # latents are not cached until the latent upscaler lands (PREVIEW-07, TBD)
-        else:
-            out = next((a for f, a in assets if f.role == "output"), None)
-            if out and operation == "restore_refine" and clip.output_asset_id:
-                clip.params = {**(clip.params or {}), "pre_restore_asset_id": clip.output_asset_id}
-            clip.output_asset_id = out.id if out else clip.output_asset_id
-            seed = next((f.seed for f, _ in assets if f.role == "output" and f.seed is not None), None)
-            if seed is not None:
-                clip.params = {**(clip.params or {}), "rendered_seed": seed}
-        if result.metrics.get("overlap_frames"):
-            clip.overlap_frames = result.metrics["overlap_frames"]
-        if req.options.get("stage2"):
-            clip.stage2_seed = req.options.get("stage2_seed")
-        clip.render_state = "done"
-        clip.stale = False
-        mark_descendants_stale(session, clip.id)
-        from backend.services.incremental_render import on_shot_rendered
+        stage_log = get_model_manager().start_job()  # v1.6 C16: RAM budget fixed at job start
+        ctx = RunContext(session=session, job_id=job_id, project_id=req.project_id, out_dir=str(out_dir),
+                         progress=progress, runtime_factory=runtime_factory, upscale_runner=upscale_runner)
+        try:
+            result = get_adapter(family).run(parse_core_operation(operation), req, ctx)
+        except RoutingError as exc:
+            return _fail(session, job, clip, exc.error_code, exc.message)
+        except InsufficientMemory as exc:
+            job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}
+            return _fail(session, job, clip, exc.error_code, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"H3 job {job_id} failed")
+            job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}  # C16-05, failures too
+            code = "insufficient_vram" if "out of memory" in str(exc).lower() else "runtime_load_failed"
+            return _fail(session, job, clip, code, f"{type(exc).__name__}: {exc}")
 
-        on_shot_rendered(session, clip, job, assets, captured)  # input hash + asset versions and lineage
-    job.status, job.progress_pct, job.completed_at = "done", 100, _now()
-    job.route_trace = trace
-    job.vram_actual_mb = int(peak * 1000) if peak else None
-    session.commit()
-    if publish:
-        publish(job_id, 100, 100, 100)
-    return {"status": "done", "outputs": [a.id for _, a in assets]}
+        assets = []
+        for f in result.files:
+            asset = Asset(project_id=req.project_id, job_id=job_id, type=f.kind, subtype=f.subtype, storage_path=f.path,
+                          mime_type="image/png" if f.kind == "image" else "video/mp4", width=f.width, height=f.height,
+                          duration_ms=f.duration_ms, file_size_bytes=os.path.getsize(f.path))
+            session.add(asset)
+            session.flush()
+            assets.append((f, asset))
 
+        trace = result.trace.to_dict()
+        trace["metrics"] = result.metrics
+        trace["stages"] = list(stage_log.stages)
+        trace["ram_budget_gb"] = round(stage_log.job_ram_budget / 1024**3, 2)
+        peak = result.metrics.get("peak_reserved_gb")
+        if clip is not None:
+            clip.mode = result.trace.mode or clip.mode
+            previews = [(f, a) for f, a in assets if f.role == "preview"]
+            if previews:  # PREVIEW-02: takes are stored on the clip, not yet its output
+                clip.preview_asset_ids = [a.id for _, a in previews]
+                clip.preview_seed_base = previews[0][0].seed
+                clip.promoted_preview_index = None
+                clip.stage1_cache_key = None  # latents are not cached until the latent upscaler lands (PREVIEW-07, TBD)
+            else:
+                out = next((a for f, a in assets if f.role == "output"), None)
+                if out and operation == "restore_refine" and clip.output_asset_id:
+                    clip.params = {**(clip.params or {}), "pre_restore_asset_id": clip.output_asset_id}
+                clip.output_asset_id = out.id if out else clip.output_asset_id
+                seed = next((f.seed for f, _ in assets if f.role == "output" and f.seed is not None), None)
+                if seed is not None:
+                    clip.params = {**(clip.params or {}), "rendered_seed": seed}
+            if result.metrics.get("overlap_frames"):
+                clip.overlap_frames = result.metrics["overlap_frames"]
+            if req.options.get("stage2"):
+                clip.stage2_seed = req.options.get("stage2_seed")
+            clip.render_state = "done"
+            clip.stale = False
+            mark_descendants_stale(session, clip.id)
+            from backend.services.incremental_render import on_shot_rendered
+
+            on_shot_rendered(session, clip, job, assets, captured)  # input hash + asset versions and lineage
+        job.status, job.progress_pct, job.completed_at = "done", 100, _now()
+        job.route_trace = trace
+        job.vram_actual_mb = int(peak * 1000) if peak else None
+        session.commit()
+        reporter.finish("done")
+        return {"status": "done", "outputs": [a.id for _, a in assets]}
+
+    finally:
+        progress_cm.__exit__(None, None, None)
 
 @celery_app.task(name="h3.run_core_operation", queue="gpu_h3", bind=True, max_retries=0)
 def run_core_operation(self, job_id: str, family: str, operation: str, request: dict) -> dict:

@@ -12,6 +12,7 @@ import base64
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from typing import Callable
 from pathlib import Path
 
 from backend.engines import media
@@ -201,7 +202,8 @@ def clip_play_seconds(c: RenderClip, file_duration_s: float) -> float:
 
 
 def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str, size=(1920, 1080), fps=24,
-                    native_audio_rate: bool = False, clip_audio_gain: float = 1.0) -> dict:
+                    native_audio_rate: bool = False, clip_audio_gain: float = 1.0,
+                    clip_progress: Callable[[int, int], None] | None = None) -> dict:
     """EDIT-01 to EDIT-08: grade and transition each clip, join them, mix extra audio, 48 kHz stereo AAC."""
     if not clips:
         raise ValueError("No rendered video clips on the timeline.")
@@ -209,6 +211,8 @@ def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str,
     with tempfile.TemporaryDirectory() as tmp:
         pieces = []
         for i, c in enumerate(clips):
+            if clip_progress:
+                clip_progress(i, len(clips))
             p = media.probe(c.path)
             play_s = clip_play_seconds(c, p.duration_s)  # trimmed to its timeline slot
             chain = [f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
@@ -230,6 +234,8 @@ def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str,
                      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-c:a", "aac", "-ar", "48000", piece]
             subprocess.run(args, check=True, capture_output=True)
             pieces.append(piece)
+        if clip_progress:
+            clip_progress(len(clips), len(clips))
         joined = str(Path(tmp) / "joined.mp4")
         media.concat(pieces, joined, size=size, fps=fps)
         Path(out).parent.mkdir(parents=True, exist_ok=True)

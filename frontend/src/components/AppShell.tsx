@@ -11,6 +11,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { listSnapshots, createSnapshot, restoreSnapshot } from '@/api/snapshots'
 import { listBatches, createBatch } from '@/api/batches'
 import { listJobs } from '@/api/jobs'
+import JobTray from '@/components/jobs/JobTray'
 import { toast } from 'sonner'
 import CommandPalette from './CommandPalette'
 import NotificationsDropdown from './NotificationsDropdown'
@@ -318,6 +319,7 @@ export default function AppShell({ children }: AppShellProps) {
                 <Camera className="w-4 h-4" />
               </button>
             )}
+            {currentProjectId && <JobTray projectId={currentProjectId} />}
             {currentProjectId && (
               <button
                 onClick={() => setShowBatches(true)}

@@ -60,6 +60,9 @@ class Job(Base):
     current_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     eta_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Live progress (render progress bar): human stage label and the last report / heartbeat time.
+    progress_stage: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    last_progress_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_retries: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
