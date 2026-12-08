@@ -27,6 +27,9 @@ async def _job_payload(db: AsyncSession, user: User, job, cache: dict | None = N
         cache[job.project_id] = await can_see_internal_routes(db, user, job.project_id)
     if not cache[job.project_id]:
         data.pop("route_trace", None)
+    from backend.services.job_progress import progress_fields
+
+    data.update(progress_fields(job))
     return jsonable_encoder(data)
 
 

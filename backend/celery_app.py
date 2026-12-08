@@ -51,3 +51,14 @@ celery_app.autodiscover_tasks(["backend.tasks"])
 celery_app.conf.imports = ("backend.tasks.generation_tasks", "backend.tasks.h3_tasks", "backend.tasks.import_tasks",
                           "backend.tasks.audio_tasks", "backend.tasks.finishing_tasks",
                           "backend.tasks.vastai_tasks", "backend.tasks.rerender_tasks")
+
+# Live progress: a heartbeat thread per running task that carries a job id, so the progress bar can tell a slow
+# render from a stalled one (last_progress_at on the Job row).
+try:
+    from backend.services.job_progress import install_celery_heartbeats
+
+    install_celery_heartbeats(celery_app)
+except Exception as exc:  # noqa: BLE001 - progress reporting must never stop the worker from starting
+    from loguru import logger as _logger
+
+    _logger.warning(f"Could not install job progress heartbeats: {exc}")
