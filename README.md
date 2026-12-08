@@ -59,7 +59,7 @@ scripts/install.sh
 
 Then open http://localhost:8000. If the app is already running, starting it again says so and changes nothing; `./start.sh --stop` stops it. On a Windows drive under WSL the scripts may lose their run permission after a Windows-side git checkout; `bash start.sh --api` always works. `./start.sh --api` is the mode for real use: the API, the Celery workers, and the built frontend, with no auto-reload. Plain `./start.sh` is the development mode: it adds the Vite dev server on port 3000 and restarts the API whenever a file changes.
 
-`scripts/install.sh` installs and starts native Redis, ffmpeg and rsync; creates the app venv (`venv/`, from `requirements/app.txt`, which pins the measured PyTorch build) and the engine venvs (`.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale`), with the LightX2V and SAM 3 sources at pinned commits in `.vendor/`; builds the frontend; creates `.env` (mode 0600) from `.env.example`; runs the migrations; and seeds the first Admin and the model packs.
+`scripts/install.sh` installs and starts native Redis, ffmpeg and rsync; creates the app venv (`venv/`, from `requirements/app.txt`, which pins the measured PyTorch build) and the engine venvs (`.venvs/h3`, `.venvs/audio`, `.venvs/import`, `.venvs/upscale`), with the LightX2V and SAM 3 sources at pinned commits in `.vendor/`; builds the frontend; creates `.env` (mode 0600) from `.env.example`; downloads the foundation models into the default folders (see below); runs the migrations; and seeds the first Admin and the model packs.
 
 | Option | Effect |
 |---|---|
@@ -71,12 +71,39 @@ Then open http://localhost:8000. If the app is already running, starting it agai
 | `--skip-upscaler` | Skip `.venvs/upscale` and the LightX2V source. |
 | `--skip-frontend` | Skip the frontend build. |
 | `--dry-run` | Print what would run. |
+| `--models all\|none\|<list>` | Which foundation models to download (default `all`). A comma list uses the names in the download table, for example `--models h3,whisper,kokoro`. |
+| `--skip-models` | Same as `--models none`: download nothing. |
+| `--skip-h3-convert` | Do not convert the H3 quality base and text encoder to NVFP4 after the H3 download. |
 
 `setup.sh` is the older v1 setup script. It creates only the app venv and does not know the engine environments.
 
 ### Model weights
 
-The app never downloads weights. Put them in the default folders inside the clone (see Default layout below), or point `.env` at folders elsewhere with absolute paths. Some Hugging Face repositories are gated: accept the license on the model page with your own account first.
+`scripts/install.sh` downloads the foundation models into the default folders inside the clone (see Default layout below), or into the folders `.env` points at with absolute paths. To download them again later, run `python3 scripts/download_models.py`. LoRAs are not downloaded: add them after install (Import Model in the app, or the FLUX character LoRA folder).
+
+The downloads use `hf download` from huggingface_hub, which resumes partial files, and a model whose files are already there is skipped. Before fetching anything the installer checks free disk space against the total still to download and prints a size table. Gated repositories (FLUX.1 Dev, FLUX 3 Image Klein, Krea 2, SAM 3.1) need `HF_TOKEN` in the environment and the license accepted on the model page with that account. Without them the model is skipped with a message naming the page, and the install continues. The token is never printed.
+
+| Name (`--models`) | Hugging Face repo | Size | Gated | Target folder (default) |
+|---|---|---|---|---|
+| `h3` | `MiniMaxAI/MiniMax-H3` | 210.3 GB | no | `models/h3` |
+| `z-image-turbo` | `Tongyi-MAI/Z-Image-Turbo` | 32.9 GB | no | `models/image/Z-Image-Turbo` |
+| `klein` | `black-forest-labs/flux-3-image-klein` | 20.3 GB | yes (auto) | `models/image/flux-3-image-klein` |
+| `klein-base` | `black-forest-labs/flux-3-image-klein-base` | 20.3 GB | yes (auto) | `models/image/flux-3-image-klein-base` |
+| `krea-2-turbo` | `krea/Krea-2-Turbo` | 35.7 GB | yes (auto) | `models/image/Krea-2-Turbo` |
+| `krea-2-raw` | `krea/Krea-2-Raw` | 35.7 GB | yes (auto) | `models/image/Krea-2-Raw` |
+| `h3-image` | `MiniMaxAI/MiniMax-H3-Image` | 135.4 GB | no | `models/image/MiniMax-H3-Image` |
+| `flux1-dev` | `black-forest-labs/FLUX.1-dev` | 33.7 GB | yes (auto) | `models/flux1-dev` |
+| `whisper` | `openai/whisper-large-v3-turbo` | 1.6 GB | no | `models/audio/whisper-large-v3-turbo` |
+| `qwen3-asr` | `Qwen/Qwen3-ASR-1.7B` | 4.7 GB | no | `models/audio/Qwen3-ASR-1.7B` |
+| `forced-aligner` | `Qwen/Qwen3-ForcedAligner-0.6B` | 1.8 GB | no | `models/audio/Qwen3-ForcedAligner-0.6B` |
+| `voxcpm2` | `openbmb/VoxCPM2` | 5.0 GB | no | `models/audio/VoxCPM2` |
+| `kokoro` | `hexgrad/Kokoro-82M` | 0.4 GB | no | `models/audio/Kokoro-82M` |
+| `sam3.1` | `facebook/sam3.1` | 3.5 GB | yes (manual) | `models/audio/sam3.1` |
+| `relayvsr` | `lightx2v/RelayVSR_X2` | 10.3 GB | no | `models/upscalers/RelayVSR_X2` |
+
+Sizes are the planned downloads on December 8, 2026, leaving out duplicate copies in other formats (for example the native-format `FL2VA/` and `Ref2VA/` folders of MiniMax-H3, 144 GB each). All of them together are about 552 GB.
+
+**H3 NVFP4 checkpoints.** The H3 registry runs the transformers and the text encoder from ModelOpt NVFP4 checkpoints in `H3_CONVERTED_DIR` (`models/h3-converted`). Nothing converts them on first use, so after the H3 download the installer converts the quality base (FL2VA and Ref2VA) and the text encoder with `phase0/modelopt_convert.py` in `.venvs/import`. Each conversion loads about 66 GB of bf16 weights on the CPU, so a machine with less RAM leans on swap. Opt out with `--skip-h3-convert`. The turbo4 (default) and turbo8 bases are the same weights with MiniMax's turbo LoRA merged before quantizing. Those LoRAs are not downloaded, so convert the turbo bases later with `phase0/modelopt_convert.py --merge-lora` once you have them.
 
 ### Default layout
 
