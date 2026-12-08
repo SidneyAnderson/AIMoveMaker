@@ -14,9 +14,9 @@ import {
 } from '@/api/loras'
 import { useNsfwStore } from '@/stores/nsfwStore'
 import LoraPreview from './LoraPreview'
+import LoraRatingChoice, { NeedsRatingBadge, needsRating } from './LoraRatingChoice'
 import LoraTabs from './LoraTabs'
 import { LoraDeleteButton, LoraDuplicatesPanel } from './LoraCleanup'
-import LoraRatingChoice, { NeedsRatingBadge, needsRating } from './LoraRatingChoice'
 
 /**
  * The LoRA list in the Model library: SFW and NSFW tabs (each with its count), a preview image per LoRA that is
