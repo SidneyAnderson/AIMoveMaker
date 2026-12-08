@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
 from backend.core_video import H3_MAX_USER_LORAS
+from backend.descriptions import builtin_description
 from backend.models.model_registry import ModelRegistry
 from backend.pipelines.adapters.gates import _results_dir
 
@@ -117,11 +118,14 @@ async def seed_h3_registry(session: AsyncSession, admin_id: str) -> dict:
         row = (await session.execute(
             select(ModelRegistry).where(ModelRegistry.machine_key == spec["machine_key"]))).scalar_one_or_none()
         if row is None:
-            session.add(ModelRegistry(machine_key=spec["machine_key"], added_by=admin_id, **fields))
+            session.add(ModelRegistry(machine_key=spec["machine_key"], added_by=admin_id,
+                                      description=builtin_description(spec["machine_key"]), **fields))
             counts["created"] += 1
         else:
             for k, v in fields.items():
                 setattr(row, k, v)
+            if row.description is None:  # fill only when empty: never overwrite text the user wrote or cleared
+                row.description = builtin_description(spec["machine_key"])
             counts["updated"] += 1
         counts["active"] += int(fields["is_active"])
     await session.flush()

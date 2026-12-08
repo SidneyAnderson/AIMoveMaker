@@ -66,6 +66,7 @@ class ImportStart(BaseModel):
     core_video_model: str | None = None
     lora_compatibility_notes: str | None = None
     h3_partition: str | None = None
+    description: str | None = None  # optional; otherwise summarised from the Civitai / Hugging Face text
 
 
 class ImportDisposition(BaseModel):

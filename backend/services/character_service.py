@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.api_errors import raise_api_error
 from backend.config import get_settings
+from backend.descriptions import character_lora_description
 from backend.face_detail import is_excluded_identity_lora
 from backend.models.character import Character, CharacterLoRA
 from backend.models.lora_registry import LoRARegistry
@@ -147,7 +148,8 @@ async def add_lora(db: AsyncSession, user: User, character_id: str, data: dict) 
             architecture=FLUX_ARCHITECTURE if base_model == FLUX_BASE else base_model,
             storage_path=path, trigger_words=[data["trigger"]], added_by=user.id, owner_id=user.id,
             base_model=base_model, visibility="global" if user.global_role == "admin" else "user",
-            weight_default=float(data.get("strength") or 1.0))
+            weight_default=float(data.get("strength") or 1.0),
+            description=character_lora_description(character.name, base_model))
         db.add(row)
         await db.flush()
         lora_id = row.id

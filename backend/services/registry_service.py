@@ -173,6 +173,8 @@ async def update_model(db: AsyncSession, model_id: str, data: dict, user: User |
     if data.get("license_authorization_status") not in (None, "not_required", "required_missing", "recorded"):
         raise_api_error(422, "profile_limit_violation", "Unknown license_authorization_status.")
     _check_visibility_value(data.get("visibility"))
+    if isinstance(data.get("description"), str):
+        data["description"] = data["description"].strip()  # "" clears it on purpose; the app never refills ""
     for key, value in data.items():
         if value is not None and hasattr(model, key):
             setattr(model, key, value)
@@ -269,6 +271,8 @@ async def update_lora(db: AsyncSession, lora_id: str, data: dict, user: User | N
     if user is not None:
         _check_can_manage(user, lora, "change")
     _check_visibility_value(data.get("visibility"))
+    if isinstance(data.get("description"), str):
+        data["description"] = data["description"].strip()  # "" clears it on purpose; the app never refills ""
     for key, value in data.items():
         if value is not None and hasattr(lora, key):
             setattr(lora, key, value)

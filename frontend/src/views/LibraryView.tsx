@@ -2,7 +2,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Boxes, Download, CheckCircle, XCircle, Loader2, Trash2, FolderInput, Pin } from 'lucide-react'
-import { disposeImport, listImports, listLibraryLoras, listLibraryModels, startImport } from '@/api/library'
+import {
+  disposeImport,
+  listImports,
+  listLibraryLoras,
+  listLibraryModels,
+  startImport,
+  updateLoraDescription,
+  updateModelDescription,
+} from '@/api/library'
+import DescriptionEditor from '@/components/library/DescriptionEditor'
 
 /**
  * Model library and Import Model wizard (v1.4 A6.5): source, then header detection, quantize, progress, safety-gate
@@ -32,6 +41,7 @@ export default function LibraryView() {
   const [ref, setRef] = useState('')
   const [name, setName] = useState('')
   const [visibility, setVisibility] = useState('')
+  const [importDescription, setImportDescription] = useState('')
   const [moveTo, setMoveTo] = useState<Record<string, string>>({})
 
   const { data: imports = [], error } = useQuery({
@@ -56,10 +66,12 @@ export default function LibraryView() {
         target_quant: 'nvfp4',
         name: name || undefined,
         visibility: visibility || undefined,
+        description: importDescription.trim() || undefined,
       }),
     onSuccess: () => {
       setRef('')
       setName('')
+      setImportDescription('')
       refresh()
       toast.success('Import started')
     },
@@ -130,6 +142,12 @@ export default function LibraryView() {
               <option value="user">Only me</option>
             </select>
           </div>
+          <input
+            value={importDescription}
+            onChange={(e) => setImportDescription(e.target.value)}
+            placeholder="Description (optional; otherwise summarised from the Civitai or Hugging Face text)"
+            className="mt-2 w-full px-3 py-1.5 bg-bg-base border border-border rounded-btn text-sm text-text-primary"
+          />
           <button
             onClick={() => start.mutate()}
             disabled={!ref || start.isPending}
@@ -216,25 +234,42 @@ export default function LibraryView() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4">
         {[
-          { title: 'Models', rows: models?.items || [] },
-          { title: 'LoRAs', rows: loras?.items || [] },
+          { title: 'Models', kind: 'model' as const, rows: models?.items || [], save: updateModelDescription },
+          { title: 'LoRAs', kind: 'lora' as const, rows: loras?.items || [], save: updateLoraDescription },
         ].map((col) => (
           <div key={col.title} className="bg-bg-surface border border-border rounded-card p-4">
             <h2 className="text-sm font-medium text-text-primary mb-2">{col.title}</h2>
             {col.rows.length === 0 ? (
               <p className="text-xs text-text-muted">None yet</p>
             ) : (
-              col.rows.map((r: any) => (
-                <div key={r.id} className="flex items-center justify-between py-1 text-sm">
-                  <span className="text-text-secondary truncate">{r.display_name}</span>
-                  <span className="flex gap-1 text-xs shrink-0">
-                    {r.quant_format && <span className="px-1.5 rounded-tag bg-bg-subtle text-text-muted">{r.quant_format}</span>}
-                    <span className="px-1.5 rounded-tag bg-bg-subtle text-text-muted">{r.visibility}</span>
-                  </span>
-                </div>
-              ))
+              <div className="divide-y divide-border">
+                {col.rows.map((r: any) => (
+                  <div key={r.id} className="py-2 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-text-primary truncate">{r.display_name}</span>
+                      <span className="flex gap-1 text-xs shrink-0">
+                        {r.type && <span className="px-1.5 rounded-tag bg-bg-subtle text-text-muted">{r.type}</span>}
+                        {r.base_model && (
+                          <span className="px-1.5 rounded-tag bg-bg-subtle text-text-muted">{r.base_model}</span>
+                        )}
+                        {r.quant_format && (
+                          <span className="px-1.5 rounded-tag bg-bg-subtle text-text-muted">{r.quant_format}</span>
+                        )}
+                        <span className="px-1.5 rounded-tag bg-bg-subtle text-text-muted">{r.visibility}</span>
+                      </span>
+                    </div>
+                    <DescriptionEditor
+                      id={r.id}
+                      kind={col.kind}
+                      value={r.description}
+                      save={col.save}
+                      onSaved={refresh}
+                    />
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         ))}

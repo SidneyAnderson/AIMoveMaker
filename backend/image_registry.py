@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.api_errors import raise_api_error
 from backend.config import get_settings
 from backend.h3_registry import minimax_license_status, phase0_measurement
+from backend.descriptions import builtin_description
 from backend.models.model_registry import ModelRegistry
 from backend.models.project import Project
 from backend.models.workflow_profile import WorkflowProfile
@@ -118,11 +119,14 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
             select(ModelRegistry).where(ModelRegistry.machine_key == spec["machine_key"]))).scalar_one_or_none()
         if row is None:
             session.add(ModelRegistry(machine_key=spec["machine_key"], added_by=admin_id,
+                                      description=builtin_description(spec["machine_key"]),
                                       license_authorization_status=license_status, **fields))
             counts["created"] += 1
         else:
             for k, v in fields.items():
                 setattr(row, k, v)
+            if row.description is None:  # fill only when empty: never overwrite text the user wrote or cleared
+                row.description = builtin_description(spec["machine_key"])
             if spec["gate"] == "minimax" or row.license_authorization_status != "recorded":
                 row.license_authorization_status = license_status
             counts["updated"] += 1

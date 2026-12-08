@@ -170,7 +170,7 @@ def test_migration_adds_progress_columns(tmp_path):
         cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
         heads = [r[0] for r in conn.execute("SELECT version_num FROM alembic_version")]
     assert {"progress_stage", "last_progress_at"} <= cols
-    assert heads == ["a7c3e9d1b4f2"]
+    assert heads == ["b8d4f1a6c2e9"]
     down = subprocess.run([sys.executable, "-m", "alembic", "downgrade", "f6c2a8d4e1b7"], cwd=repo_root, env=env,
                           capture_output=True, text=True, timeout=60)
     assert down.returncode == 0, down.stderr

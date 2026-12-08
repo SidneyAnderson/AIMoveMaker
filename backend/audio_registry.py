@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
+from backend.descriptions import builtin_description
 from backend.models.model_registry import ModelRegistry
 
 AUDIO_TOOL_PACK = [
@@ -66,11 +67,14 @@ async def seed_audio_registry(session: AsyncSession, admin_id: str) -> dict:
             select(ModelRegistry).where(ModelRegistry.machine_key == spec["machine_key"]))).scalar_one_or_none()
         if row is None:
             session.add(ModelRegistry(machine_key=spec["machine_key"], added_by=admin_id,
+                                      description=builtin_description(spec["machine_key"]),
                                       license_authorization_status="not_required", **fields))
             counts["created"] += 1
         else:
             for k, v in fields.items():
                 setattr(row, k, v)
+            if row.description is None:  # fill only when empty: never overwrite text the user wrote or cleared
+                row.description = builtin_description(spec["machine_key"])
             counts["updated"] += 1
         counts["active"] += int(exists)
     await session.flush()

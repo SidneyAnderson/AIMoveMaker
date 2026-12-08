@@ -1,12 +1,15 @@
 """Model and LoRA registry schemas."""
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+DESCRIPTION_FIELD_MAX = 2000
 
 
 class ModelRegistryCreate(BaseModel):
     name: str
     display_name: str
+    description: str | None = Field(default=None, max_length=DESCRIPTION_FIELD_MAX)
     type: str  # image, video, audio
     architecture: str
     version: str | None = None
@@ -43,6 +46,7 @@ class ModelRegistryCreate(BaseModel):
 
 class ModelRegistryUpdate(BaseModel):
     display_name: str | None = None
+    description: str | None = Field(default=None, max_length=DESCRIPTION_FIELD_MAX)  # "" clears it
     version: str | None = None
     vram_floor_mb: int | None = None
     vram_recommended_mb: int | None = None
@@ -66,6 +70,7 @@ class ModelRegistryResponse(BaseModel):
     id: str
     name: str
     display_name: str
+    description: str | None = None
     type: str
     architecture: str
     version: str | None = None
@@ -127,6 +132,7 @@ class ModelRegistryListResponse(BaseModel):
 class LoRARegistryCreate(BaseModel):
     name: str
     display_name: str
+    description: str | None = Field(default=None, max_length=DESCRIPTION_FIELD_MAX)
     architecture: str
     storage_path: str
     source_url: str | None = None
@@ -149,6 +155,7 @@ class LoRARegistryCreate(BaseModel):
 
 class LoRARegistryUpdate(BaseModel):
     display_name: str | None = None
+    description: str | None = Field(default=None, max_length=DESCRIPTION_FIELD_MAX)  # "" clears it
     visibility: str | None = None
     core_video_model: str | None = None
     base_model: str | None = None
@@ -164,6 +171,7 @@ class LoRARegistryResponse(BaseModel):
     id: str
     name: str
     display_name: str
+    description: str | None = None
     architecture: str
     # NOTE: storage_path intentionally excluded per PRD 13.11
     source_url: str | None = None

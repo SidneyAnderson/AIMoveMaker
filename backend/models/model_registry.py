@@ -19,6 +19,9 @@ class ModelRegistry(Base):
     )
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Plain-text "what this is and when the app uses it". NULL = not written yet (the app fills it, see
+    # backend/descriptions.py); "" = cleared by the user, never refilled.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     type: Mapped[str] = mapped_column(
         Enum("image", "video", "audio", name="model_type_enum"), nullable=False
     )
