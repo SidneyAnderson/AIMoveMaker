@@ -131,6 +131,12 @@ async def run_seed():
         aud = await seed_audio_registry(session, admin_id)
         print(f"Audio tool pack: {aud['created']} created, {aud['updated']} refreshed, {aud['active']} active.")
 
+        # Descriptions for every model and LoRA row that has none yet (never overwrites an existing one).
+        from backend.descriptions import backfill_descriptions
+
+        filled = await backfill_descriptions(session)
+        print(f"Descriptions filled: {filled['models']} models, {filled['loras']} LoRAs.")
+
         await session.commit()
     print("Seed complete.")
 

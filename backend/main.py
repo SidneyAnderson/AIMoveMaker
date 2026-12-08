@@ -43,8 +43,22 @@ async def lifespan(app: FastAPI):
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Vast.ai startup reap skipped: {type(e).__name__}")
 
+    # Model and LoRA descriptions: fill any row that has none (shipped pack text, import metadata, character link).
+    # Never overwrites an existing description. Best effort; never blocks startup.
+    async def _backfill_descriptions():
+        try:
+            from backend.database import async_session_factory
+            from backend.descriptions import backfill_descriptions
+
+            async with async_session_factory() as db:
+                await backfill_descriptions(db)
+                await db.commit()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Description backfill skipped: {type(e).__name__}: {e}")
+
     if settings.ENVIRONMENT != "test":
         asyncio.get_event_loop().create_task(_reap_paid_orphans())
+        await _backfill_descriptions()
     yield
     # Shutdown
     logger.info("AI Movie Maker shutting down")
