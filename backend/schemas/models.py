@@ -206,6 +206,11 @@ class LoRARegistryResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class LoRAMergeRequest(BaseModel):
+    keep_id: str
+    merge_ids: list[str]
+
+
 class LoRARegistryListResponse(BaseModel):
     items: list[LoRARegistryResponse]
     total: int
