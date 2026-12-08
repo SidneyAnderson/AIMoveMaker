@@ -126,9 +126,15 @@ async def test_preview_rejects_non_images_by_content_not_name(client, db_session
 
 
 def _version(images, model_nsfw=False, level=7):
+    model = {"name": "Retro Fantasy", "type": "LORA"}
+    if model_nsfw is not _MISSING:
+        model["nsfw"] = model_nsfw
     return {"id": 3388934, "modelId": 2988830, "name": "v1.0", "baseModel": "MiniMax H3", "nsfwLevel": level,
             "trainedWords": ["retr0Fantasy"], "files": [{"id": 1, "name": "x.safetensors", "primary": True}],
-            "model": {"name": "Retro Fantasy", "type": "LORA", "nsfw": model_nsfw}, "images": images}
+            "model": model, "images": images}
+
+
+_MISSING = object()
 
 
 def _civ_images():
@@ -162,7 +168,7 @@ async def test_refresh_from_civitai_sets_rating_and_downloads_a_matching_preview
     body = resp.json()
     assert resp.status_code == 200 and body["status"] == "ok" and body["preview"] == "downloaded"
     assert (body["lora"]["content_rating"], body["lora"]["nsfw_flag"], body["lora"]["rating_source"]) == (
-        "PG-13", False, "civitai")  # one R example of six does not make it R; creator did not flag it
+        "PG-13", False, "civitai_card")  # the card says not NSFW; its level 7 includes PG-13
     assert body["lora"]["has_preview"] and body["lora"]["preview_source"] == "civitai"
     assert (await client.get(f"/api/loras/{lora.id}/preview")).content == JPEG
     assert "test-key-not-real" not in resp.text and "test-key-not-real" not in str(thumb.calls[0].request.headers)
@@ -225,8 +231,9 @@ async def test_refresh_failure_leaves_the_lora_unchanged(client, db_session):
     respx.get("https://civitai.com/api/v1/model-versions/3388934").mock(return_value=httpx.Response(500))
     body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
     assert body["status"] == "failed"
-    assert (body["lora"]["content_rating"], body["lora"]["rating_source"], body["lora"]["has_preview"]) == (
-        "PG", "default", False)
+    # Civitai could not be read and nothing was decided before: unrated, shown as NSFW until the user chooses.
+    assert (body["lora"]["content_rating"], body["lora"]["rating_source"], body["lora"]["nsfw_flag"],
+            body["lora"]["has_preview"]) == ("PG", "unknown", True, False)
 
 
 @pytest.mark.asyncio
@@ -243,12 +250,143 @@ async def test_import_registration_rates_and_previews_a_civitai_lora(db_session)
     respx.get(url__regex=r"https://image\.civitai\.com/.*").mock(
         return_value=httpx.Response(200, content=PNG, headers={"content-type": "image/png"}))
     _rate_and_preview(lora, meta)
-    assert (lora.content_rating, lora.nsfw_flag, lora.rating_source, lora.civitai_version_id) == ("X", True, "civitai", "9")
+    assert (lora.content_rating, lora.nsfw_flag, lora.rating_source, lora.civitai_version_id) == (
+        "X", True, "civitai_card", "9")
     assert lora.preview_path and Path(lora.preview_path).read_bytes() == PNG
     broken = LoRARegistry(id=str(uuid.uuid4()), name="b", display_name="b", architecture="x", storage_path="/x",
                           added_by=admin.id)
     _rate_and_preview(broken, {"images": None, "nsfw_level": 1})  # no usable data: no crash, stays default
     assert broken.preview_path is None
+
+
+VERSION_URL = "https://civitai.com/api/v1/model-versions/3388934"
+THUMB = r"https://image\.civitai\.com/.*"
+
+
+def _jpeg():
+    return httpx.Response(200, content=JPEG, headers={"content-type": "image/jpeg"})
+
+
+async def _import_row(db_session, lora, source_url):
+    from backend.models.job import Job
+    from backend.models.model_import import ModelImport
+
+    job = Job(project_id=None, user_id=lora.added_by, type="model_import", source_entity_type="library",
+              source_entity_id="import", celery_queue="import_cpu", priority="normal")
+    db_session.add(job)
+    await db_session.flush()
+    imp = ModelImport(job_id=job.id, imported_by=lora.added_by, source="civitai" if source_url else "local",
+                      source_url=source_url, lora_id=lora.id, status="registered")
+    db_session.add(imp)
+    await db_session.commit()
+    return imp
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_card_nsfw_rates_from_the_card(client, db_session):
+    lora = await _civitai_lora(db_session, civitai_version_id="3388934")
+    respx.get(VERSION_URL).mock(return_value=httpx.Response(200, json=_version(_civ_images(), model_nsfw=True, level=28)))
+    respx.get(url__regex=THUMB).mock(return_value=_jpeg())
+    body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert (body["lora"]["content_rating"], body["lora"]["nsfw_flag"], body["lora"]["rating_source"]) == (
+        "XXX", True, "civitai_card")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_card_sfw_rates_from_the_card_and_rerates_the_legacy_rule(client, db_session):
+    """A LoRA rated by the old example-image rule ("civitai") is re-rated by the card on refresh."""
+    lora = await _civitai_lora(db_session, civitai_version_id="3388934", content_rating="X", nsfw_flag=True,
+                               rating_source="civitai")
+    respx.get(VERSION_URL).mock(return_value=httpx.Response(200, json=_version(_civ_images(), model_nsfw=False)))
+    respx.get(url__regex=THUMB).mock(return_value=_jpeg())
+    body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert (body["lora"]["content_rating"], body["lora"]["nsfw_flag"], body["lora"]["rating_source"]) == (
+        "PG-13", False, "civitai_card")
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("domain,rating,nsfw", [("civitai.red", "R", True), ("civitai.com", "PG", False)])
+async def test_no_card_signal_uses_the_source_domain(client, db_session, domain, rating, nsfw):
+    lora = await _civitai_lora(db_session, civitai_version_id="3388934")
+    await _import_row(db_session, lora, f"https://{domain}/models/2988830?modelVersionId=3388934")
+    respx.get(VERSION_URL).mock(return_value=httpx.Response(200, json=_version(_civ_images(), model_nsfw=_MISSING)))
+    respx.get(url__regex=THUMB).mock(return_value=_jpeg())
+    body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert (body["lora"]["content_rating"], body["lora"]["nsfw_flag"], body["lora"]["rating_source"]) == (
+        rating, nsfw, "civitai_domain")
+    assert body["lora"]["source_url"].startswith(f"https://{domain}/")  # the source URL is recorded on the LoRA
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_no_card_signal_and_no_domain_is_unrated_until_the_user_chooses(client, db_session):
+    lora = await _civitai_lora(db_session, civitai_version_id="3388934")
+    respx.get(VERSION_URL).mock(return_value=httpx.Response(200, json=_version(_civ_images(), model_nsfw=_MISSING)))
+    respx.get(url__regex=THUMB).mock(return_value=_jpeg())
+    body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert (body["lora"]["rating_source"], body["lora"]["nsfw_flag"]) == ("unknown", True)  # shown as NSFW
+    nsfw_tab = (await client.get("/api/loras/", params={"nsfw": "true"})).json()
+    assert lora.id in {x["id"] for x in nsfw_tab["items"]}
+    # the user picks SFW on the card: a sticky override
+    chosen = (await client.patch(f"/api/loras/{lora.id}", json={"nsfw_flag": False})).json()
+    assert (chosen["content_rating"], chosen["nsfw_flag"], chosen["rating_source"]) == ("PG", False, "user")
+    again = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert (again["lora"]["nsfw_flag"], again["lora"]["rating_source"]) == (False, "user")
+
+
+@pytest.mark.asyncio
+async def test_local_import_without_civitai_data_is_unrated(db_session):
+    from backend.importer.pipeline import _rate_and_preview
+
+    admin = await make_user(db_session)
+    lora = LoRARegistry(id=str(uuid.uuid4()), name="loc", display_name="Local", architecture="minimax_h3",
+                        storage_path="/l/loc", added_by=admin.id)
+    _rate_and_preview(lora, {}, None)
+    assert (lora.rating_source, lora.nsfw_flag) == ("unknown", True)
+    red = LoRARegistry(id=str(uuid.uuid4()), name="red", display_name="Red", architecture="minimax_h3",
+                       storage_path="/l/red", added_by=admin.id)
+    _rate_and_preview(red, {}, "https://civitai.red/api/download/models/1")
+    assert (red.content_rating, red.nsfw_flag, red.rating_source) == ("R", True, "civitai_domain")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_user_override_is_sticky_against_card_and_domain(client, db_session):
+    lora = await _civitai_lora(db_session, civitai_version_id="3388934",
+                               source_url="https://civitai.red/models/2988830")
+    await client.patch(f"/api/loras/{lora.id}", json={"nsfw_flag": False})
+    respx.get(VERSION_URL).mock(return_value=httpx.Response(200, json=_version(_civ_images(), model_nsfw=True)))
+    respx.get(url__regex=THUMB).mock(return_value=_jpeg())
+    body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert (body["lora"]["nsfw_flag"], body["lora"]["rating_source"]) == (False, "user")
+    await client.post("/api/loras/refresh-civitai", params={"force": "true"})
+    kept = (await client.get(f"/api/loras/{lora.id}")).json()
+    assert (kept["nsfw_flag"], kept["rating_source"]) == (False, "user")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_civitai_failure_keeps_a_decided_rating(client, db_session):
+    lora = await _civitai_lora(db_session, civitai_version_id="3388934", content_rating="PG-13",
+                               rating_source="civitai_card")
+    respx.get(VERSION_URL).mock(return_value=httpx.Response(503))
+    body = (await client.post(f"/api/loras/{lora.id}/refresh-civitai")).json()
+    assert body["status"] == "failed"
+    assert (body["lora"]["content_rating"], body["lora"]["rating_source"], body["lora"]["nsfw_flag"]) == (
+        "PG-13", "civitai_card", False)
+
+
+@pytest.mark.asyncio
+async def test_import_view_carries_the_lora_rating_for_the_end_of_import_prompt(client, db_session):
+    lora = await _civitai_lora(db_session, rating_source="unknown", nsfw_flag=True)
+    imp = await _import_row(db_session, lora, None)
+    view = (await client.get(f"/api/models/imports/{imp.id}")).json()
+    assert view["lora"]["id"] == lora.id and view["lora"]["rating_source"] == "unknown"
+    listed = (await client.get("/api/models/imports")).json()
+    assert [v["lora"]["rating_source"] for v in listed if v["id"] == imp.id] == ["unknown"]
 
 
 def test_migration_rates_flagged_rows_r_and_is_idempotent(tmp_path):

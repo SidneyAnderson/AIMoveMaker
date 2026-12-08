@@ -91,8 +91,9 @@ async def list_imports(current_user: Annotated[User, Depends(get_current_active_
 
     from backend.services import import_service
 
-    return jsonable_encoder([import_service.import_view(i)
-                             for i in await import_service.list_imports(db, current_user)])
+    imports = await import_service.list_imports(db, current_user)
+    loras = await import_service.loras_for_imports(db, imports)
+    return jsonable_encoder([import_service.import_view(i, loras.get(i.id)) for i in imports])
 
 
 @router.get("/imports/{import_id}")
@@ -102,7 +103,9 @@ async def get_import(import_id: str, current_user: Annotated[User, Depends(get_c
 
     from backend.services import import_service
 
-    return jsonable_encoder(import_service.import_view(await import_service.get_import(db, current_user, import_id)))
+    imp = await import_service.get_import(db, current_user, import_id)
+    loras = await import_service.loras_for_imports(db, [imp])
+    return jsonable_encoder(import_service.import_view(imp, loras.get(imp.id)))
 
 
 @router.post("/imports/{import_id}/disposition")
@@ -114,7 +117,8 @@ async def dispose_import(import_id: str, body: ImportDisposition,
     from backend.services import import_service
 
     imp = await import_service.dispose(db, current_user, import_id, body.model_dump())
-    return jsonable_encoder(import_service.import_view(imp))
+    loras = await import_service.loras_for_imports(db, [imp])
+    return jsonable_encoder(import_service.import_view(imp, loras.get(imp.id)))
 
 
 @router.get("/scan-roots", response_model=list[ScanRootResponse])

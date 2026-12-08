@@ -68,3 +68,47 @@ def test_file_id_picks_that_file_not_the_primary(tmp_path):
     assert path.name == "retro-fantasy.safetensors" and route.calls[0].request.url.params["fileId"] == "3278075"
     with pytest.raises(civitai.CivitaiError):
         civitai.resolve_version(civitai.CivitaiRef(version_id="3388934", file_id="1"), KEY)
+
+
+@pytest.mark.parametrize("url,model,version", [
+    ("https://civitai.com/models/2988830", "2988830", None),
+    ("https://civitai.red/models/2988830/retro-fantasy?modelVersionId=3388934", "2988830", "3388934"),
+    ("https://www.civitai.red/models/2988830", "2988830", None),
+    ("civitai.red/models/2988830", "2988830", None),
+    ("https://civitai.red/api/download/models/3388934?fileId=5", None, "3388934"),
+    ("https://civitai.com/api/download/models/3388934", None, "3388934"),
+    ("https://civitai.red/api/v1/models/2988830", "2988830", None),
+    ("https://civitai.red/api/v1/model-versions/3388934", None, "3388934"),
+    ("https://civitai.com/api/v1/model-versions/3388934", None, "3388934"),
+])
+def test_civitai_com_and_red_links_parse_the_same(url, model, version):
+    from backend.integrations.civitai import parse_reference
+
+    ref = parse_reference(url)
+    assert (ref.model_id, ref.version_id) == (model, version)
+
+
+@pytest.mark.parametrize("url,domain", [
+    ("https://civitai.red/models/1", "civitai.red"), ("https://www.civitai.red/models/1", "civitai.red"),
+    ("civitai.com/models/1", "civitai.com"), ("https://CIVITAI.COM/api/download/models/2", "civitai.com"),
+    ("https://example.com/civitai.red/models/1", None), ("https://civitai.com.evil.test/models/1", None),
+    ("/local/file.safetensors", None), (None, None),
+])
+def test_source_domain(url, domain):
+    from backend.integrations.civitai import source_domain
+
+    assert source_domain(url) == domain
+
+
+def test_resolve_version_keeps_a_missing_card_flag_as_none():
+    import respx
+    from backend.integrations import civitai
+
+    with respx.mock:
+        respx.get("https://civitai.com/api/v1/model-versions/1").mock(
+            return_value=httpx.Response(200, json={"id": 1, "modelId": 2, "model": {"name": "m"}, "files": []}))
+        respx.get("https://civitai.com/api/v1/model-versions/3").mock(
+            return_value=httpx.Response(200, json={"id": 3, "modelId": 2, "model": {"name": "m", "nsfw": False},
+                                                   "files": []}))
+        assert civitai.resolve_version(civitai.CivitaiRef(version_id="1"), None)["model_nsfw"] is None
+        assert civitai.resolve_version(civitai.CivitaiRef(version_id="3"), None)["model_nsfw"] is False

@@ -351,18 +351,24 @@ def run_safety_gate(session: Session, import_id: str, publish: Publish | None = 
         return False
 
 
-def _rate_and_preview(row: LoRARegistry, civ: dict) -> None:
-    """Content rating and preview image from the Civitai version the LoRA came from. Best effort: a Civitai or
-    network problem leaves the LoRA at PG with no preview (the user can set both in the app) and never fails the
-    import."""
-    if not civ or "images" not in civ:
-        return
-    try:
-        from backend.services.lora_media_service import apply_civitai_meta
+def _rate_and_preview(row: LoRARegistry, civ: dict, source_url: str | None = None) -> None:
+    """Content rating and preview image for an imported LoRA (owner request December 8, 2026): the Civitai model card's
+    NSFW flag first, then the source domain (civitai.red -> NSFW, civitai.com -> SFW). When neither decides (a local
+    file, or no card flag) the LoRA is unrated and the app asks the user; it is shown as NSFW until then. Best effort:
+    a Civitai or network problem never fails the import."""
+    from backend.services import lora_media_service
 
-        apply_civitai_meta(row, civ)
+    try:
+        if civ and "images" in civ:
+            lora_media_service.apply_civitai_meta(row, civ, source_url=source_url)
+        else:
+            lora_media_service._apply_domain_or_unrated(row, source_url)
     except Exception as exc:  # noqa: BLE001
         logger.warning("LoRA rating / preview from Civitai skipped", extra={"error": type(exc).__name__})
+        try:
+            lora_media_service.mark_unrated(row)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float) -> None:
@@ -409,7 +415,7 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
         session.add(row)
         session.flush()
         imp.lora_id = row.id
-        _rate_and_preview(row, civ)
+        _rate_and_preview(row, civ, imp.source_url)
     else:
         partition = opts.get("h3_partition") or ("ref2va" if det.get("component") == "transformer_ref" else "fl2va")
         mb = int(round(peak_gb * 1024))

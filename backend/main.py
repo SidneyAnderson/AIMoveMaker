@@ -57,21 +57,31 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Description backfill skipped: {type(e).__name__}: {e}")
 
     async def _backfill_lora_ratings():
-        """Civitai LoRAs never rated (rating_source "default") get their rating and preview from Civitai once.
-        Best effort: offline or a missing key just leaves them PG with no preview; the LoRA view can refresh."""
+        """Imported LoRAs not yet rated by the current Civitai rules (card, then source domain) get their rating and
+        preview once: never rated ("default"), rated by the old example-image rule ("civitai"), or unrated ("unknown",
+        retried in case Civitai was unreachable). User ratings are never touched. Best effort: offline just leaves
+        them as they are; the LoRA view can refresh."""
         try:
             from backend.database import async_session_factory
             from backend.models.lora_registry import LoRARegistry
+            from backend.models.model_import import ModelImport
             from backend.services import lora_media_service
             from sqlalchemy import select
 
             async with async_session_factory() as db:
+                imported = select(ModelImport.lora_id).where(ModelImport.lora_id.is_not(None))
                 rows = (await db.execute(select(LoRARegistry).where(
-                    LoRARegistry.is_active == True, LoRARegistry.civitai_id.is_not(None),  # noqa: E712
-                    LoRARegistry.rating_source == "default"))).scalars().all()
+                    LoRARegistry.is_active == True,  # noqa: E712
+                    (LoRARegistry.civitai_id.is_not(None)) | (LoRARegistry.id.in_(imported)),
+                    LoRARegistry.rating_source.in_(("default", "civitai", "unknown"))))).scalars().all()
                 for lora in rows:
-                    result = await lora_media_service.refresh_from_civitai(db, lora)
-                    logger.info(f"LoRA rating backfill {lora.id}: {result.get('status')} {result.get('rating', '')}")
+                    if lora.civitai_id or lora.civitai_version_id:
+                        result = await lora_media_service.refresh_from_civitai(db, lora)
+                    else:
+                        src = await lora_media_service.source_url_for(db, lora)
+                        result = lora_media_service._apply_domain_or_unrated(lora, src)
+                    logger.info(f"LoRA rating backfill {lora.id}: {result.get('status', 'ok')} "
+                                f"{result.get('rating', '')} ({result.get('rating_source', '')})")
                 await db.commit()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"LoRA rating backfill skipped: {type(e).__name__}")

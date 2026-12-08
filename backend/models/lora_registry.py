@@ -69,8 +69,10 @@ class LoRARegistry(Base):
 
     # --- Content rating and preview image (owner request December 8, 2026) ---
     # content_rating: PG, PG-13, R, X or XXX (Civitai's browsing levels). R and up is NSFW; nsfw_flag follows it
-    # unless the user overrides. rating_source: "default" (nothing known), "civitai" (set on import or refresh) or
-    # "user" (set in the app; a Civitai refresh never changes it).
+    # unless the user overrides. rating_source: "default" (nothing known; library default PG / SFW), "civitai_card"
+    # (the Civitai model card's NSFW flag), "civitai_domain" (civitai.red -> NSFW, civitai.com -> SFW), "unknown"
+    # (unrated: neither decided; shown as NSFW until the user chooses SFW or NSFW), "civitai" (legacy example-image
+    # rule) or "user" (set in the app; a Civitai refresh never changes it).
     content_rating: Mapped[str] = mapped_column(String(8), default="PG", server_default="PG", nullable=False)
     rating_source: Mapped[str] = mapped_column(String(16), default="default", server_default="default", nullable=False)
     civitai_version_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
