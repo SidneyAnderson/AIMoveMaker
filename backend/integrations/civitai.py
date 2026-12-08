@@ -30,8 +30,30 @@ class CivitaiRef:
     file_id: str | None = None  # `?fileId=` on a download URL: one specific file of a multi-file version
 
 
-_URL = re.compile(r"civitai\.(?:com|red)/(?:models/(?P<model>\d+)(?:/[^?#]*)?(?:\?[^#]*modelVersionId=(?P<v1>\d+))?"
-                  r"|api/download/models/(?P<v2>\d+))")
+# civitai.com (SFW site) and civitai.red (NSFW site) serve the same models; both, with or without "www.", are accepted:
+# model pages, download links (/api/download/models/<version>) and API links (/api/v1/models/<id>,
+# /api/v1/model-versions/<version>).
+_URL = re.compile(r"(?:^|://|//|@)(?:www\.)?civitai\.(?:com|red)/"
+                  r"(?:models/(?P<model>\d+)(?:[/?#][^#]*)?"
+                  r"|api/download/models/(?P<v2>\d+)"
+                  r"|api/v1/models/(?P<model_api>\d+)"
+                  r"|api/v1/model-versions/(?P<v3>\d+))", re.IGNORECASE)
+_VERSION_Q = re.compile(r"[?&]modelVersionId=(\d+)")
+
+# Source domains for the rating fallback (owner request December 8, 2026): civitai.red is the NSFW site, civitai.com
+# the SFW site.
+NSFW_DOMAINS = frozenset({"civitai.red"})
+SFW_DOMAINS = frozenset({"civitai.com"})
+_HOST = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/?#]*@)?(?:www\.)?(civitai\.(?:com|red))(?=[:/?#]|$)",
+                   re.IGNORECASE)
+
+
+def source_domain(url: str | None) -> str | None:
+    """"civitai.red" or "civitai.com" when `url` is on that site (www. ignored); None otherwise."""
+    if not url:
+        return None
+    m = _HOST.match(url.strip())
+    return m.group(1).lower() if m else None
 
 
 def parse_reference(url: str | None = None, model_id: str | None = None, version_id: str | None = None) -> CivitaiRef:
@@ -41,8 +63,10 @@ def parse_reference(url: str | None = None, model_id: str | None = None, version
         if not m:
             raise CivitaiError("civitai_not_found", "That does not look like a Civitai model or download URL.")
         fid = re.search(r"[?&]fileId=(\d+)", url)
-        return CivitaiRef(model_id=m.group("model") or model_id, version_id=m.group("v1") or m.group("v2")
-                          or version_id, file_id=fid.group(1) if fid else None)
+        vq = _VERSION_Q.search(url) if (m.group("model") or m.group("model_api")) else None
+        return CivitaiRef(model_id=m.group("model") or m.group("model_api") or model_id,
+                          version_id=(vq.group(1) if vq else None) or m.group("v2") or m.group("v3") or version_id,
+                          file_id=fid.group(1) if fid else None)
     if not (model_id or version_id):
         raise CivitaiError("civitai_not_found", "A Civitai URL, model id or version id is required.")
     return CivitaiRef(model_id=model_id, version_id=version_id)
@@ -99,11 +123,23 @@ def resolve_version(ref: CivitaiRef, api_key: str | None, client: httpx.Client |
         "model_name": (data.get("model") or {}).get("name"), "model_type": (data.get("model") or {}).get("type"),
         # Content rating data (owner request December 8, 2026): the creator's NSFW flag, the version's nsfwLevel bit
         # mask, and the example images (url, level, type) that previews are picked from.
-        "model_nsfw": bool((data.get("model") or {}).get("nsfw")), "nsfw_level": data.get("nsfwLevel"),
+        # The card's own NSFW flag: True / False as Civitai returns it, None when the response has no such field
+        # (then the source domain decides; see backend/lora_rating.py).
+        "model_nsfw": _card_nsfw(data), "nsfw_level": data.get("nsfwLevel"),
         "images": [{"url": i["url"], "nsfwLevel": i.get("nsfwLevel"), "type": i.get("type") or "image",
                     "width": i.get("width"), "height": i.get("height")}
                    for i in (data.get("images") or []) if i.get("url")][:40],
     }
+
+
+def _card_nsfw(data: dict) -> bool | None:
+    """The model card's `nsfw` boolean from a version response (`model.nsfw`) or a model response (`nsfw`)."""
+    model = data.get("model")
+    if isinstance(model, dict) and isinstance(model.get("nsfw"), bool):
+        return model["nsfw"]
+    if isinstance(data.get("nsfw"), bool) and "modelVersions" in data:
+        return data["nsfw"]
+    return None
 
 
 def download(version_id: str, dest_dir: Path, file_name: str | None, api_key: str | None,
