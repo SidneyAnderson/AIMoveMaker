@@ -59,7 +59,7 @@ async def start_import(db: AsyncSession, user: User, data: dict) -> ModelImport:
         raise_api_error(422, "civitai_not_found", "A Civitai URL, model id or version id is required.")
 
     options = {k: data.get(k) for k in ("name", "display_name", "visibility", "core_video_model",
-                                        "lora_compatibility_notes", "h3_partition") if data.get(k) is not None}
+                                        "lora_compatibility_notes", "h3_partition", "description") if data.get(k) is not None}
     options.setdefault("visibility", "global" if user.global_role == "admin" else "user")  # VIS-04
     job = Job(project_id=None, user_id=user.id, type="model_import", source_entity_type="library",
               source_entity_id="import", celery_queue="import_cpu", priority="normal")
