@@ -86,7 +86,13 @@ async def get_import(db: AsyncSession, user: User, import_id: str) -> ModelImpor
     return imp
 
 
-def import_view(imp: ModelImport) -> dict:
+def lora_rating_view(lora) -> dict:
+    return {"id": lora.id, "display_name": lora.display_name, "content_rating": lora.content_rating,
+            "nsfw_flag": lora.nsfw_flag, "rating_source": lora.rating_source, "has_preview": lora.has_preview,
+            "preview_source": lora.preview_source}
+
+
+def import_view(imp: ModelImport, lora=None) -> dict:
     meta = imp.source_metadata or {}
     header = meta.get("header") or {}
     return {
@@ -99,6 +105,8 @@ def import_view(imp: ModelImport) -> dict:
         "civitai": {k: (meta.get("civitai") or {}).get(k) for k in ("model_name", "version_name", "base_model",
                                                                     "file_name")} if meta.get("civitai") else None,
         "disposition_available": imp.status == "awaiting_disposition" and imp.gate_passed,
+        # The imported LoRA's content rating, for the "Needs rating" prompt at the end of the import flow.
+        "lora": lora_rating_view(lora) if lora is not None else None,
         "created_at": imp.created_at, "updated_at": imp.updated_at,
     }
 
@@ -175,6 +183,17 @@ async def dispose(db: AsyncSession, user: User, import_id: str, data: dict) -> M
         imp.local_path = archive
     await db.flush()
     return imp
+
+
+async def loras_for_imports(db: AsyncSession, imports: list[ModelImport]) -> dict:
+    ids = [i.lora_id for i in imports if i.lora_id]
+    if not ids:
+        return {}
+    from backend.models.lora_registry import LoRARegistry
+
+    rows = (await db.execute(select(LoRARegistry).where(LoRARegistry.id.in_(ids)))).scalars().all()
+    by_id = {r.id: r for r in rows}
+    return {i.id: by_id.get(i.lora_id) for i in imports if i.lora_id}
 
 
 async def list_imports(db: AsyncSession, user: User, limit: int = 50) -> list[ModelImport]:
