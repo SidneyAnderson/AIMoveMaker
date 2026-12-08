@@ -370,10 +370,19 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
                      f"{prov.get('original_file')}")
         opts = {**opts, "lora_compatibility_notes": "; ".join(
             n for n in (opts.get("lora_compatibility_notes"), prov_note) if n)}
+    from backend.descriptions import build_import_description
+
+    kind = "lora" if imp.detected_layout == "lora" else "model"
     common = dict(display_name=display, storage_path=imp.artifact_path, source_url=imp.source_url,
                   civitai_id=imp.civitai_id, sha256_hash=meta.get("artifact_sha256"), added_by=imp.imported_by,
                   visibility=visibility, owner_id=imp.imported_by, core_video_model="minimax_h3",
-                  lora_compatibility_notes=opts.get("lora_compatibility_notes"), original_disposition="pending")
+                  lora_compatibility_notes=opts.get("lora_compatibility_notes"), original_disposition="pending",
+                  # IMPORT description: author text (Civitai HTML or HF card) summarised, plus type and base model.
+                  # The user may pass their own in the import options; they can edit it later in the library.
+                  description=opts.get("description") or build_import_description(
+                      kind=kind,
+                      base_model=civ.get("base_model") or ("MiniMax-H3" if kind == "model" else "MiniMax H3"),
+                      source_metadata=meta, display_name=display))
     if imp.detected_layout == "lora":
         lora = det.get("lora") or {}
         notes = "; ".join(n for n in (common.pop("lora_compatibility_notes"), lora_compatibility_notes(lora)) if n)
