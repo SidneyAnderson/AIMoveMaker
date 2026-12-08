@@ -15,6 +15,7 @@ import {
 import { useNsfwStore } from '@/stores/nsfwStore'
 import LoraPreview from './LoraPreview'
 import LoraTabs from './LoraTabs'
+import LoraRatingChoice, { NeedsRatingBadge, needsRating } from './LoraRatingChoice'
 
 /**
  * The LoRA list in the Model library: SFW and NSFW tabs (each with its count), a preview image per LoRA that is
@@ -22,6 +23,23 @@ import LoraTabs from './LoraTabs'
  * Ratings (PG, PG-13, R, X, XXX) come from Civitai on import; R and up is NSFW. Nothing here is stored in the browser
  * except the optional "show NSFW previews unblurred" setting.
  */
+export function ratingSourceLabel(source: string | null | undefined) {
+  switch (source) {
+    case 'civitai_card':
+      return 'rated from the Civitai card'
+    case 'civitai_domain':
+      return 'rated from the Civitai site it came from'
+    case 'civitai':
+      return 'rated from Civitai'
+    case 'user':
+      return 'set by you'
+    case 'unknown':
+      return 'needs rating'
+    default:
+      return 'not rated (SFW)'
+  }
+}
+
 function apiMessage(err: any, fallback: string) {
   return err?.response?.data?.detail?.message || fallback
 }
@@ -146,10 +164,17 @@ export default function LoraLibrary({
                     />
                     NSFW
                   </label>
-                  <span className="text-text-muted">
-                    {r.rating_source === 'civitai' ? 'rated from Civitai' : r.rating_source === 'user' ? 'set by you' : 'not rated (SFW)'}
-                  </span>
+                  {needsRating(r) ? (
+                    <NeedsRatingBadge />
+                  ) : (
+                    <span className="text-text-muted">{ratingSourceLabel(r.rating_source)}</span>
+                  )}
                 </div>
+                {needsRating(r) && (
+                  <div className="mt-1">
+                    <LoraRatingChoice lora={r} prompt="Needs rating: is this LoRA SFW or NSFW? (Shown as NSFW until you choose.)" />
+                  </div>
+                )}
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
                   <button
                     type="button"

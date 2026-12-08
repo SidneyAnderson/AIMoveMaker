@@ -12,6 +12,7 @@ import {
 } from '@/api/library'
 import DescriptionEditor from '@/components/library/DescriptionEditor'
 import LoraLibrary from '@/components/loras/LoraLibrary'
+import LoraRatingChoice, { NeedsRatingBadge, needsRating } from '@/components/loras/LoraRatingChoice'
 
 /**
  * Model library and Import Model wizard (v1.4 A6.5): source, then header detection, quantize, progress, safety-gate
@@ -193,6 +194,15 @@ export default function LibraryView() {
                 )}
                 {imp.status === 'failed' && (
                   <p className="mt-1 text-xs text-text-muted">The original file was kept and the failed output removed.</p>
+                )}
+                {needsRating(imp.lora) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 rounded-btn border border-warning/40 bg-warning/10 px-2 py-1.5">
+                    <NeedsRatingBadge />
+                    <LoraRatingChoice
+                      lora={imp.lora}
+                      prompt={`The Civitai card and the source site did not say whether "${imp.lora.display_name}" is NSFW. Choose SFW or NSFW (it is shown as NSFW until you choose):`}
+                    />
+                  </div>
                 )}
                 {imp.disposition_available && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
