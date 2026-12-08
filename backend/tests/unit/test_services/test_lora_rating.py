@@ -1,4 +1,4 @@
-"""LoRA content rating rules: Civitai level mapping, NSFW derivation, preview candidate choice."""
+"""LoRA content rating rules: Civitai card first, then source domain, else unrated; preview candidate choice."""
 import pytest
 
 from backend import lora_rating as lr
@@ -26,25 +26,46 @@ def _imgs(*levels, kind="image"):
             for i, lv in enumerate(levels)]
 
 
-def test_flagged_model_is_at_least_r_even_if_examples_are_mild():
-    assert lr.rating_from_civitai(True, 3, _imgs(1, 2)) == "R"
-    assert lr.rating_from_civitai(True, 31, _imgs(1, 4, 8)) == "X"
+def _d(card, level=None, domain=None, reachable=True):
+    r = lr.decide_rating(card, level, domain, civitai_reachable=reachable)
+    return r.rating, r.source
 
 
-def test_unflagged_model_ignores_a_lone_stray_example():
-    """Retro Fantasy: 5 PG, 9 PG-13, 1 R example, creator did not flag it NSFW -> PG-13."""
-    assert lr.rating_from_civitai(False, 7, _imgs(*([1] * 5 + [2] * 9 + [4]))) == "PG-13"
+def test_card_nsfw_is_r_or_higher_by_the_card_level():
+    assert _d(True, 3) == ("R", "civitai_card")
+    assert _d(True, None) == ("R", "civitai_card")
+    assert _d(True, 4) == ("R", "civitai_card")
+    assert _d(True, 7) == ("R", "civitai_card")
+    assert _d(True, 31) == ("XXX", "civitai_card")
+    assert _d(True, 8) == ("X", "civitai_card")
 
 
-def test_unflagged_model_with_many_adult_examples_rates_up():
-    assert lr.rating_from_civitai(False, 15, _imgs(1, 4, 4, 8, 8)) == "X"
-    assert lr.rating_from_civitai(False, 4, _imgs(4, 4, 4)) == "R"
+def test_card_not_nsfw_is_sfw_even_when_the_level_mask_has_mature_bits():
+    """Retro Fantasy: card nsfw False, nsfwLevel 7 (PG | PG-13 | R) -> PG-13, SFW, from the card."""
+    assert _d(False, 7) == ("PG-13", "civitai_card")
+    assert _d(False, 7, "civitai.red") == ("PG-13", "civitai_card")  # the card wins over the domain
+    assert _d(False, 1) == ("PG", "civitai_card")
+    assert _d(False, None) == ("PG", "civitai_card")
+    assert _d(False, 4) == ("PG", "civitai_card")
 
 
-def test_no_examples_falls_back_to_the_version_level_then_pg():
-    assert lr.rating_from_civitai(False, 4, []) == "R"
-    assert lr.rating_from_civitai(False, None, None) == "PG"
-    assert lr.rating_from_civitai(True, None, []) == "R"
+def test_no_card_signal_falls_back_to_the_source_domain():
+    assert _d(None, 7, "civitai.red") == ("R", "civitai_domain")
+    assert _d(None, 7, "civitai.com") == ("PG", "civitai_domain")
+
+
+def test_no_card_signal_and_no_domain_is_unrated():
+    assert _d(None, 7, None) == (None, "unknown")
+    assert _d(None, None, "example.com") == (None, "unknown")
+
+
+def test_civitai_api_failure_is_unrated_not_a_silent_default():
+    assert _d(None, None, "civitai.com", reachable=False) == (None, "unknown")
+    assert _d(False, 7, "civitai.red", reachable=False) == (None, "unknown")
+
+
+def test_example_images_no_longer_decide_the_rating():
+    assert not hasattr(lr, "rating_from_civitai") and not hasattr(lr, "EXAMPLE_SHARE")
 
 
 def test_preview_matches_the_rating_and_never_exceeds_it():
