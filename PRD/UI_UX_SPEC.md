@@ -3,7 +3,7 @@
 **UI/UX Design & Implementation Guide**
 
 **Version:** 1.2  
-**Date:** 27 November 2026, amended 2 December 2026 (see As-Built Amendment at the end)  
+**Date:** 27 November 2026, amended 2 December 2026 and 8 December 2026 (see the As-Built Amendments at the end)  
 **Target:** Coding agents building Movie Maker UI on AIMoveMaker v1 React/Vite frontend  
 **Foundation:** Addendum v1.4, actual frontend code at `/workspace/frontend/src`
 
@@ -1400,3 +1400,19 @@ Opened from the shot panel. It lists up to three offers with the GPU count and n
 ### What the UI still does not show
 
 No mode dropdown and no internal tool names (FL2VA, Ref2VA) outside the Engineer and Admin diagnostics. RelayVSR is named because it is a user choice between two upscalers, not an internal route of a core operation.
+
+## As-Built Amendment (December 8, 2026)
+
+This records UI behavior that changed after December 2. The screens added with v1.6 and the trailer work (Characters panel, face detail pass, Klein item edits, the Trailer view, Project Files, and the LoRA library tabs) are described in the build logs under `PRD/results/` and in `docs/AGENT_HANDOFF.md`; this spec does not draw them yet.
+
+### No login in single-user mode
+
+With `MM_SINGLE_USER=true` (the default since December 7, 2026) the app opens with no login screen (on the last project page, or on Projects), and the user is the local Admin everywhere. `MM_SINGLE_USER=false` brings back the Login and Change password screens and the role gates described above.
+
+### Import list (Library view)
+
+Each import that has not finished or failed shows the job's progress bar under its row: the stage, the percent, "step k of n" during the safety gate's test render, the elapsed time and an ETA. The stages of the safety gate are "Safety gate: test load", "Safety gate: test render" (then "Safety gate: denoising" with the step counter) and "Safety gate: checking the render". An import has no Cancel button, because it cannot be stopped part way.
+
+### Deleting a project (Projects view)
+
+Delete removes the project and everything that belongs to it (shots, stills, jobs, project characters, titles, the mix and prompt history). Files on disk are kept. A project with a queued or running job is not deleted: the toast reads "This project has N queued or running job(s). Cancel them first, then delete the project."

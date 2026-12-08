@@ -299,8 +299,41 @@ async def clone_project(db: AsyncSession, admin_id: str, source: Project, data: 
     return new
 
 
+ACTIVE_JOB_STATES = ("queued", "running")
+
+
 async def delete_project(db: AsyncSession, project_id: str) -> None:
+    """Delete a project and every row that belongs to it.
+
+    The ORM cascades cover the storyboard, timeline, assets, snapshots, handoffs, batches and members. Jobs,
+    project characters, text overlays, the mix, prompt history and notifications only point at the project, and
+    SQLite does not enforce the foreign keys, so they are removed here; otherwise they stay behind as orphans
+    (four stale "running" jobs on December 8, 2026). Asset files on disk are left alone.
+    A project with a queued or running job is refused: a worker could still write into it.
+    """
+    from sqlalchemy import delete as sa_delete
+
+    from backend.models.character import Character, CharacterLoRA
+    from backend.models.job import Job
+    from backend.models.prompt_history import PromptHistory
+    from backend.models.text_overlay import ProjectMix, TextOverlay
+
     project = await get_project(db, project_id)
+    active = (await db.execute(
+        select(Job.id, Job.type).where(Job.project_id == project_id, Job.status.in_(ACTIVE_JOB_STATES))
+    )).all()
+    if active:
+        raise_api_error(
+            status.HTTP_409_CONFLICT, "project_has_active_jobs",
+            f"This project has {len(active)} queued or running job(s). Cancel them first, then delete the project.",
+            {"jobs": [{"id": j.id, "type": j.type} for j in active]},
+        )
+
+    character_ids = select(Character.id).where(Character.project_id == project_id)
+    await db.execute(sa_delete(CharacterLoRA).where(CharacterLoRA.character_id.in_(character_ids)))
+    await db.execute(sa_delete(Character).where(Character.project_id == project_id))
+    for model in (Job, TextOverlay, ProjectMix, PromptHistory, Notification):
+        await db.execute(sa_delete(model).where(model.project_id == project_id))
     await db.delete(project)
     await db.flush()
 

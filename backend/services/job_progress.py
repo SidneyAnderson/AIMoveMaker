@@ -190,7 +190,9 @@ class JobProgressReporter:
         """One step of the current phase finished (k is 1-based within the phase)."""
         with self._lock:
             if stage:
-                self.stage = stage
+                # Keep a planned phase's prefix ("take 2/3: ", "Safety gate: ") as stage_update does.
+                prefix = self.stage.split(": ")[0] + ": " if self._planned and self.stage and ": " in self.stage else ""
+                self.stage = stage if stage.startswith(prefix) else f"{prefix}{stage}"
             units = total or self._units
             self._units = units
             now = self._clock()

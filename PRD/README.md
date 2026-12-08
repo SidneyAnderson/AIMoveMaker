@@ -43,17 +43,17 @@ The build-contract addendum extending AI Movie Maker v1 with the Movie Maker lay
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.md**
 **Version:** 1.5. Amends Addendum v1.4  
-**Status:** In force. Phases 0 to 5 are built and merged (December 2, 2026)  
-**Date:** December 2, 2026  
-**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Section B9 (December 6, 2026) keeps the v1.4 and v1.5 estimates as history, records each phase as done with its merge date and pull request, and states that no phases remain. Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results, and offers it at timeline export (B11-09). Section B12 (added December 2, 2026) sets the owner's rule for paid cloud connections (visible, terminable, never left behind), how Vast.ai bills, and the record of the live runs up to the first completed render. The owner confirmed B2-04: projects created before the model lock are not assigned a model automatically.
+**Status:** In force. Phases 0 to 5 are built and merged (December 2, 2026). Amended by v1.6 for the rows it names  
+**Date:** December 2, 2026; amended December 4 and December 8, 2026  
+**Changelog:** The owner dropped LTX-2.5 and Wan / Wan Animate 2 / Bernini-R. MiniMax H3 is the only core video family. Records the Phase 0 results: Diffusers ModularPipeline with ModelOpt NVFP4 checkpoints as the H3 runtime, the Ref2VA gate pass, three H3 base variants per project (`turbo4`, `turbo8`, `quality`), and the run-time LoRA budget (3 user LoRAs with an in-place add). Removes the `gpu_ltx` / `gpu_wan` queues and the LTX, Wan, and Bernini venvs. Section B9 (December 6, 2026) keeps the v1.4 and v1.5 estimates as history, records each phase as done with its merge date and pull request, and states that no phases remain. Section B11 (added December 2, 2026) makes RelayVSR X2 the registered spatial upscaler, run through LightX2V in `.venvs/upscale` (no ComfyUI), with the measured 2K, 4K, and tiled 8K results, and offers it at timeline export (B11-09). Section B12 (added December 2, 2026) sets the owner's rule for paid cloud connections (visible, terminable, never left behind), how Vast.ai bills, and the record of the live runs up to the first completed render. The owner confirmed B2-04: projects created before the model lock are not assigned a model automatically. B7-05 (start script) and Section B13 (Admin access and account protection, as built on December 4) were added on December 8, 2026.
 
 v1.5 is a delta: it wins over v1.4 for every requirement it names, and v1.4 stays the base contract for everything else.
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.6.md**
 **Version:** 1.6. Amends Addendum v1.5  
-**Status:** Approved by the owner December 6, 2026. Not built yet  
-**Date:** December 6, 2026  
-**Changelog:** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs while H3 builds the movie. Adds a Character registry (trigger, LoRA, strength, seed, keeper, portrait, description, H3 Subject/Picture mapping), per-job named LoRA adapters (fixes the never-unfused LoRAs in `ImagePipeline._load_loras`), one LoRA per still by default, a face detail pass (FLUX.1 Dev inpaint as the default; Krea 2 identity edit behind a gate once the unmerged Diffusers path is compared with Producer's results), per-model resolution whitelists enforced in the API and UI (H3: the 768-short-edge canvases, 1344x768 for 16:9), automatic migration of 1024x576 projects to 1344x768 with old renders flagged for re-render (never silently upscaled), the three-seed Stage-1 H3 preview dropped, a gated Ref2VA route for multi-character shots (FL2VA remains the default until 1344x768 VRAM and identity are measured), and a GPU-process preflight. Owner decisions of December 6, 2026 are in Section C13.
+**Status:** Approved by the owner December 6, 2026. Built and merged December 6 to 8, 2026 (pull requests #23 to #46)  
+**Date:** December 6, 2026; amended December 8, 2026 (Section C17)  
+**Changelog:** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs while H3 builds the movie. Adds a Character registry (trigger, LoRA, strength, seed, keeper, portrait, description, H3 Subject/Picture mapping), per-job named LoRA adapters (fixes the never-unfused LoRAs in `ImagePipeline._load_loras`), one LoRA per still by default, a face detail pass (FLUX.1 Dev inpaint as the default; Krea 2 identity edit behind a gate once the unmerged Diffusers path is compared with Producer's results), per-model resolution whitelists enforced in the API and UI (H3: the 768-short-edge canvases, 1344x768 for 16:9), automatic migration of 1024x576 projects to 1344x768 with old renders flagged for re-render (never silently upscaled), the three-seed Stage-1 H3 preview dropped, a gated Ref2VA route for multi-character shots (FL2VA remains the default until 1344x768 VRAM and identity are measured), and a GPU-process preflight. Owner decisions of December 6, 2026 are in Section C13. Section C17 (December 8, 2026) records the owner decisions of December 7 and 8 that the build carries: Ref2VA is the default for multi-character shots (superseding C7-01 and C13-03), single-user local mode, every artifact made in the app, the import of ComfyUI H3 sources (amending v1.4 IMPORT-09), and default folders inside the clone.
 
 v1.6 is a delta: it wins over v1.5 and v1.4 for every requirement it names.
 
@@ -68,10 +68,13 @@ Pins down what v1.4 left open for Phase 4: the structured H3 prompt and RefMods,
 Word format version of the v1.4 addendum.
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.5.docx**
-Word format version of the v1.5 amendment.
+Word format version of the v1.5 amendment, as of December 6, 2026. It does not have the December 8 additions (B7-05, B13); the `.md` is current.
 
 ### **addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.6.docx**
-Word format version of the v1.6 amendment.
+Word format version of the v1.6 amendment, as of December 7, 2026. It does not have Section C17 or the December 8 status; the `.md` is current.
+
+### **results/**
+Build and test logs: the v1.6 GPU test runs (December 6 and 7, 2026), the HH NaughtyList trailer build, the trailer features, and save and load (December 7, 2026).
 
 ---
 
@@ -266,4 +269,4 @@ These were the planning estimates. The build itself is complete: Phases 0 to 5 w
 
 ---
 
-*Last Updated: December 6, 2026*
+*Last Updated: December 8, 2026*

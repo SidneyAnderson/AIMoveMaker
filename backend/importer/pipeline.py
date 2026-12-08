@@ -299,9 +299,16 @@ def run_safety_gate(session: Session, import_id: str, publish: Publish | None = 
             ckpt = H3Checkpoints(s.H3_MODEL_DIR, te, str(pth), partition)
         if runtime_factory is None:
             from backend.engines.h3_runtime import H3Runtime as runtime_factory  # noqa: N813
+        # Live progress (no-ops unless the Celery task made a job reporter current): the gate used to sit on one
+        # label for minutes (December 8, 2026: 21 s test load plus a 243 s render with no visible progress).
+        from backend.services.job_progress import report_phase, report_stage
+
+        report_stage("Safety gate: test load", pct=66)
         rt = runtime_factory(ckpt)
         load_s = rt.load()
         log.append(f"test-load ok in {load_s:.0f} s ({partition})")
+        # The render's denoise steps report through the H3 runtime's step hook into 70 to 95 percent.
+        report_phase("Safety gate: test render", base=70, span=25)
         if is_lora:
             layers = rt.set_loras([(str(artifact), 1.0)])
             if layers:  # v1.6 C16: the real runtime attaches when render() loads the transformer
@@ -315,6 +322,7 @@ def run_safety_gate(session: Session, import_id: str, publish: Publish | None = 
         prompt = ("<Picture 1> " if refs else "") + GATE_PROMPT
         out = rt.render(prompt, frames=frames, width=w, height=h, steps=s.IMPORT_GATE_STEPS, references=refs)
         log.append(f"render {out.seconds:.0f} s, peak reserved {out.peak_reserved_gb} GB")
+        report_stage("Safety gate: checking the render", pct=96)
         if is_lora and not layers and getattr(rt, "lora_layers", None):
             log.append(f"LoRA attached to {sum(rt.lora_layers.values())} layers")
         sample = Path(s.STORAGE_BASE_PATH) / "imports" / imp.id / "gate_sample.mp4"

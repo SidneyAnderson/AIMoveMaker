@@ -10,6 +10,7 @@ import {
   updateModelDescription,
   updateLoraDescription,
 } from '@/api/library'
+import JobProgress from '@/components/jobs/JobProgress'
 import DescriptionEditor from '@/components/library/DescriptionEditor'
 import LoraLibrary from '@/components/loras/LoraLibrary'
 import LoraRatingChoice, { NeedsRatingBadge, needsRating } from '@/components/loras/LoraRatingChoice'
@@ -189,6 +190,11 @@ export default function LibraryView() {
                     </span>
                   </div>
                 </div>
+                {imp.job_id && imp.status !== 'failed' && !imp.gate_passed && (
+                  <div className="mt-2">
+                    <JobProgress jobId={imp.job_id} compact cancellable={false} />
+                  </div>
+                )}
                 {imp.status === 'failed' && imp.gate_log && (
                   <pre className="mt-1 text-xs text-text-muted whitespace-pre-wrap">{imp.gate_log}</pre>
                 )}

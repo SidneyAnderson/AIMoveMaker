@@ -1,12 +1,12 @@
 # AI Movie Maker
 
-A multi-user, local-first AI film studio that runs in the browser. Creatives build a storyboard and canvas; Engineers turn it into shots on a multitrack timeline with one video model, MiniMax H3, then finish, upscale, and export. Everything runs on your own GPU, with an optional paid burst to a rented GPU on Vast.ai.
+A local-first AI film studio that runs in the browser (single-user by default; a multi-user login is one setting away). Creatives build a storyboard and canvas; Engineers turn it into shots on a multitrack timeline with one video model, MiniMax H3, then finish, upscale, and export. Everything runs on your own GPU, with an optional paid burst to a rented GPU on Vast.ai.
 
-> **For coding agents:** read [`AGENTS.md`](AGENTS.md) first. To pick up current testing and development, read the handoff [`docs/AGENT_HANDOFF.md`](docs/AGENT_HANDOFF.md). The build contract is the PRD addendum v1.4 as amended by v1.5; the index is [`PRD/README.md`](PRD/README.md).
+> **For coding agents:** read [`AGENTS.md`](AGENTS.md) first. To pick up current testing and development, read the handoff [`docs/AGENT_HANDOFF.md`](docs/AGENT_HANDOFF.md). The build contract is the PRD addendum v1.4 as amended by v1.5 and v1.6; the index is [`PRD/README.md`](PRD/README.md).
 
-## Status (December 2, 2026)
+## Status (December 8, 2026)
 
-The v1 application and all Movie Maker phases are built and merged.
+The v1 application, all Movie Maker phases and the v1.6 amendment are built and merged (pull requests #3 to #47). The first real film, the 70 second HH NaughtyList trailer, was made entirely in the app on December 7, 2026 ([build log](PRD/results/NaughtyList_Trailer_Build_2026-12-07.md)).
 
 | Part | State |
 |---|---|
@@ -19,12 +19,22 @@ The v1 application and all Movie Maker phases are built and merged.
 | Phase 5: seam finishing, timeline render, Vast.ai burst, native installer | Done |
 | RelayVSR upscaler (shots, Stage-2, and timeline export) | Done |
 | Paid-connection banner and Terminate now | Done |
+| Clean install, start script, Admin access (v1.5 B7-04, B7-05, B13) | Done |
+| v1.6: FLUX.1 Dev character stills, Characters, face pass, Klein item edits, resolution whitelist, staged memory | Done |
+| Ref2VA at 1344x768 on the 5090 (block streaming), Ref2VA default for multi-character shots | Done |
+| Single-user local mode (default) | Done |
+| Trailer tools: audio tracks, callouts and titles, script import, local TTS, large-group shots | Done |
+| Save and load, asset library, incremental re-render | Done |
+| Job progress bars with step counter and ETA | Done |
+| Import of ComfyUI H3 checkpoints and LoRAs (converted, not rejected) | Done |
+| Installer downloads the foundation models; default folders inside the clone | Done |
+| LoRA library: descriptions, content ratings, previews, SFW and NSFW tabs, delete and merge | Done |
 
 ## What it does
 
 - **One video model per project.** Each project is locked to MiniMax H3 at creation, with a base variant (`turbo4`, `turbo8`, or `quality`). The lock is permanent.
 - **Five shot operations**, and only these appear in the UI: Generate shot, Continue shot, Edit shot, Keep consistent, Restore / refine.
-- **Seed Hunter.** Three small preview takes per shot; promote one, then run Stage-2.
+- **One render per shot at the project canvas** (1344x768 for 16:9). The three-take Seed Hunter preview was dropped in v1.6; older preview takes can still be promoted.
 - **Continuation.** Continue a shot from its last frames (overlap 22, 39, or 56 frames), with a drift limit and a quality reset.
 - **Prompt IDE.** A structured H3 prompt with scene-plan expansion through any OpenAI-compatible endpoint.
 - **LoRAs.** Up to three user LoRAs per shot, imported through the library with a GPU safety gate.
@@ -32,8 +42,11 @@ The v1 application and all Movie Maker phases are built and merged.
 - **Seam finishing.** Grades and transitions at the joins between shots, then a timeline render.
 - **Upscaling with RelayVSR X2.** Per shot (1080p, 1440p, 4K, 8K), as Stage-2, or for the whole timeline at export. Without the weights the app uses a plain resize and labels it as the fallback.
 - **Cloud burst on Vast.ai.** Render one shot on a rented GPU. A banner shows every paid connection with its rate and cost so far, and Terminate now destroys it.
-- **Keyframe images.** Krea 2, Z-Image-Turbo, FLUX 3 Image Klein, and MiniMax-H3-Image, as a separate image layer.
-- **Four personas** (Admin, Creative, Engineer, Viewer) and a role-gated project state machine: `draft`, `creative_active`, `pending_handoff`, `eng_active`, `pending_return`, `completed`.
+- **Keyframe images.** Z-Image-Turbo, Krea 2, FLUX 3 Image Klein, and FLUX.1 Dev for stills of Characters with their own FLUX LoRA, as a separate image layer, each only at its whitelisted sizes. Face detail pass and Klein item edits on a still. MiniMax-H3-Image is registered but not wired yet.
+- **Characters.** A portrait and a keeper LoRA per character. Shots that name two to five characters render on Ref2VA with their portraits; a larger cast uses FL2VA from a group still.
+- **Trailer tools.** Voice-over, music and effects tracks with a mix, timed callouts and titles, a script importer, and local text to speech.
+- **Save and load.** Projects save as they are edited, export and import as a bundle with their assets, and re-render only what changed.
+- **Single-user by default.** No login; you are the local Admin. With `MM_SINGLE_USER=false` the app has four personas (Admin, Creative, Engineer, Viewer) and a role-gated project state machine: `draft`, `creative_active`, `pending_handoff`, `eng_active`, `pending_return`, `completed`.
 
 ## Requirements
 
@@ -237,7 +250,7 @@ python tests/test_phase6.py
 cd frontend && npm run build
 ```
 
-Latest full run (December 2, 2026): 111 backend tests passed, both v1 scripts exit 0, and the frontend build passes.
+CI runs the backend tests and the frontend build on every pull request (`.github/workflows/ci.yml`, self-hosted runner). Latest full run (December 8, 2026): 359 backend tests passed (1 skipped), both v1 scripts exit 0, and the frontend build passes.
 
 ## Scripts
 

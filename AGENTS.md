@@ -1,23 +1,29 @@
 # Agent Instructions: AIMoveMaker Movie Maker Implementation
 
-**Last Updated:** December 6, 2026 (v1.6: FLUX character stills, Character registry, face detail pass, per-model resolution whitelist; approved, not built yet)  
+**Last Updated:** December 8, 2026 (v1.6 built and amended by Section C17; single-user local mode; trailer tools; LoRA library; agent handoff in `docs/AGENT_HANDOFF.md`)  
 **Target:** Coding agents implementing Movie Maker layers on AI Movie Maker v1
 
 ---
 
 ## Overview
 
-You are implementing the Movie Maker layers on top of the existing AI Movie Maker v1 application. This is a **multi-user, local-first AI film studio** running on Ubuntu 22.04+ (WSL 2 on Windows hosts) with FastAPI backend, React frontend, Celery task queues, and Redis pub/sub.
+You are implementing the Movie Maker layers on top of the existing AI Movie Maker v1 application. This is a **local-first AI film studio** (single-user local mode by default since December 7, 2026; the multi-user code and its tests are kept) running on Ubuntu 22.04+ (WSL 2 on Windows hosts) with FastAPI backend, React frontend, Celery task queues, and Redis pub/sub.
 
 **Runtime environment: WSL only.** The solution runs in WSL 2 (Ubuntu 22.04) on the owner's Windows 11 PC by design, and addendum v1.4 (INSTALL-03, amended November 27, 2026) makes WSL 2 the only Windows path. `setup.sh` and `start.sh` are bash scripts on purpose, so run them from the WSL shell. Do not build a native Windows installer, a PowerShell launcher, or a Memurai setup.
 
 **Your role:** Build the features specified in the PRD addendum v1.4, as amended by v1.5 and v1.6, using the existing codebase as the framework. You will extend, not replace, the working v1 application.
 
-**Build status (December 2, 2026):** Phases 0 to 5 are built and merged, with the follow-up work (pull requests #3 to #14). The phase list below is a record, not a to-do list. New work extends this code: do not rebuild a phase, and read the v1.5 amendment for what was measured and decided along the way.
+**Build status (December 8, 2026):** Phases 0 to 5 and v1.6 are built and merged, with the follow-up work (pull requests #3 to #47). The first real film, a 70 second trailer, was made entirely in the app on December 7. The phase list below is a record, not a to-do list. New work extends this code: do not rebuild a phase, and read the v1.5 and v1.6 amendments for what was measured and decided along the way.
+
+**Picking up work:** read [`docs/AGENT_HANDOFF.md`](docs/AGENT_HANDOFF.md) after this file. It has the deploy steps for the owner's PC, the open items and the backlog.
 
 **H3 only (v1.5, December 2, 2026):** MiniMax H3 is the only core video family. LTX-2.5 and Wan / Wan Animate 2 / Bernini-R were dropped by the owner. Do not build LTX or Wan profiles, queues, venvs, adapters, or gates. Where this file or v1.4 still mentions them, v1.5 wins.
 
-**FLUX stills and resolution whitelist (v1.6, December 6, 2026):** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs; H3 stays the only video model. Every model is offered only at the resolutions its vendor documents (v1.6 Section C6). For H3 that is the 768-short-edge canvas set (1344x768 for 16:9); 1024x576 is withdrawn and existing projects at that size are migrated to 1344x768 with old renders flagged for re-render, not silently upscaled. The three-seed Stage-1 H3 preview (768x448) is dropped. Multi-character Ref2VA stays gated until VRAM and identity are measured at 1344x768. Do not add ComfyUI.
+**FLUX stills and resolution whitelist (v1.6, December 6, 2026):** FLUX.1 Dev (`flux1_dev`, Diffusers format, Admin-acknowledged, not a default) renders character stills with the owner's FLUX LoRAs; H3 stays the only video model. Every model is offered only at the resolutions its vendor documents (v1.6 Section C6). For H3 that is the 768-short-edge canvas set (1344x768 for 16:9); 1024x576 is withdrawn and existing projects at that size are migrated to 1344x768 with old renders flagged for re-render, not silently upscaled. The three-seed Stage-1 H3 preview (768x448) is dropped. Do not add ComfyUI.
+
+**Owner decisions of December 7 and 8, 2026 (v1.6 Section C17):** Ref2VA is the default for multi-character shots (at most 6 pictures; a larger cast uses FL2VA from a group still). Single-user local mode is the default (`MM_SINGLE_USER=true`). The importer converts ComfyUI H3 sources instead of rejecting them. Fresh installs keep models and storage in folders inside the clone.
+
+**Owner hard rule (December 7, 2026): every artifact is made through the app.** Stills, edits, shots, audio, music, titles and exports come from app jobs or routes, so each one can be opened, changed and re-rendered in the app. If the app lacks a capability, add it to the app first. No out-of-app shortcuts.
 
 ---
 
@@ -63,14 +69,16 @@ Before writing any code, read these documents in this exact order:
 1. **Keep Redis + Celery + Multi-User**
    - Redis 7 pub/sub for WebSocket progress updates
    - Celery 5 queues: keep the four v1 priority queues that `backend/celery_app.py` declares today (`high`, `medium`, `default`, `low`), and add the three engine queues in Phase 1 (`gpu_h3`, `gpu_audio`, `import_cpu`). `gpu_ltx` and `gpu_wan` were removed in v1.5
-   - JWT/OAuth authentication
-   - DO NOT replace with single-user SQLite queues
+   - JWT/OAuth authentication stays in the code and its tests. Single-user local mode (`MM_SINGLE_USER=true`, the default since December 7, 2026) runs every request as one built-in local Admin; `false` restores the login
+   - DO NOT replace the Redis/Celery queues with single-user SQLite queues
 
 2. **Keep the 4 Personas and Role-Gated State Machine**
    - **Personas:** Admin, Creative, Engineer, Viewer
    - **State machine:** `draft` → `creative_active` → `pending_handoff` → `eng_active` → `pending_return` → `completed`
    - See v1 Section 4 and addendum Section A3 for RBAC rules
-   - DO NOT add a `solo_creator` bypass
+   - Admin always has full access (v1 PRD 2.3, v1.5 Section B13): a global Admin acts as admin on every project, edits in every phase, and may set any phase. The Creative edits in `creative_active` only, the Engineer in `eng_active` and `pending_return` only
+   - Admin accounts are not deactivated, and the last active Admin is never changed to user (v1.5 B13-03)
+   - DO NOT add a `solo_creator` bypass (single-user mode is the built-in local Admin, not a persona bypass)
 
 3. **One Core Video Model Per Project (Immutable)**
    - Each project locks ONE core video model at creation. Since v1.5 the only family is [`minimax_h3`](https://huggingface.co/MiniMaxAI/MiniMax-H3); the column and its lock stay so a family can be added later by amendment
@@ -78,7 +86,8 @@ Before writing any code, read these documents in this exact order:
    - This choice is immutable in place
    - Migration requires cloning into a new project
    - That lock covers the whole video pipeline: generate, continue, edit, consistency, and restore/refine
-   - Image keyframe models (Krea 2, Z-Image, FLUX Klein, H3-Image) are a separate image layer, not a second video family
+   - Image keyframe models (Krea 2, Z-Image, FLUX Klein, FLUX.1 Dev, H3-Image) are a separate image layer, not a second video family. FLUX.1 Dev is only for stills of Characters with a FLUX LoRA (v1.6 C15). Every model is offered only at its whitelisted resolutions (v1.6 C6)
+   - Recording a license acknowledgement for a gated image model is the owner's decision. Do it only in a throwaway test database, never on a real install
    - DO NOT allow switching a project's core model (PROFILE-03)
    - DO NOT mix video families inside one project
 
@@ -287,6 +296,8 @@ All phases are done (December 2, 2026). The list is kept as a record of what eac
 - **Phase 4 (done):** Prompt IDE, LoRA gate, ASR/SAM
 - **Phase 5 (done):** NLE seams, Vast.ai, native Redis installer
 - **After Phase 5 (done):** RelayVSR X2 upscaler for shots, Stage-2, and timeline export (v1.5 B11); paid-connection banner and Terminate now (B12); first completed live Vast.ai render; Redis 7.4 pin
+- **December 2 to 4, 2026 (done):** first clean install with `--env-root` (B7-04); `start.sh` leaves a running copy alone and has `--stop` (B7-05); Admin full access, phase selector and account protection (B13)
+- **December 6 to 8, 2026 (done):** v1.6 (FLUX character stills, Characters, face pass, Klein item edits, resolution whitelist, staged memory, Ref2VA block streaming at 1344x768); single-user mode; trailer tools (audio tracks, callouts, script import, local TTS, large-group FL2VA); save and load, asset library, incremental re-render; the HH NaughtyList trailer and its fixes; CI on the self-hosted runner; job progress bars; ComfyUI H3 import; clone-relative folders; model downloads in the installer; LoRA descriptions, ratings, previews, delete and merge
 
 **Incremental delivery:** Each phase ends with a runnable checkpoint. Commit after each work package.
 

@@ -5,9 +5,9 @@ Movie Maker Layers: H3-Only Amendment
 | Field | Value |
 |---|---|
 | Version | 1.5. Amends Addendum v1.4, which amends PRD v1.0 |
-| Status | In force. Phases 0 to 5 are built and merged (December 2, 2026) |
-| Date | December 2, 2026 |
-| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. Section B12 (added December 2, 2026): the owner's rule for paid cloud connections and what the first live Vast.ai runs showed. December 6, 2026: Section B9 records delivery. The v1.4 and v1.5 estimate columns stay as history, an Actual column lists each phase as done with its merge date and pull request, and no phases remain. |
+| Status | In force. Phases 0 to 5 are built and merged (December 2, 2026). Amended by v1.6 for the rows it names. Last amended December 8, 2026 |
+| Date | December 2, 2026; amended December 4 and December 8, 2026 |
+| Changelog | v1.5 (December 2, 2026): The owner dropped LTX-2.5 and Wan 2.2 / Wan Animate 2 / Bernini-R from the program on November 29, 2026 ("H3 is providing the best video out among the models") and confirmed on December 2, 2026 ("we are dropping ltx and wan"). MiniMax H3 is the only core video family. Phase 0 results settle the H3 runtime, the Ref2VA gate, the three H3 base variants, and the run-time LoRA budget. Delivery estimate revised (Section B9). Section B11 (added December 2, 2026): the owner asked for an upscaler in the workflow; RelayVSR X2 is the registered spatial upscaler, measured at 2K, 4K, and tiled 8K. Section B12 (added December 2, 2026): the owner's rule for paid cloud connections and what the first live Vast.ai runs showed. December 6, 2026: Section B9 records delivery. The v1.4 and v1.5 estimate columns stay as history, an Actual column lists each phase as done with its merge date and pull request, and no phases remain. December 8, 2026: B7-05 records the start script behavior built on December 4 (a running copy is left alone; `--stop`), and Section B13 records Admin access and account protection built the same day (PR #20). Both were written on December 6 on a branch that was never merged and are added here unchanged. |
 | Classification | Independent Project. Confidential |
 | Intended Reader | AI Build Agent + Engineering Team |
 | Base document | `PRD/addendum/AIMoveMaker_PRD_Addendum_MovieMaker_v1.4.md` |
@@ -169,6 +169,8 @@ Real jobs then ran in the new environments on the RTX 5090, each through the app
 
 The peak for the H3 shot is the same 24.62 GB as in the development environment.
 
+B7-05. Start script (December 4, 2026, found on the owner's first real start). `./start.sh` and `./start.sh --api` leave a copy of the app that is already running alone: the script says so, prints the address, and starts nothing. When the port is held by another program the script says so and starts nothing. `./start.sh --stop` stops a running copy (API and workers), wherever it was started from. After a start, the script's summary leads with the address to open in the browser.
+
 # Section B8: Image Layer
 
 B8-01. The keyframe image layer (v1.4 Section A18) is unchanged by this amendment. Phase 0 image results stay in `phase0/results` and are consumed under the existing AGENTS.md rules.
@@ -308,6 +310,34 @@ Acceptance criteria:
 - GIVEN the banner WHEN an Admin or the job's owner presses Terminate now and confirms THEN the instance is destroyed AND the job is cancelled with `vastai_terminated`.
 - GIVEN the spend cap is reached WHEN the next remote step would start THEN the job fails with `vastai_budget_exceeded` AND the instance is destroyed.
 - GIVEN the MiniMax-H3 repository WHEN the instance's download patterns are applied to its full file list THEN no file under `FL2VA/` or `Ref2VA/` and no bf16 weight is selected.
+
+
+# Section B13: Admin Access and Accounts (as built)
+
+Added December 6, 2026 to record what was built on December 4, 2026. The owner found on his first real login that an Admin was shown "You have viewer access to this project" and could not add keyframes or render. No requirement changes here: v1 PRD 2.3 already says "Admin always has full access" and that an Admin MAY force any state transition, and v1 PRD 2.4.6 already says Admin accounts are not deactivated from the UI. This section states how the build meets them. The four personas and the state machine are unchanged, and there is no `solo_creator` bypass.
+
+B13-01. Admin on a project. A global Admin acts as `admin` on every project, whether or not the account is in the project's member list. Admin has edit access on the Storyboard and the Timeline in every phase. Everyone else acts in the role assigned on the project, or as Viewer: the Creative edits the Storyboard in `creative_active` only, and the Engineer edits the Timeline in `eng_active` and `pending_return` only.
+
+B13-02. Moving a project between phases. The Admin's phase banner has a phase selector that sends `PATCH /api/projects/{id}` with `state`. An Admin may set any phase that exists; a state that does not exist returns HTTP 422. Other roles still move the project only through the transitions of the state machine (handoff and return).
+
+B13-03. Accounts (`PATCH /api/users/{id}`, Admin only).
+
+| Request | Result |
+|---|---|
+| `is_active=false` for an account that is, or would stay, Admin | HTTP 400 `admin_not_deactivatable`. Change the role to user first |
+| `global_role='user'` for the only active Admin | HTTP 400 `last_admin`. Make another account Admin first |
+| A `global_role` other than `admin` or `user` | HTTP 422 `invalid_role` |
+
+The Admin panel matches: an Admin row shows no Deactivate button, and the role control of the only active Admin is disabled with the reason in its tooltip. Role changes and Deactivate previously sent PUT to an endpoint that takes PATCH and always failed; they now work, and a refusal shows the server's message.
+
+Acceptance criteria:
+
+- GIVEN a global Admin who is not a member of a project in `eng_active` WHEN they open its Storyboard THEN they can add, edit, and generate keyframes.
+- GIVEN an Admin WHEN they set a project's phase to `completed` from `draft` THEN the project is in `completed`. GIVEN a state name that does not exist THEN the API returns HTTP 422 AND the project is unchanged.
+- GIVEN one active Admin WHEN that account's role is changed to user THEN the API returns HTTP 400 `last_admin`.
+- GIVEN an Admin account WHEN a request sets `is_active=false` THEN the API returns HTTP 400 `admin_not_deactivatable`.
+
+Since December 7, 2026 single-user local mode is the default (`MM_SINGLE_USER=true`, owner decision): every request runs as one built-in local Admin, so this section applies as written when `MM_SINGLE_USER=false` restores the multi-user login.
 
 ---
 
