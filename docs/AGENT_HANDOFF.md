@@ -1,0 +1,330 @@
+# Movie Maker: agent handoff (December 8, 2026)
+
+This file lets another AI agent or developer pick up testing and development of Movie Maker (repo
+[SidneyAnderson/AIMoveMaker](https://github.com/SidneyAnderson/AIMoveMaker)) where the last session stopped.
+It was written against `main` at `6e0697c` ([PR #46](https://github.com/SidneyAnderson/AIMoveMaker/pull/46)).
+Every path, command and route below was checked against the code at that commit or comes from the
+session notes of December 8, 2026. Where something is only known from notes (mainly the MesaAI deployment
+state), it says so.
+
+Read first: [`AGENTS.md`](../AGENTS.md) (hard rules and required reading) and the
+[`PRD/README.md`](../PRD/README.md) index. The build contract is the PRD addendum v1.4 as amended by v1.5 and v1.6.
+
+---
+
+## 1. Product and hard rules
+
+Movie Maker is a single-user (`MM_SINGLE_USER=true`), local-first AI movie app. It runs in WSL 2 (Ubuntu 22.04) on
+Sid's Windows PC **MesaAI** (RTX 5090, 32 GB). No Docker. The backend is FastAPI + async SQLAlchemy + Alembic +
+Celery on Redis. The frontend is React 18 + TypeScript + Vite.
+
+Rules that always apply:
+
+- **Runtime: Diffusers or SGLang only. Never add ComfyUI to the app.** ComfyUI-format files are converted to
+  Diffusers once at import (`backend/importer/comfy_quant.py`).
+- **MiniMax H3 is the only video model family.** The base variants `turbo4`, `turbo8` and `quality` are the same family.
+- **FLUX.1 Dev is used only for LoRA character stills** (plus its LoRAs in `FLUX_LORA_ROOT`).
+- **HARD RULE (Sid, December 7, 2026): every artifact (stills, edits, clips, audio, music, export) must be produced
+  through the app's own features,** so Sid can open it in the app, edit any segment and re-render it. If the app
+  lacks a capability, add it to the app first. No out-of-app shortcuts.
+- **Push to the repo with every update.** Open a PR and let CI run.
+- **Models stay on A: on MesaAI.** The MesaAI `.env` points model and library folders at A:. Do not move them.
+- **RAM is capped at 50%.** `MM_SYSTEM_RAM_BUDGET_FRACTION` defaults to 0.5 and is capped at 0.5 unless
+  `MM_SYSTEM_RAM_BUDGET_ADMIN_RAISED` is set (`backend/model_manager.py`). The MesaAI start script exports
+  `MM_SYSTEM_RAM_BUDGET_FRACTION=0.5`.
+- **Secrets:** never commit or print secrets. API keys come only from environment variables / `.env`
+  (`CIVITAI_API_KEY`, `HF_TOKEN`, `VASTAI_API_KEY`). No workarounds for gated Hugging Face repos.
+- **MesaAI operations:** every command on MesaAI needs Sid's approval card. Do not touch Producer's ComfyUI on
+  port 8188. Never modify `D:\AI_Projects\AIMoveMaker` (reading is OK). In single-user mode, keep the API port off
+  the tailnet.
+
+---
+
+## 2. Repo layout and architecture
+
+| Path | What it is |
+|---|---|
+| `backend/main.py` | FastAPI app. All API routes are under `/api`. `/api/health` fails while Redis is down. Startup (lifespan) runs the description backfill and the LoRA rating backfill |
+| `backend/config.py`, `backend/repo_paths.py` | Settings. `.env` is read from the clone root. Relative paths are resolved against the clone root (`REPO_ROOT`) |
+| `backend/routers/` | HTTP routes: `library.py` (prefix `/models`, imports and scans), `lora_registry.py` (`/loras`), `model_registry.py`, `jobs.py`, `video_clips.py`, `keyframes.py`, `trailer.py`, `finishing.py`, ... |
+| `backend/services/` | Business logic, e.g. `import_service.py`, `lora_media_service.py` (rating/preview), `lora_cleanup.py` (delete/merge), `registry_service.py`, `job_progress.py` |
+| `backend/importer/` | Import Model pipeline: `detect.py`, `convert.py`, `comfy_quant.py` (ComfyUI int8 ConvRot / fp8 -> Diffusers), `pipeline.py` (stages: detect, convert, NVFP4 quantize, GPU safety gate, disposition) |
+| `backend/integrations/civitai.py` | Civitai client: URL parsing (civitai.com and civitai.red, `?fileId=`), source domain, preview download |
+| `backend/h3_registry.py`, `image_registry.py`, `audio_registry.py` | Shipped model **packs** that `python -m backend.seed` registers from the model folders and `phase0/results` |
+| `backend/descriptions.py`, `backend/lora_rating.py`, `backend/lora_previews.py` | Model/LoRA descriptions; LoRA rating rules; preview image storage (`STORAGE_BASE_PATH/lora_previews`) |
+| `backend/engines/`, `backend/pipelines/`, `backend/tasks/` | H3 runtime/worker, RelayVSR upscaler, audio; routing/adapters; Celery tasks |
+| `backend/migrations/versions/` | Alembic revisions (one linear chain, see below) |
+| `backend/tests/` | pytest: `unit/` and `integration/` (router tests) |
+| `frontend/src/` | `views/` (Library at `/library`), `components/loras/` (`LoraLibrary`, `LoraTabs`, `LoraPreview`, `LoraRatingChoice`, `LoraCleanup`), `api/`, `stores/` (`nsfwStore.ts`) |
+| `scripts/install.sh`, `scripts/download_models.py` | Installer and foundation-model downloader (section 3) |
+| `scripts/ci/backend_tests_wsl.sh` | CI backend test runner (copies the checkout to the Linux filesystem, CPU-only venv) |
+| `start.sh` | `./start.sh --api` (real use), `--stop`, no flag (dev with Vite on 3000). Redis if needed, Celery workers `main`, `h3` (`gpu_h3`), `audio` (`gpu_audio`), `import` (`import_cpu`), API on port 8000 (`AIMM_PORT`) |
+| `setup.sh` | Older v1 setup (app venv only) |
+| `requirements/` | `app.txt` (app venv `venv/`), and per-engine venvs: `h3.txt`, `audio.txt`, `import.txt`, `upscale.txt` |
+| `phase0/` | Owner-run GPU test kit and results (`phase0/results`), including `modelopt_convert.py` |
+| `PRD/` | Specifications, addenda v1.4-v1.6, and `PRD/results/` build logs |
+
+### Running tests
+
+```bash
+# Backend (from the repo root; pyproject.toml sets testpaths = backend/tests)
+python -m pytest backend/tests -q
+# v1 phase verification scripts call sys.exit(): run them with python, not pytest
+python tests/test_phase2_compliance.py; python tests/test_phase5.py; python tests/test_phase6.py
+# Frontend: the type check and build are the gate (no npm test)
+cd frontend && npm ci && npm run build   # "build" = tsc && vite build
+```
+
+Verified on the box at `6e0697c`: **357 backend tests passed**; the frontend build passed.
+
+### CI
+
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main`. Two jobs, both on the self-hosted runner:
+
+- **Backend tests (WSL, CPU)**: `wsl -d Ubuntu-22.04 --cd <workspace> -- bash scripts/ci/backend_tests_wsl.sh`
+- **Frontend build (Windows Node)**: `npm ci` then `npm run build` in `frontend/`
+
+Both use `runs-on: [self-hosted, mesaai]`. The MesaAI runner is the **AIMoveMaker** runner `mesaai-aimm` under
+`C:\Users\sid\action-runner-SidneyAnderson-Repos\AIMoveMaker` (labels `self-hosted`, `windows`, `x64`, `mesaai`,
+`gpu`). CI uses CPU-only PyTorch, so it does not compete for the GPU. The repo is public: never use
+`pull_request_target`, and fork PRs are skipped.
+
+### Migrations
+
+Alembic head is **`c9e5a2b7d3f1`** (LoRA rating/preview, PR #44). The full chain:
+
+```
+3857d22c304f -> 9b0f7d2c4a91 -> c4e1a9b2d7f3 -> d7a3f0c815e2 -> e8b2c6d4f9a1 -> f3a7d1e5b2c9 ->
+a4c8e2f6b1d3 -> b7d3f9a2c6e4 -> c9e5a1b7d3f8 -> d2a6c4e8f1b5 -> a16c0d5e8b71 -> b3f1c7e9d215 ->
+d7a2e4c9f610 -> e5b9c3d1a7f2 -> f6c2a8d4e1b7 -> a7c3e9d1b4f2 -> b8d4f1a6c2e9 -> c9e5a2b7d3f1
+```
+
+The last three: `a7c3e9d1b4f2` (job progress, PR #39) -> `b8d4f1a6c2e9` (descriptions, PR #42) ->
+`c9e5a2b7d3f1` (LoRA rating/preview, PR #44). PRs #45 and #46 added no migration. Apply with
+`venv/bin/python -m alembic upgrade head`; check with `venv/bin/python -m alembic current`.
+
+---
+
+## 3. Installer
+
+`scripts/install.sh` is the installer for Ubuntu 22.04+ and WSL 2 (no Docker). `setup.sh` is the old v1 setup.
+Run it as **`bash scripts/install.sh`**: its executable bit is missing on `main` (section 7c).
+
+It installs/starts native Redis 7.4, ffmpeg and rsync; builds the app venv and `.venvs/{h3,audio,import,upscale}`;
+builds the frontend; creates `.env` (mode 0600) from `.env.example`; creates the default folders and prints the
+layout table (step 5b); downloads the foundation models (step 5c); runs migrations and the seed.
+
+Model/installer options: `--models all|none|<comma list>`, `--skip-models` (= `--models none`),
+`--skip-h3-convert`, `--skip-apt`, `--skip-venvs`, `--skip-upscaler`, `--skip-frontend`, `--env-root DIR`,
+`--dry-run`, `--redis-only`.
+
+### Clone-relative defaults (owner decision, December 8, 2026; PR #41)
+
+| Setting | Default (relative to the clone) | Contents |
+|---|---|---|
+| `H3_MODEL_DIR` | `models/h3` | MiniMaxAI/MiniMax-H3 Diffusers repo |
+| `H3_CONVERTED_DIR` | `models/h3-converted` | ModelOpt NVFP4 H3 checkpoints |
+| `IMAGE_MODEL_ROOT` | `models/image` | Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein(-base), Krea-2-Raw, MiniMax-H3-Image |
+| `AUDIO_MODEL_ROOT` | `models/audio` | whisper-large-v3-turbo, Qwen3-ASR-1.7B, Qwen3-ForcedAligner-0.6B, VoxCPM2, Kokoro-82M, sam3.1 |
+| `UPSCALER_MODEL_DIR` | `models/upscalers/RelayVSR_X2` | RelayVSR X2 weights |
+| `FLUX1_DEV_DIR` | `models/flux1-dev` | FLUX.1 Dev (character stills) |
+| `FLUX_LORA_ROOT` | `models/loras/flux` | FLUX character LoRAs (user-supplied) |
+| `STORAGE_BASE_PATH` | `storage` | Assets, outputs, snapshots, bundles, `lora_previews` |
+| `LIBRARY_STORAGE_DIR` | `storage/library` (empty = under storage) | Converted library: `models/<import id>/` and `loras/<import id>/` as siblings |
+| `IMPORT_STAGING_DIR` | `storage/import_staging` (empty = under storage) | Import staging |
+| `LIBRARY_ALLOWED_ROOTS` | empty: `<clone>/models`, `<clone>/storage` plus configured storage/H3 folders | Roots that scan/import paths must sit under |
+| `IMPORT_QUANT_PYTHON` | empty: `<clone>/.venvs/import/bin/python`, then `~/.venvs/aimm-modelopt/bin/python` | Python for ModelOpt NVFP4 quantization |
+
+Rules (`backend/repo_paths.py`): a relative value resolves against the clone root, an absolute value is kept as
+written, and an explicit empty model-folder key means "not configured". Point `LIBRARY_STORAGE_DIR` at the library
+folder itself, not its `models` subfolder, or imported LoRAs land in `.../models/loras`.
+
+### Foundation model downloads (PR #43)
+
+`scripts/install.sh` calls `scripts/download_models.py`, which can also be run later as
+`python3 scripts/download_models.py [--models ...] [--dry-run] [--skip-h3-convert] [--ignore-disk-check]`.
+It downloads **15 Hugging Face repos, about 552 GB**:
+
+| Name | Repo | Size | Gated |
+|---|---|---|---|
+| `h3` | `MiniMaxAI/MiniMax-H3` (Diffusers layout only) | 210.3 GB | no |
+| `z-image-turbo` | `Tongyi-MAI/Z-Image-Turbo` | 32.9 GB | no |
+| `klein` | `black-forest-labs/flux-3-image-klein` | 20.3 GB | yes (auto) |
+| `klein-base` | `black-forest-labs/flux-3-image-klein-base` | 20.3 GB | yes (auto) |
+| `krea-2-turbo` | `krea/Krea-2-Turbo` | 35.7 GB | yes (auto) |
+| `krea-2-raw` | `krea/Krea-2-Raw` | 35.7 GB | yes (auto) |
+| `h3-image` | `MiniMaxAI/MiniMax-H3-Image` | 135.4 GB | no |
+| `flux1-dev` | `black-forest-labs/FLUX.1-dev` | 33.7 GB | yes (auto) |
+| `whisper` | `openai/whisper-large-v3-turbo` | 1.6 GB | no |
+| `qwen3-asr` | `Qwen/Qwen3-ASR-1.7B` | 4.7 GB | no |
+| `forced-aligner` | `Qwen/Qwen3-ForcedAligner-0.6B` | 1.8 GB | no |
+| `voxcpm2` | `openbmb/VoxCPM2` | 5.0 GB | no |
+| `kokoro` | `hexgrad/Kokoro-82M` | 0.4 GB | no |
+| `sam3.1` | `facebook/sam3.1` | 3.5 GB | yes (manual) |
+| `relayvsr` | `lightx2v/RelayVSR_X2` | 10.3 GB | no |
+
+- Downloads use `hf download` / `huggingface-cli download` (resume partial files; complete models are skipped by
+  sentinel files). A free-disk check runs first. **LoRAs are never downloaded**; users add them after install.
+- Gated repos need `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) in the environment and the license accepted on the
+  model page. Without them the model is skipped with a message naming the page, and the install continues.
+- After the H3 download, the installer converts the H3 quality base (`transformer`, `transformer_ref`) and the
+  text encoder to NVFP4 with `phase0/modelopt_convert.py` in `.venvs/import`, into `H3_CONVERTED_DIR`. Each
+  conversion loads about 66 GB of bf16 weights in CPU RAM. Skip with `--skip-h3-convert`. The turbo4/turbo8 bases
+  need MiniMax's turbo LoRAs merged (`--merge-lora`), which are not downloaded.
+
+---
+
+## 4. Deployed environment on MesaAI
+
+(Deployment facts are from the December 8 session notes; they were not re-checked from the box for this file.)
+
+- Windows PC **MesaAI** (user `sid`), RTX 5090. WSL distro **Ubuntu-22.04**, user `sid`. The WSL virtual disk is at
+  `A:\WSL`. Run commands as `wsl -d Ubuntu-22.04 -u sid -- bash -lc '...'`.
+- **Deployed clone:** `/home/sid/aimm-worktrees/nl-trailer`, serving http://localhost:8000. It was deployed at
+  `6e0697c` on December 8, 2026 at 14:57 MST.
+- **Data and DB:** `/home/sid/aimm-data` (SQLite DB `/home/sid/aimm-data/aimm.db`); DB backups in
+  `/home/sid/aimm-data/backups/` (for example `aimm.db.before-card-rating-20261208-145759`).
+- **Environments:** the clone's `.venvs` is a symlink to `/home/sid/aimm-env/.venvs`.
+- **Restart:** `bash /tmp/nl_start_app.sh --restart` (the script is not executable). It runs `./start.sh --stop`,
+  then `./start.sh --api`, with `MM_SYSTEM_RAM_BUDGET_FRACTION=0.5 MM_SINGLE_USER=true`.
+- **MesaAI `.env` overrides** (absolute paths, so clone-relative defaults do not apply there):
+  - `LIBRARY_STORAGE_DIR=/mnt/a/models/AIMoveMaker/library/models` (moved from D: on December 8)
+  - `IMPORT_QUANT_PYTHON=/home/sid/aimm-worktrees/nl-trailer/.venvs/import/bin/python` (moved off D: on December 8)
+  - `LIBRARY_ALLOWED_ROOTS` still contains a D: entry, `/mnt/d/AI_Projects/AIMoveMaker/library` (left as is)
+  - Other absolute A: paths appear in `backend/tests/unit/test_repo_paths.py::test_absolute_overrides_are_kept`
+    (`STORAGE_BASE_PATH=/home/sid/aimm-data/storage`, `H3_MODEL_DIR=/mnt/a/CodeModels/models/MiniMax-H3`,
+    `FLUX1_DEV_DIR=/mnt/a/CodeModels/models/FLUX.1-dev`, `FLUX_LORA_ROOT=/mnt/a/AIModelsProd/loras/FLUX`).
+
+### Typical deploy sequence (inside WSL, clone `/home/sid/aimm-worktrees/nl-trailer`)
+
+1. Check jobs: only the 4 stale "running" `video_generation` rows from December 7 should be present (see backlog).
+2. Back up the DB to `/home/sid/aimm-data/backups/aimm.db.before-<topic>-<timestamp>` (sqlite backup API is safer
+   than `cp` for a live DB).
+3. `git fetch origin && git reset --hard origin/main && git log --oneline -1`
+4. `venv/bin/python -m alembic upgrade head` and `venv/bin/python -m alembic current` (expect `c9e5a2b7d3f1`).
+5. `(cd frontend && npm run build)`
+6. `bash /tmp/nl_start_app.sh --restart`
+7. Health: `curl -s http://127.0.0.1:8000/api/health` (expect `"status":"ok"`), and confirm ComfyUI on 8188 is
+   still listening (`ss -ltn | grep :8188`) and untouched.
+
+---
+
+## 5. Recently shipped (December 8, 2026)
+
+All squash-merged to `main`; the MesaAI deploy was at `6e0697c` after PR #46.
+
+| PR | Merge | What |
+|---|---|---|
+| [#40](https://github.com/SidneyAnderson/AIMoveMaker/pull/40) | `56592e5` | Import converts ComfyUI H3 LoRAs and int8 ConvRot checkpoints instead of rejecting them; the Civitai `?fileId=` is honored |
+| [#41](https://github.com/SidneyAnderson/AIMoveMaker/pull/41) | `0886e9d` | Clone-relative default model, library and storage paths (`backend/repo_paths.py`); import quant Python prefers `.venvs/import` |
+| [#42](https://github.com/SidneyAnderson/AIMoveMaker/pull/42) | `6bdfc5f` | Every model and LoRA has an editable `description`, filled automatically |
+| [#43](https://github.com/SidneyAnderson/AIMoveMaker/pull/43) | `c81ee70` | Installer downloads the foundation models into the default folders |
+| [#44](https://github.com/SidneyAnderson/AIMoveMaker/pull/44) | `ee2dc8a` | LoRA content ratings (PG..XXX), preview images, SFW/NSFW tabs with counts, client-side blur for NSFW previews with click-to-reveal and a per-browser "Show NSFW previews unblurred" option |
+| [#45](https://github.com/SidneyAnderson/AIMoveMaker/pull/45) | `73a2423` | LoRA delete (soft delete, refused with 409 `resource_in_use` while referenced) and merge of duplicate LoRA rows |
+| [#46](https://github.com/SidneyAnderson/AIMoveMaker/pull/46) | `6e0697c` | Civitai rating: model card first, then source domain; unrated "Needs rating" when neither decides |
+
+### LoRA rating rule after PR #46 (`backend/lora_rating.py::decide_rating`)
+
+1. The Civitai model card's own NSFW flag (`model.nsfw`) decides when present: `rating_source = civitai_card`.
+   Card NSFW -> R or higher; card not NSFW -> PG-13 if the card's `nsfwLevel` has PG-13, else PG.
+2. Otherwise the site the LoRA came from decides: `civitai.red` -> R (NSFW), `civitai.com` -> PG (SFW):
+   `civitai_domain`.
+3. Neither (local file, no recognizable Civitai URL, or the Civitai call failed): unrated,
+   `rating_source = unknown`. The card shows a **"Needs rating"** badge with an SFW/NSFW choice; until the user
+   chooses it is shown as NSFW (blurred, on the NSFW tab).
+
+Example images are no longer used for the rating. A user's choice sets `rating_source = user` and is sticky: later
+Civitai refreshes never change it. An unrated decision never replaces a rating already decided by Civitai or the
+user. The startup backfill re-rates imported rows whose source is `default`, `civitai` (legacy) or `unknown`;
+`POST /api/loras/{id}/refresh-civitai` and `POST /api/loras/refresh-civitai` re-read Civitai explicitly.
+
+### LoRA API (prefix `/api/loras`)
+
+`GET /` (with `nsfw=true|false` for a tab, returns `sfw_count`/`nsfw_count`), `POST /`, `GET|PATCH|DELETE /{id}`,
+`GET /duplicates`, `GET /{id}/references`, `POST /merge` (`keep_id`, `merge_ids`), `GET|PUT|DELETE /{id}/preview`,
+`POST /{id}/refresh-civitai`, `POST /refresh-civitai`. Imports: `POST /api/models/imports`
+(`source` = `civitai` | `local`, `civitai_url`, `local_path`, ...), `GET /api/models/imports/{id}`,
+`POST /api/models/imports/{id}/disposition` (`delete` | `keep_move` | `keep_in_place`).
+
+---
+
+## 6. Current library state (MesaAI, after the December 8 cleanup)
+
+- **17 active LoRAs.** 25 before cleanup; 8 older duplicate FRIENDS character rows were merged into the newer rows
+  and soft-deleted through `POST /api/loras/merge` (DEB, KRISTEN, LANCE, NICK, NICK2, SID, SIERRA, TARA). Kept rows:
+  DEB `033b61a1`, KRISTEN `8256ca84`, LANCE `edc12a45`, NICK `131de067`, NICK2 `aa4ebbb2`, SID `cb31eb17`,
+  SIERRA `d9a3c44b`, TARA `587d0558`. No files on disk were touched.
+- **Retro Fantasy** LoRA id `1b599267-49df-4ef1-8135-32ac03f0104e`, trigger word `retr0Fantasy`, Civitai file 3278075.
+  After PR #46: **PG-13**, `rating_source = civitai_card`, source URL on civitai.com, preview present. It sits on the
+  SFW tab.
+- Rating sources across the 17: 1 `civitai_card` (Retro Fantasy), 16 `default` (character LoRAs added directly,
+  not imported). **17 SFW / 0 NSFW.**
+- A/B test project: `ba59f0ab-4ce4-435d-8af1-f2889446a0d6` "LoRA A/B: Retro Fantasy (Dec 8)" (3 s clips, seed 424242,
+  turbo4); the with-LoRA clip is clearly restyled.
+
+---
+
+## 7. Open items waiting on Sid
+
+a. **Three "Synthetic H3 VRAM-test" LoRAs** (`c1b22527…`, `ef528a6a…`, `23b9379d…`) are still active. Deleting them
+   returns 409 because two shots in the draft project **"v1.6 GPU test run 2026-12-06"** use all three in their
+   `lora_stack`. Sid must choose: delete that test project, or remove the LoRAs from those shots in the app; then
+   delete the LoRAs in Library (Find duplicate LoRAs / delete with confirm). Their files are at
+   `/mnt/a/MovieMakerTests/2026-12-07/synthetic_loras` (not app storage; leave them alone unless Sid says otherwise).
+b. **Orphan SIERRA2 row `5d2c50b6`**: its file `SIERRA2.safetensors` was renamed to `T-WHITEY.safetensors`
+   (the T-Whitey LoRA, DJ Bonefish). Not merged or deleted; ask Sid what to do.
+c. **`scripts/install.sh` is mode 100644** on `main` (it was 100755 before PR #41). The GitHub-xai `push_files`
+   tool drops executable bits. Run it as `bash scripts/install.sh`. The fix needs a git push from a clone with
+   push credentials: `git update-index --chmod=+x scripts/install.sh`, then commit and push. **Do not include
+   `scripts/install.sh` in a `push_files` upload**, or the bit stays lost.
+
+---
+
+## 8. Backlog
+
+- 4 stale `video_generation` jobs from December 7 stuck in `running` (orphaned rows; Celery shows nothing active).
+- The D: entry in MesaAI's `LIBRARY_ALLOWED_ROOTS` (`/mnt/d/AI_Projects/AIMoveMaker/library`).
+- Hugging Face description fetch is not wired: `backend/descriptions.py` can read
+  `source_metadata["huggingface"]["card"]`, but imports only accept `source` `civitai` or `local`.
+- PRD docs: IMPORT-09 (addendum v1.4) still says ComfyUI int8 ConvRot sources must be rejected; since PR #40 the
+  importer converts them (only pruned checkpoints fail). Update the PRD text.
+- turbo4 renders report `total_steps` as 3 in the progress bar.
+- The import safety gate shows no progress while it runs (the status sits at "Safety gate: test load and short
+  render"; the Dec 8 Retro Fantasy gate took a 21 s test load plus a 243 s render).
+- The NSFW blur is client-side only: `GET /api/loras/{id}/preview` always returns the original image. Fine for a
+  single-user app; revisit if that ever matters.
+
+---
+
+## 9. How to resume and test
+
+### Suggested next steps
+
+1. Confirm `git log -1` on `main` (it was `6e0697c` when this was written) and that CI is green.
+2. Get Sid's decisions on 7a (synthetic LoRAs / test project), 7b (SIERRA2 row) and 7c (exec bit).
+3. Pick backlog items; do each as a branch + PR, push without `scripts/install.sh`, wait for CI on `mesaai-aimm`,
+   squash-merge when green, then deploy on MesaAI with Sid's approval (section 4).
+4. Keep notes in a `NOTES.md` in your work folder so an interrupted run can resume.
+
+### Smoke-test checklist (all through the app, per the hard rule)
+
+- [ ] Backend suite: `python -m pytest backend/tests -q` (357 passed at `6e0697c`). Frontend: `cd frontend && npm run build`.
+- [ ] App health: `curl -s http://127.0.0.1:8000/api/health`.
+- [ ] **Import a Civitai LoRA:** Library (`/library`) -> "Import a model or LoRA" with a Civitai URL
+      (`POST /api/models/imports` with `source: "civitai"`). Wait for the safety gate; status becomes
+      `awaiting_disposition`, then choose what to do with the original.
+- [ ] **Rating / tab / blur:** check the LoRA's rating and `rating_source` in the library (`GET /api/loras/`).
+      A civitai.com card with NSFW false -> SFW tab. A card flagged NSFW, or (with no card flag) a civitai.red
+      source -> NSFW tab, preview blurred until the eye button is clicked. A local file with no Civitai data ->
+      "Needs rating" badge, blurred on the NSFW tab until SFW or NSFW is chosen. Choose one, refresh from Civitai,
+      and confirm the user choice stays.
+- [ ] **Descriptions:** every model and LoRA row shows an editable description.
+- [ ] **Merge / delete:** Library -> "Find duplicate LoRAs" -> merge (`POST /api/loras/merge`); delete a LoRA that
+      is referenced and confirm the 409 `resource_in_use` message lists what uses it.
+- [ ] **H3 clip through the app:** in a project, add a shot on the timeline (from a keyframe still) and render it,
+      or create a video clip and queue `POST /api/jobs/` with `type: "video_generation"`,
+      `source_entity_type: "videoclip"`. Watch the progress bar (note the turbo4 `total_steps` = 3 backlog item),
+      then open the result in the app.
+- [ ] **Installer (fresh clone, optional):** `bash scripts/install.sh --dry-run` and
+      `python3 scripts/download_models.py --dry-run` to see the layout table and download plan without changing
+      anything.
