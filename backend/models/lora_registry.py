@@ -17,6 +17,9 @@ class LoRARegistry(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Plain-text "what this LoRA is". NULL = not written yet (the app fills it, see backend/descriptions.py);
+    # "" = cleared by the user, never refilled.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     architecture: Mapped[str] = mapped_column(String(100), nullable=False)
     storage_path: Mapped[str] = mapped_column(Text, nullable=False)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
