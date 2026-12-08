@@ -15,6 +15,7 @@ import {
 import { useNsfwStore } from '@/stores/nsfwStore'
 import LoraPreview from './LoraPreview'
 import LoraTabs from './LoraTabs'
+import { LoraDeleteButton, LoraDuplicatesPanel } from './LoraCleanup'
 
 /**
  * The LoRA list in the Model library: SFW and NSFW tabs (each with its count), a preview image per LoRA that is
@@ -91,6 +92,7 @@ export default function LoraLibrary({
         <h2 className="text-sm font-medium text-text-primary">LoRAs</h2>
         <LoraTabs tab={tab} onChange={setTab} sfwCount={data?.sfw_count ?? 0} nsfwCount={data?.nsfw_count ?? 0} />
       </div>
+      <LoraDuplicatesPanel />
       <label className="flex items-center gap-2 text-xs text-text-muted mb-2">
         <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
         Show NSFW previews unblurred (this browser; off by default)
@@ -182,6 +184,9 @@ export default function LoraLibrary({
                   )}
                 </div>
                 {renderExtra?.(r, refresh)}
+                <div className="mt-1">
+                  <LoraDeleteButton lora={r} />
+                </div>
               </div>
             </div>
           ))}
