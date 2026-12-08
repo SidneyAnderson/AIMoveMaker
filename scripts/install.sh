@@ -4,6 +4,7 @@
 # PRD addendum v1.4 INSTALL-01 to INSTALL-05 (amended by v1.5 B7: venvs h3, audio, import; upscale added by B11).
 #
 #   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-upscaler] [--skip-frontend] [--dry-run]
+#                      [--models all|none|<comma list>] [--skip-models] [--skip-h3-convert]
 #   scripts/install.sh --redis-only      install or upgrade native Redis and stop there (needs root)
 #   REDIS_SERIES=7.4 (default) picks the Redis release line that apt is pinned to.
 #   --env-root DIR (or ENV_ROOT) keeps the Python environments in DIR and links them into the install root. Use a
@@ -17,8 +18,10 @@
 # ============================================================================
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_FRONTEND=false; DRY_RUN=false; REDIS_ONLY=false
+MODELS="all"; SKIP_H3_CONVERT=false   # foundation model downloads (LoRAs are never downloaded)
 REDIS_SERIES="${REDIS_SERIES:-7.4}"   # the spec names Redis 7 (v1 3.4); 7.4 is its last release line
 ENV_ROOT="${ENV_ROOT:-}"              # where venv, .venvs and .vendor really live; empty = inside the install root
 while [[ $# -gt 0 ]]; do
@@ -30,6 +33,10 @@ while [[ $# -gt 0 ]]; do
         --skip-frontend) SKIP_FRONTEND=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
         --redis-only) REDIS_ONLY=true; shift ;;
+        --models) MODELS="$2"; shift 2 ;;
+        --models=*) MODELS="${1#--models=}"; shift ;;
+        --skip-models) MODELS="none"; shift ;;
+        --skip-h3-convert) SKIP_H3_CONVERT=true; shift ;;
         --env-root) ENV_ROOT="$2"; shift 2 ;;
         -h|--help) sed -n 2,18p "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -296,6 +303,27 @@ ALLOWED_ROOTS="$(env_value LIBRARY_ALLOWED_ROOTS)"
 [[ -z "$ALLOWED_ROOTS" ]] && ALLOWED_ROOTS="<clone>/models, <clone>/storage (plus the storage and H3 folders if elsewhere)"
 
 # ---------------------------------------------------------------------------
+# 5c. Foundation model downloads (owner request, December 8, 2026)
+# ---------------------------------------------------------------------------
+# scripts/download_models.py downloads the packs' Hugging Face repos into the configured folders (the clone-relative
+# defaults when unset), resumes partial downloads, skips complete ones, checks free disk space first, and skips gated
+# repos without HF_TOKEN. LoRAs are not downloaded. Then it converts the H3 quality base to NVFP4 unless
+# --skip-h3-convert. Runs before the seed so the packs register the downloaded paths.
+DL_ARGS=(--root "$ROOT" --models "$MODELS")
+$DRY_RUN && DL_ARGS+=(--dry-run)
+$SKIP_H3_CONVERT && DL_ARGS+=(--skip-h3-convert)
+DL_STATUS=0
+if [[ "$MODELS" == "none" ]]; then
+    info "Model downloads skipped (--skip-models / --models none)."
+else
+    python3 "$SCRIPT_DIR/download_models.py" "${DL_ARGS[@]}" || DL_STATUS=$?
+    if [[ $DL_STATUS -ne 0 ]]; then
+        warn "Some model downloads failed or did not fit on disk (status $DL_STATUS). The install continues; rerun"
+        warn "  scripts/download_models.py later to resume."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # 6. Database and seed (v1 2.4.1 bootstrap Admin, H3 / image / audio packs)
 # ---------------------------------------------------------------------------
 APP_PY="$ROOT/venv/bin/python"
@@ -317,8 +345,8 @@ for row in "${LAYOUT[@]}"; do
     printf '  %-20s %-48s %s\n' "$key" "$shown" "$desc"
 done
 echo "  LIBRARY_ALLOWED_ROOTS  $ALLOWED_ROOTS"
-info "Put the model weights in those folders (the app downloads nothing), or set an absolute path in .env to use"
-info "  another disk. A model whose folder is empty stays inactive in the registry."
+info "The installer downloads the foundation models into those folders (--models / --skip-models). LoRAs are not"
+info "  downloaded; add them after install. A model whose folder is empty stays inactive in the registry."
 
 info "Install complete. Start everything with:  ./start.sh"
 info "start.sh starts Redis if needed, the Celery workers (main, gpu_h3, gpu_audio, import_cpu) and FastAPI."
