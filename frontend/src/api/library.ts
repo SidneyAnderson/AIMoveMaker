@@ -62,13 +62,25 @@ export async function disposeImport(importId: string, action: string, destinatio
   return res.data
 }
 
+// Every installed model and LoRA: H3 video, image, audio and tool models, and FLUX character LoRAs.
 export async function listLibraryModels() {
-  const res = await api.get('/models/', { params: { core_video_model: 'minimax_h3' } })
+  const res = await api.get('/models/')
   return res.data
 }
 
 export async function listLibraryLoras() {
-  const res = await api.get('/loras/', { params: { core_video_model: 'minimax_h3' } })
+  const res = await api.get('/loras/')
+  return res.data
+}
+
+// Descriptions are plain text; an empty string clears it (the app never writes it back).
+export async function updateModelDescription(modelId: string, description: string) {
+  const res = await api.patch(`/models/${modelId}`, { description })
+  return res.data
+}
+
+export async function updateLoraDescription(loraId: string, description: string) {
+  const res = await api.patch(`/loras/${loraId}`, { description })
   return res.data
 }
 
