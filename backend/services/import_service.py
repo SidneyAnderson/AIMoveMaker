@@ -32,8 +32,8 @@ TARGET_QUANTS = ("nvfp4", "none")  # fp8 not offered for H3: not measured to fit
 async def start_import(db: AsyncSession, user: User, data: dict) -> ModelImport:
     await require_library_operator(db, user)  # IMPORT-01: 403 insufficient_role for Creative / Viewer
     source = data.get("source")
-    if source not in ("civitai", "local"):
-        raise_api_error(422, "profile_limit_violation", "source must be 'civitai' or 'local'.")
+    if source not in ("civitai", "local", "huggingface"):
+        raise_api_error(422, "profile_limit_violation", "source must be 'civitai', 'huggingface' or 'local'.")
     quant = data.get("target_quant") or "nvfp4"
     if quant not in TARGET_QUANTS:
         raise_api_error(422, "quantization_failed", f"target_quant must be one of {list(TARGET_QUANTS)} on this host.")
@@ -55,17 +55,27 @@ async def start_import(db: AsyncSession, user: User, data: dict) -> ModelImport:
         if shutil.disk_usage(staging_dir()).free < size:  # A14.2: fail early on disk space
             raise_api_error(status.HTTP_409_CONFLICT, "insufficient_storage",
                             "Not enough free space for the converted copy.")
+    elif source == "huggingface":
+        # Syntax only here; the worker reads the repository's file list and fails the job with hf_* codes.
+        from backend.integrations import huggingface as hf
+
+        try:
+            hf.parse_reference(data.get("hf_url"), data.get("hf_filename"), data.get("hf_revision"))
+        except hf.HuggingFaceError as exc:
+            raise_api_error(422, exc.error_code, exc.message)
     elif not (data.get("civitai_url") or data.get("civitai_id") or data.get("civitai_version_id")):
         raise_api_error(422, "civitai_not_found", "A Civitai URL, model id or version id is required.")
 
     options = {k: data.get(k) for k in ("name", "display_name", "visibility", "core_video_model",
-                                        "lora_compatibility_notes", "h3_partition", "description") if data.get(k) is not None}
+                                        "lora_compatibility_notes", "h3_partition", "description",
+                                        "hf_filename", "hf_revision") if data.get(k) is not None}
     options.setdefault("visibility", "global" if user.global_role == "admin" else "user")  # VIS-04
     job = Job(project_id=None, user_id=user.id, type="model_import", source_entity_type="library",
               source_entity_id="import", celery_queue="import_cpu", priority="normal")
     db.add(job)
     await db.flush()
-    imp = ModelImport(job_id=job.id, imported_by=user.id, source=source, source_url=data.get("civitai_url"),
+    source_url = data.get("hf_url").strip() if source == "huggingface" else data.get("civitai_url")
+    imp = ModelImport(job_id=job.id, imported_by=user.id, source=source, source_url=source_url,
                       civitai_id=data.get("civitai_id"), civitai_version_id=data.get("civitai_version_id"),
                       local_path=local_path, target_quant=quant, target_runtime="diffusers", status="staged",
                       options=options, source_metadata={})
@@ -104,6 +114,9 @@ def import_view(imp: ModelImport, lora=None) -> dict:
         "header": {k: header.get(k) for k in ("layout", "role", "quant_format", "tensor_count", "notes", "lora")},
         "civitai": {k: (meta.get("civitai") or {}).get(k) for k in ("model_name", "version_name", "base_model",
                                                                     "file_name")} if meta.get("civitai") else None,
+        "huggingface": {k: (meta.get("huggingface") or {}).get(k) for k in ("repo_id", "path", "revision", "sha",
+                                                                            "total_bytes", "gated", "base_model")}
+        if meta.get("huggingface") else None,
         "disposition_available": imp.status == "awaiting_disposition" and imp.gate_passed,
         # The imported LoRA's content rating, for the "Needs rating" prompt at the end of the import flow.
         "lora": lora_rating_view(lora) if lora is not None else None,

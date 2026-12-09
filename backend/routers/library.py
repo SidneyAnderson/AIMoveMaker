@@ -57,6 +57,9 @@ class ImportStart(BaseModel):
     civitai_url: str | None = None
     civitai_id: str | None = None
     civitai_version_id: str | None = None
+    hf_url: str | None = None        # huggingface.co link (file, folder or repository) or <owner>/<repo>
+    hf_filename: str | None = None   # a file or folder in the repository, when hf_url is a bare repository
+    hf_revision: str | None = None   # branch, tag or commit when hf_url names none (default main)
     local_path: str | None = None
     target_quant: str | None = None
     target_runtime: str | None = None

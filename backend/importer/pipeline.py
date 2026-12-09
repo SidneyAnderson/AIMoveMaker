@@ -1,6 +1,6 @@
 """Import Model pipeline body (v1.4 Section A6.2; v1.5 B5, B6). Synchronous: runs in Celery workers.
 
-Stage 1 `run_import` (import_cpu, no GPU, no mutex; QUEUE-04): Civitai or local intake into staging, header
+Stage 1 `run_import` (import_cpu, no GPU, no mutex; QUEUE-04): Civitai, Hugging Face or local intake into staging, header
 detection, conversion / quantization into library storage, converted-artifact dedup, then hand-off to the GPU gate.
 Stage 2 `run_safety_gate` (gpu_h3, under the GPU mutex): test-load in the H3 runtime plus a short sample render
 (IMPORT-10). Only a pass registers the library row and opens disposition (IMPORT-12); a failure leaves the original
@@ -31,6 +31,9 @@ from backend.models.model_registry import ModelRegistry
 
 Publish = Callable[[str, int, int, int], None]
 GATE_PROMPT = "A short test shot: a red ball rolls across a wooden table in soft daylight, with its sound."
+# Weight file names that do not name the model (Diffusers / PEFT defaults); a Hugging Face import uses the repository
+# name instead.
+GENERIC_WEIGHT_NAMES = frozenset({"pytorch_lora_weights", "diffusion_pytorch_model", "model", "lora", "adapter_model"})
 
 
 def sha256_file(path: Path) -> str:
@@ -103,6 +106,51 @@ def _intake_civitai(session: Session, imp: ModelImport, job: Job, publish: Publi
     return path
 
 
+def _intake_huggingface(session: Session, imp: ModelImport, job: Job, publish: Publish | None) -> Path:
+    """Resolve the reference against the repository's full file list, check free space, then download into staging.
+    The card (Markdown) feeds the description; base model and trigger words feed the LoRA row."""
+    from backend import secrets_store
+    from backend.integrations import huggingface as hf
+    from backend.services.job_progress import report_stage
+
+    token, _ = secrets_store.resolve("HF_TOKEN", imp.imported_by)  # value never logged
+    opts = imp.options or {}
+    report_stage("Hugging Face: reading the repository", pct=3)
+    ref = hf.parse_reference(imp.source_url, opts.get("hf_filename"), opts.get("hf_revision"))
+    try:
+        meta = hf.resolve(ref, token)
+    except hf.HuggingFaceError as exc:
+        raise ImportStepError(exc.error_code, exc.message) from None
+    imp.source_metadata = {**(imp.source_metadata or {}), "huggingface": meta}
+    session.commit()
+    dest = staging_dir() / imp.id
+    dest.mkdir(parents=True, exist_ok=True)
+    need = int(meta["total_bytes"] * 1.05) + (1 << 26)
+    free = shutil.disk_usage(dest).free
+    if free < need:  # A14.2: fail early on disk space, before any byte is fetched
+        raise ImportStepError("insufficient_storage", f"The download needs about {need / 1e9:.1f} GB in staging; "
+                                                      f"{free / 1e9:.1f} GB is free.")
+    label = f"Hugging Face: downloading {meta['path']}"
+    report_stage(label, pct=5)
+    last = {"pct": -1}
+
+    def progress(done, total):
+        if total:
+            pct = 5 + min(25, int(25 * done / total))
+            if pct != last["pct"]:
+                last["pct"] = pct
+                report_stage(f"{label} ({done / 1e9:.2f} of {total / 1e9:.2f} GB)", pct=pct)
+
+    try:
+        path = hf.download(meta, dest, token, progress)
+    except hf.HuggingFaceError as exc:
+        raise ImportStepError(exc.error_code, exc.message) from None
+    imp.local_path = str(path)
+    session.commit()
+    report_stage("Download complete; reading the file", pct=31)
+    return path
+
+
 def run_import(session: Session, import_id: str, publish: Publish | None = None,
                dispatch: Callable[[str], None] | None = None) -> str:
     """Stage 1. Returns the import status reached. `dispatch(import_id)` queues the GPU safety gate."""
@@ -115,6 +163,8 @@ def run_import(session: Session, import_id: str, publish: Publish | None = None,
         _set(session, imp, job, "detecting", 2, publish)
         if imp.source == "civitai":
             src = _intake_civitai(session, imp, job, publish)
+        elif imp.source == "huggingface":
+            src = _intake_huggingface(session, imp, job, publish)
         else:
             src = Path(imp.local_path)
         if not src.exists():
@@ -129,7 +179,9 @@ def run_import(session: Session, import_id: str, publish: Publish | None = None,
 
         if det["layout"] == "lora":
             lora = det["lora"]
-            civ_base = ((imp.source_metadata or {}).get("civitai") or {}).get("base_model") or ""
+            meta0 = imp.source_metadata or {}
+            civ_base = ((meta0.get("civitai") or {}).get("base_model")
+                        or (meta0.get("huggingface") or {}).get("base_model") or "")
             family = opts.get("core_video_model") or lora["family_hint"] or (
                 "minimax_h3" if "h3" in civ_base.lower() and "image" not in civ_base.lower() else None)
             if family != "minimax_h3":
@@ -386,8 +438,12 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
     opts = imp.options or {}
     meta = imp.source_metadata or {}
     civ = meta.get("civitai") or {}
+    hf = meta.get("huggingface") or {}
     det = meta.get("header") or {}
-    name = opts.get("name") or (civ.get("model_name") or Path(meta.get("file_name") or imp.id).stem)
+    stem = Path(meta.get("file_name") or imp.id).stem
+    if hf and (hf.get("kind") == "folder" or stem in GENERIC_WEIGHT_NAMES):
+        stem = hf["repo_id"].split("/")[-1]  # "pytorch_lora_weights" says nothing; the repository name does
+    name = opts.get("name") or (civ.get("model_name") or stem)
     display = opts.get("display_name") or name
     visibility = opts.get("visibility") or "user"
     prov = meta.get("provenance") or {}
@@ -417,7 +473,8 @@ def _register(session: Session, imp: ModelImport, peak_gb: float, load_s: float)
         row = LoRARegistry(name=f"{name}-{imp.id[:8]}", architecture="minimax_h3",
                            base_model=civ.get("base_model") or "MiniMax H3",
                            target_partition=lora.get("partition_hint", "both"), key_layout=lora.get("key_layout"),
-                           converted=bool(prov.get("conversion")), trigger_words=civ.get("trained_words") or [],
+                           converted=bool(prov.get("conversion")),
+                           trigger_words=civ.get("trained_words") or hf.get("trained_words") or [],
                            lora_compatibility_notes=notes, **common)
         row.civitai_version_id = imp.civitai_version_id
         session.add(row)

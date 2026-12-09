@@ -34,8 +34,14 @@ def run_import(import_id: str) -> str:
     def dispatch_gate(iid: str) -> None:
         celery_app.send_task("h3.import_safety_gate", args=[iid], queue="gpu_h3", priority=6)
 
+    from backend.models.model_import import ModelImport
+    from backend.services.job_progress import job_progress
+
     with _session() as session:
-        return body(session, import_id, publish=_publish, dispatch=dispatch_gate)
+        job_id = session.get(ModelImport, import_id).job_id
+        # Stage labels for the Hugging Face download (bytes so far of the total) show in the import list.
+        with job_progress(job_id):
+            return body(session, import_id, publish=_publish, dispatch=dispatch_gate)
 
 
 @celery_app.task(name="h3.import_safety_gate", queue="gpu_h3")

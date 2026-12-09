@@ -33,13 +33,15 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: 'Cancelled',
 }
 
+const SOURCE_LABEL = { civitai: 'Civitai URL', huggingface: 'Hugging Face', local: 'File on the server' } as const
+
 function apiMessage(err: any, fallback: string) {
   return err?.response?.data?.detail?.message || fallback
 }
 
 export default function LibraryView() {
   const queryClient = useQueryClient()
-  const [source, setSource] = useState<'civitai' | 'local'>('civitai')
+  const [source, setSource] = useState<'civitai' | 'huggingface' | 'local'>('civitai')
   const [ref, setRef] = useState('')
   const [name, setName] = useState('')
   const [visibility, setVisibility] = useState('')
@@ -63,7 +65,11 @@ export default function LibraryView() {
     mutationFn: () =>
       startImport({
         source,
-        ...(source === 'civitai' ? { civitai_url: ref } : { local_path: ref }),
+        ...(source === 'civitai'
+          ? { civitai_url: ref }
+          : source === 'huggingface'
+            ? { hf_url: ref }
+            : { local_path: ref }),
         target_quant: 'nvfp4',
         name: name || undefined,
         visibility: visibility || undefined,
@@ -104,7 +110,7 @@ export default function LibraryView() {
             a short render before it joins the library. The original is never deleted unless you choose to.
           </p>
           <div className="flex flex-wrap gap-2 mb-2">
-            {(['civitai', 'local'] as const).map((s) => (
+            {(['civitai', 'huggingface', 'local'] as const).map((s) => (
               <button
                 key={s}
                 onClick={() => setSource(s)}
@@ -112,7 +118,7 @@ export default function LibraryView() {
                   source === s ? 'border-accent text-accent' : 'border-border text-text-secondary'
                 }`}
               >
-                {s === 'civitai' ? 'Civitai URL' : 'File on the server'}
+                {SOURCE_LABEL[s]}
               </button>
             ))}
           </div>
@@ -123,7 +129,9 @@ export default function LibraryView() {
               placeholder={
                 source === 'civitai'
                   ? 'https://civitai.com/models/...'
-                  : '/path/inside/the/library/roots/file.safetensors'
+                  : source === 'huggingface'
+                    ? 'https://huggingface.co/<owner>/<repo>/blob/main/<file>.safetensors'
+                    : '/path/inside/the/library/roots/file.safetensors'
               }
               className="md:col-span-2 px-3 py-1.5 bg-bg-base border border-border rounded-btn text-sm text-text-primary font-mono"
             />
@@ -168,7 +176,7 @@ export default function LibraryView() {
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-text-primary truncate">
-                      {imp.civitai?.model_name || imp.original_name || imp.id.slice(0, 8)}
+                      {imp.civitai?.model_name || imp.huggingface?.repo_id || imp.original_name || imp.id.slice(0, 8)}
                     </div>
                     <div className="text-xs text-text-muted">
                       {imp.detected_layout ? `${imp.detected_layout}` : 'layout pending'}
@@ -206,7 +214,7 @@ export default function LibraryView() {
                     <NeedsRatingBadge />
                     <LoraRatingChoice
                       lora={imp.lora}
-                      prompt={`The Civitai card and the source site did not say whether "${imp.lora.display_name}" is NSFW. Choose SFW or NSFW (it is shown as NSFW until you choose):`}
+                      prompt={`${imp.source === 'civitai' ? 'The Civitai card and the source site' : 'The source'} did not say whether "${imp.lora.display_name}" is NSFW. Choose SFW or NSFW (it is shown as NSFW until you choose):`}
                     />
                   </div>
                 )}
