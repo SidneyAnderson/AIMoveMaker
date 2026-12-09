@@ -53,7 +53,13 @@ export async function getLoraReferences(id: string) {
   const res = await api.get(`/loras/${id}/references`)
   return res.data as {
     lora_id: string
-    characters: { link_id: string; character: string; project_id: string | null; is_keeper: boolean }[]
+    characters: {
+      link_id: string
+      character_id: string
+      character: string
+      project_id: string | null
+      is_keeper: boolean
+    }[]
     imports: number
     json_references: Record<string, number>
     history_references: Record<string, number>
