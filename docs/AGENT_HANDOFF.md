@@ -191,9 +191,14 @@ It downloads **15 Hugging Face repos, about 552 GB**:
   - `LIBRARY_STORAGE_DIR=/mnt/a/models/AIMoveMaker/library/models` (moved from D: on December 8)
   - `IMPORT_QUANT_PYTHON=/home/sid/aimm-worktrees/nl-trailer/.venvs/import/bin/python` (moved off D: on December 8)
   - `LIBRARY_ALLOWED_ROOTS` still contains a D: entry, `/mnt/d/AI_Projects/AIMoveMaker/library` (left as is)
-  - Other absolute A: paths appear in `backend/tests/unit/test_repo_paths.py::test_absolute_overrides_are_kept`
-    (`STORAGE_BASE_PATH=/home/sid/aimm-data/storage`, `H3_MODEL_DIR=/mnt/a/CodeModels/models/MiniMax-H3`,
-    `FLUX1_DEV_DIR=/mnt/a/CodeModels/models/FLUX.1-dev`, `FLUX_LORA_ROOT=/mnt/a/AIModelsProd/loras/FLUX`).
+  - H3 and FLUX.1 Dev weights on the WSL ext4 disk since December 9 (reading them from `/mnt/a` over 9p cost about
+    170 s per H3 render; `PRD/results/H3_Render_Time_2026-12-09.md`):
+    `H3_MODEL_DIR=/home/sid/aimm-models/MiniMax-H3` (official layout without its unused bf16 text encoder and
+    transformer weights), `H3_CONVERTED_DIR=/home/sid/aimm-models/converted/MiniMax-H3`,
+    `FLUX1_DEV_DIR=/home/sid/aimm-models/FLUX.1-dev`. The originals stay on `/mnt/a/CodeModels/models`. A new or
+    re-converted H3 checkpoint goes to `/home/sid/aimm-models/converted/MiniMax-H3`, then `python -m backend.seed`.
+  - Still on `/mnt/a`: `IMAGE_MODEL_ROOT`, `AUDIO_MODEL_ROOT`, `UPSCALER_MODEL_DIR`,
+    `FLUX_LORA_ROOT=/mnt/a/AIModelsProd/loras/FLUX`, and the library. `STORAGE_BASE_PATH=/home/sid/aimm-data/storage`.
 
 ### Typical deploy sequence (inside WSL, clone `/home/sid/aimm-worktrees/nl-trailer`)
 
