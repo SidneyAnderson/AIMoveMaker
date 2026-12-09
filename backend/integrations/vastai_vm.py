@@ -7,6 +7,9 @@ December 2, 2026):
                           `new_contract` (the instance id)
 - GET  /instances/{id}/   {"instances": {...}} with actual_status, ssh_host, ssh_port, dph_total
 - POST /instances/{id}/ssh attach a public key; DELETE /instances/{id}/ destroys the instance
+- GET  /api/v1/instances/ every instance on the account, 25 a page; pass `next_token` back as `after_token`.
+                          Vast retired GET /api/v0/instances/ (HTTP 410, seen December 9, 2026); the per-instance
+                          v0 routes above still answer
 The v1 spec names the vastai Python SDK; the SDK wraps this same API, and plain HTTP keeps it mockable (respx).
 
 Remote execution (9.5): rsync the app code, the job's model files and inputs to the instance, run
@@ -25,6 +28,8 @@ from typing import Callable
 import httpx
 
 BASE_URL = "https://console.vast.ai/api/v0"
+LIST_PAGE_SIZE = 25      # the v1 list's documented maximum
+LIST_MAX_PAGES = 40      # 1,000 instances: far past any real account, and a loop guard against a cursor that repeats
 COST_DISCLAIMER = ("The cost estimate is the instance's hourly rate multiplied by the estimated job duration. "
                    "Actual cost may vary.")
 
@@ -76,18 +81,20 @@ class VastClient:
             raise VastError("vastai_not_configured", "No Vast.ai API key is set (Admin secret VASTAI_API_KEY).")
         self._key = api_key
         self.base = base_url.rstrip("/")
+        # The instance list lives under /api/v1 since Vast retired the v0 list; every other call stays on v0.
+        self.base_v1 = self.base[:-3] + "/v1" if self.base.endswith("/v0") else self.base
         self.http = client or httpx.Client(timeout=60)
 
-    def _call(self, method: str, path: str, **kw) -> dict:
+    def _call(self, method: str, path: str, base: str | None = None, **kw) -> dict:
         try:
-            r = self.http.request(method, f"{self.base}{path}", headers={"Authorization": f"Bearer {self._key}"},
-                                  **kw)
+            r = self.http.request(method, f"{base or self.base}{path}",
+                                  headers={"Authorization": f"Bearer {self._key}"}, **kw)
         except httpx.HTTPError as exc:
             raise VastError("vastai_unavailable", f"Vast.ai did not answer ({type(exc).__name__}).") from exc
         if r.status_code in (401, 403):
             raise VastError("vastai_invalid_key", "Vast.ai rejected the API key.")
         if r.status_code == 405 and method == "PUT":
-            return self._call("POST", path, **kw)
+            return self._call("POST", path, base=base, **kw)
         if r.status_code >= 400:
             raise VastError("vastai_unavailable", f"Vast.ai answered HTTP {r.status_code} for {path.split('/')[1]}.")
         return r.json() if r.content else {}
@@ -134,9 +141,23 @@ class VastClient:
         return self._call("GET", f"/instances/{instance_id}/").get("instances") or {}
 
     def list_instances(self) -> list[dict]:
-        """Every instance on the account, in any state. Anything listed here is costing money (storage at least)."""
-        out = self._call("GET", "/instances/").get("instances") or []
-        return out if isinstance(out, list) else [out]
+        """Every instance on the account, in any state. Anything listed here is costing money (storage at least).
+
+        Reads every page of GET /api/v1/instances/. A list that cannot be read whole raises VastError, so the reap,
+        the banner and the destroy check never treat a partial list as an empty account."""
+        instances: list[dict] = []
+        token = None
+        for _ in range(LIST_MAX_PAGES):
+            params = {"limit": LIST_PAGE_SIZE}
+            if token:
+                params["after_token"] = token
+            out = self._call("GET", "/instances/", base=self.base_v1, params=params)
+            page = out.get("instances") or []
+            instances.extend(page if isinstance(page, list) else [page])
+            token = out.get("next_token")
+            if not token:
+                return instances
+        raise VastError("vastai_unavailable", "Vast.ai's instance list did not end; the account was not read whole.")
 
     def register_account_key(self, public_key: str) -> bool:
         """Add the public key to the account if it is not there yet (Vast's docs: keys must be registered before an
