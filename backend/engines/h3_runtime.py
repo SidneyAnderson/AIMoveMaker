@@ -173,6 +173,49 @@ def install_lean_prompt_embeds() -> bool:
     return True
 
 
+FAST_DEQUANT = os.environ.get("MM_H3_FAST_DEQUANT", "1").lower() not in ("0", "false", "no")
+
+
+def install_fast_nvfp4_dequant() -> bool:
+    """Dequantize ModelOpt NVFP4 weights with ModelOpt's own Triton kernel (`fast=True`) instead of its default
+    PyTorch path. W4A16 NVFP4 has no native 4-bit GEMM here, so every linear call dequantizes its whole weight to bf16
+    first. The default path does that with a chain of PyTorch ops and an int64 lookup index, 16 times slower and with
+    about 7 times the transient VRAM (December 9, 2026 on MesaAI, an H3 Ref2VA block: 21.3 ms and up to 3.77 GB per
+    block against 1.3 ms and 0.52 GB). Row chunking (C16-09) calls each linear once per 8,192-row slice, so it paid
+    that cost 8 to 12 times per block. Checked on all 1,176 NVFP4 linears of the FL2VA and Ref2VA transformers and the
+    text encoder: 1,159 are bit-identical; in the other 17, 0.7 to 5% of the weights differ by one bf16 rounding step
+    (values whose exact product sits on a rounding midpoint; the two paths multiply the scales in a different order).
+    No NaN or inf on either path. Anything that is not an NVFP4 weight on the GPU with FP8 block scales takes
+    ModelOpt's stock path. `MM_H3_FAST_DEQUANT=0` turns it off. Returns True when installed."""
+    if not FAST_DEQUANT:
+        return False
+    try:
+        import torch
+        from modelopt.torch.kernels.quantization.gemm.fp4_kernel import fp4_dequantize  # noqa: F401 (needs triton)
+        from modelopt.torch.quantization.nn.modules.tensor_quantizer import TensorQuantizer
+        from modelopt.torch.quantization.qtensor.nvfp4_tensor import NVFP4QTensor
+    except Exception:  # noqa: BLE001
+        return False
+    if getattr(TensorQuantizer, "_aimm_fast_dequant", False):
+        return True
+    stock = TensorQuantizer.dequantize
+
+    def dequantize(self, inputs):
+        qt = inputs.get_qtensor() if hasattr(inputs, "get_qtensor") else inputs
+        scale = getattr(self, "_scale", None)
+        double = getattr(self, "_double_scale", None)
+        if (isinstance(qt, NVFP4QTensor) and getattr(qt._quantized_data, "is_cuda", False) and double is not None
+                and scale is not None and scale.dtype == torch.float8_e4m3fn and self.block_sizes):
+            return qt.dequantize(scale=scale, block_sizes=self.block_sizes, double_scale=double,
+                                 scale_zeros=getattr(self, "_scale_zeros", None), fast=True)
+        return stock(self, inputs)
+
+    TensorQuantizer._aimm_stock_dequantize = stock
+    TensorQuantizer.dequantize = dequantize
+    TensorQuantizer._aimm_fast_dequant = True
+    return True
+
+
 def text_encoder_layers_needed(model, text_encoder_layer: int = 50) -> list:
     """The decoder layers past `text_encoder_layer - 1` never run under the lean encode; they need no VRAM."""
     return list(model.model.language_model.layers[text_encoder_layer:])
@@ -469,6 +512,7 @@ class H3Runtime:
         self.workflow = workflow or WORKFLOW_FOR_PARTITION[c.partition]
         pipe = ModularPipeline.from_pretrained(c.model_dir, workflow=self.workflow)
         self.lean_encode = install_lean_prompt_embeds()
+        self.fast_dequant = install_fast_nvfp4_dequant()
         names = [n for n in pipe.pretrained_component_names if n not in ("text_encoder", tr_name)]
         pipe.load_components(names=names, dtype=torch.bfloat16)
         # v1.6 C16: neither the text encoder nor the transformer is loaded here. render() stages them: text encoder
