@@ -189,3 +189,39 @@ async def test_same_content_in_two_places_counts_as_duplicate(client, db_session
     act_as(admin)
     resp = await client.post("/api/loras/merge", json={"keep_id": first.id, "merge_ids": [second.id]})
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_unlink_from_character_then_delete(client, db_session, tmp_path):
+    admin = await make_user(db_session)
+    f = tmp_path / "SIERRA2.safetensors"
+    lora = await _lora(db_session, admin, "SIERRA2", f)
+    other = await _lora(db_session, admin, "SIERRA", tmp_path / "SIERRA.safetensors")
+    character, link = await _character_link(db_session, admin, "Sierra", lora, keeper=False)
+    keeper = CharacterLoRA(character_id=character.id, lora_id=other.id, trigger="SIERRA", is_keeper=True,
+                           base_model="FLUX.1 Dev")
+    db_session.add(keeper)
+    await db_session.commit()
+    link_id, character_id, lora_id, keeper_id = link.id, character.id, lora.id, keeper.id
+    act_as(admin)
+    refs = (await client.get(f"/api/loras/{lora_id}/references")).json()
+    assert refs["can_delete"] is False
+    assert refs["characters"][0]["character_id"] == character_id
+    assert (await client.delete(f"/api/characters/{character_id}/loras/{keeper_id}x")).status_code == 404
+    assert (await client.delete(f"/api/characters/{character_id}/loras/{link_id}")).status_code == 204
+    loras = (await client.get(f"/api/characters/{character_id}")).json()["loras"]
+    assert [(entry["id"], entry["is_keeper"]) for entry in loras] == [(keeper_id, True)]  # the keeper is untouched
+    assert (await client.get(f"/api/loras/{lora_id}/references")).json()["can_delete"] is True
+    assert (await client.delete(f"/api/loras/{lora_id}")).status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_unlink_needs_edit_rights(client, db_session, tmp_path):
+    owner = await make_user(db_session)
+    viewer = await make_user(db_session, role="user")
+    lora = await _lora(db_session, owner, "DEB", tmp_path / "DEB.safetensors")
+    character, link = await _character_link(db_session, owner, "Deb", lora)
+    character_id, link_id = character.id, link.id
+    act_as(viewer)
+    assert (await client.delete(f"/api/characters/{character_id}/loras/{link_id}")).status_code == 403
+    assert len((await db_session.execute(select(CharacterLoRA).where(CharacterLoRA.id == link_id))).all()) == 1

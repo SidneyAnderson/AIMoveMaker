@@ -195,6 +195,17 @@ async def update_lora_link(db: AsyncSession, user: User, character_id: str, link
     return _lora_payload(link, await db.get(LoRARegistry, link.lora_id))
 
 
+async def remove_lora_link(db: AsyncSession, user: User, character_id: str, link_id: str) -> None:
+    """Unlink a LoRA from a character. The registry row and the file on disk are kept; past renders keep their ids."""
+    character = await get_character(db, character_id)
+    await _require_edit(db, user, character)
+    link = await db.get(CharacterLoRA, link_id)
+    if link is None or link.character_id != character.id:
+        raise_api_error(status.HTTP_404_NOT_FOUND, "not_found", "Character LoRA not found")
+    await db.delete(link)
+    await db.flush()
+
+
 async def characters_for_ids(db: AsyncSession, ids: list[str] | None) -> list[dict]:
     """Ordered character dicts for still and shot routing."""
     out = []

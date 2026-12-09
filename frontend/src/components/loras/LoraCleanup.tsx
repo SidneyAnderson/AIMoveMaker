@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Copy, Trash2 } from 'lucide-react'
+import { unlinkCharacterLora } from '@/api/characters'
 import { deleteLora, getLoraReferences, listDuplicateLoras, mergeLoras } from '@/api/loras'
 
 /**
@@ -24,11 +25,22 @@ function useLibraryRefresh() {
 
 export function LoraDeleteButton({ lora }: { lora: any }) {
   const refresh = useLibraryRefresh()
+  const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const { data: refs, isLoading } = useQuery({
     queryKey: ['lora-references', lora.id],
     queryFn: () => getLoraReferences(lora.id),
     enabled: open,
+  })
+  const unlink = useMutation({
+    mutationFn: (c: { character_id: string; link_id: string; character: string }) =>
+      unlinkCharacterLora(c.character_id, c.link_id),
+    onSuccess: (_res, c) => {
+      queryClient.invalidateQueries({ queryKey: ['lora-references', lora.id] })
+      queryClient.invalidateQueries({ queryKey: ['characters'] })
+      toast.success(`Unlinked "${lora.display_name}" from ${c.character}`)
+    },
+    onError: (err) => toast.error(apiMessage(err, 'Could not unlink this LoRA')),
   })
   const remove = useMutation({
     mutationFn: () => deleteLora(lora.id),
@@ -73,8 +85,29 @@ export function LoraDeleteButton({ lora }: { lora: any }) {
           {characters.length ? ` character(s): ${characters.join(', ')}.` : ''}
           {shots ? ` ${shots} shot or keyframe reference(s).` : ''}
           {templates ? ` ${templates} prompt template(s).` : ''}
-          {jobs ? ` ${jobs} queued or running job(s).` : ''} It cannot be deleted. Merge it into another LoRA instead.
+          {jobs ? ` ${jobs} queued or running job(s).` : ''} It cannot be deleted. Merge it into another LoRA instead
+          {refs.characters.length ? ', or unlink it from the character(s) below' : ''}.
         </p>
+      )}
+      {refs && !refs.can_delete && refs.characters.length > 0 && (
+        <ul className="space-y-1">
+          {refs.characters.map((c) => (
+            <li key={c.link_id} className="flex items-center gap-2 text-text-secondary">
+              <span>
+                {c.character}
+                {c.is_keeper ? ' (keeper)' : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => unlink.mutate(c)}
+                disabled={unlink.isPending}
+                className="px-2 py-0.5 border border-border rounded-btn disabled:opacity-40"
+              >
+                Unlink
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
       <div className="flex gap-2">
         <button

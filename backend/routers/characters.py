@@ -88,6 +88,17 @@ async def update_lora(
         db, current_user, character_id, link_id, body.model_dump(exclude_unset=True))
 
 
+@router.delete("/{character_id}/loras/{link_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_lora(
+    character_id: str,
+    link_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Unlink a LoRA from a character. The LoRA stays in the library and its file stays on disk."""
+    await character_service.remove_lora_link(db, current_user, character_id, link_id)
+
+
 @router.post("/{character_id}/test-render")
 async def test_render(
     character_id: str,

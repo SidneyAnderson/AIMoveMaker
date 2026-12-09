@@ -1416,3 +1416,7 @@ Each import that has not finished or failed shows the job's progress bar under i
 ### Deleting a project (Projects view)
 
 Delete removes the project and everything that belongs to it (shots, stills, jobs, project characters, titles, the mix and prompt history). Files on disk are kept. A project with a queued or running job is not deleted: the toast reads "This project has N queued or running job(s). Cancel them first, then delete the project."
+
+### Unlinking a LoRA from a character (LoRA library)
+
+When Delete LoRA is refused because characters use the LoRA, the confirm box lists each character (marked "keeper" where it is the keeper) with an Unlink button. Unlink removes only that character's link (`DELETE /api/characters/{id}/loras/{link_id}`); the LoRA stays in the library and its file stays on disk. Once nothing uses the LoRA, Delete is enabled.

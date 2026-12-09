@@ -250,7 +250,7 @@ python tests/test_phase6.py
 cd frontend && npm run build
 ```
 
-CI runs the backend tests and the frontend build on every pull request (`.github/workflows/ci.yml`, self-hosted runner). Latest full run (December 8, 2026): 359 backend tests passed (1 skipped), both v1 scripts exit 0, and the frontend build passes.
+CI runs the backend tests and the frontend build on every pull request (`.github/workflows/ci.yml`, self-hosted runner). Latest full run (December 8, 2026): 361 backend tests passed (1 skipped), both v1 scripts exit 0, and the frontend build passes.
 
 ## Scripts
 
