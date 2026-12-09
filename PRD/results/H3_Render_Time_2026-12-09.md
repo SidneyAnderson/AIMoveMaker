@@ -29,8 +29,22 @@ The checkpoints are ModelOpt W4A16 NVFP4. There is no 4-bit GEMM on this path, s
 
 `install_fast_nvfp4_dequant()` in `backend/engines/h3_runtime.py` turns it on; `MM_H3_FAST_DEQUANT=0` turns it off.
 
-## Where the rest goes
+## Where the rest goes: reading weights over 9p
 
-About 200 s of each render is loading the text encoder (21.9 GB) and the transformer (18.8 GB). Both are read from `/mnt/a`, a Windows drive that WSL mounts over 9p, at roughly 170 to 230 MB/s. The VAE (9.8 GB) is on the same mount. The WSL ext4 disk has 3.5 TB free. Moving the H3 checkpoints onto it is the next measurement to make; it needs the owner's approval because it copies about 50 GB onto his disk.
+About 200 s of each render above is loading the text encoder (21.9 GB) and the transformer (18.8 GB) from `/mnt/a`, a Windows drive that WSL mounts over 9p (roughly 170 to 230 MB/s). With the owner's approval the files this render reads (the official layout without its unused bf16 weights, the NVFP4 text encoder and the turbo4 Ref2VA transformer, 50 GB) were copied to the WSL ext4 disk at `/home/sid/aimm-models`, and the same render was run from each location. Both runs used the fast dequantize. Before each run the weight files were dropped from the Linux page cache (`posix_fadvise DONTNEED`), so both loads were cold.
+
+| Stage | `/mnt/a` (9p) | `/home/sid/aimm-models` (ext4) |
+|---|---|---|
+| Pipeline load (VAEs, configs) | 32.4 s | 13.2 s |
+| Text encoder load | 139.7 s | 24.7 s |
+| Transformer load | 114.8 s | 33.4 s |
+| Transformer forwards (3) | 134.1 s | 131.4 s |
+| Video VAE decode | 142.6 s | 129.6 s |
+| Render wall | 624.4 s | 398.4 s |
+| Run wall | 659.7 s | 415.3 s |
+
+The frames were byte-identical (same SHA-256) between the two locations and the fast dequantize run above. The `/mnt/a` run started with 0.4 GB of free RAM (the page cache still held the copy), which may have slowed its text encoder load; the two earlier `/mnt/a` runs loaded it in 92.5 and 103.1 s. Against those runs the ext4 render is still about 170 s (30%) shorter.
+
+Copying took 111 s for the layout and 394 s for the two checkpoints (about 100 MB/s from `/mnt/a`).
 
 A run without `expandable_segments` (the harness imported torch before the app set it) reached 32.2 and 35.2 GB reserved on the 32 GB card and spilled into shared system memory, which made the forwards 5 to 20 times slower. Workers set it in `start.sh` and `backend/celery_app.py` (C16-04), so app jobs are not affected.
