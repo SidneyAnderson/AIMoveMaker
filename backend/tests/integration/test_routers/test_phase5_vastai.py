@@ -24,6 +24,7 @@ from backend.models.video_clip import VideoClip
 from backend.tests.integration.test_routers.test_phase3_operations import _clip, _err, _setup, fake_runtime
 
 API = "https://console.vast.ai/api/v0"
+API_V1 = "https://console.vast.ai/api/v1"   # the instance list (Vast retired the v0 list)
 pytestmark = pytest.mark.skipif(not media.available(), reason="ffmpeg not installed")
 
 
@@ -70,6 +71,33 @@ def test_client_search_create_wait_destroy():
     with pytest.raises(vm.VastError) as exc:
         vm.VastClient("")
     assert exc.value.error_code == "vastai_not_configured"
+
+
+def test_list_instances_reads_every_v1_page():
+    """Vast retired GET /api/v0/instances/ (HTTP 410, December 9, 2026). The list comes from /api/v1, 25 a page,
+    with next_token passed back as after_token; a list that never ends raises instead of passing as partial."""
+    pages = {None: ([{"id": i} for i in range(25)], "tok1"), "tok1": ([{"id": 25}, {"id": 26}], None)}
+    seen = []
+
+    def page(request):
+        token = request.url.params.get("after_token")
+        seen.append((request.url.params.get("limit"), token))
+        rows, nxt = pages[token]
+        return httpx.Response(200, json={"success": True, "instances": rows, "next_token": nxt,
+                                         "instances_found": len(rows), "total_instances": 27})
+
+    with respx.mock(assert_all_called=False) as mock:
+        old = mock.get(f"{API}/instances/").mock(return_value=httpx.Response(410, json={"success": False}))
+        mock.get(f"{API_V1}/instances/").mock(side_effect=page)
+        listed = vm.VastClient("secret-key").list_instances()
+        assert [i["id"] for i in listed] == list(range(27)) and not old.called
+        assert seen == [("25", None), ("25", "tok1")]
+
+        mock.get(f"{API_V1}/instances/").mock(return_value=httpx.Response(200, json={
+            "instances": [{"id": 1}], "next_token": "again"}))
+        with pytest.raises(vm.VastError) as exc:
+            vm.VastClient("secret-key").list_instances()
+        assert exc.value.error_code == "vastai_unavailable"
 
 
 class FakeInstance:
@@ -131,7 +159,7 @@ def _mock_vast(mock, dph=0.62):
     mock.post(f"{API}/instances/901/ssh", name="attach").mock(
         return_value=httpx.Response(200, json={"success": True}))
     mock.get(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"ssh_keys": []}))
-    mock.get(f"{API}/instances/").mock(return_value=httpx.Response(200, json={"instances": []}))  # gone after destroy
+    mock.get(f"{API_V1}/instances/").mock(return_value=httpx.Response(200, json={"instances": []}))  # gone after destroy
     mock.post(f"{API}/ssh/").mock(return_value=httpx.Response(200, json={"success": True}))
     return mock.delete(f"{API}/instances/901/").mock(return_value=httpx.Response(200, json={"success": True}))
 
@@ -409,7 +437,7 @@ async def test_paid_connections_terminate_and_reap(client, db_session, h3_profil
         {"id": 777, "label": "sid-own-experiment", "actual_status": "running", "dph_total": 1.0},  # not ours
     ]
     with respx.mock(assert_all_called=False) as mock:
-        mock.get(f"{API}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
+        mock.get(f"{API_V1}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
 
         def destroy(request):
             iid = int(request.url.path.rstrip("/").split("/")[-1])
@@ -459,7 +487,7 @@ async def test_cancelling_a_cloud_job_destroys_its_instance(client, db_session, 
     await db_session.commit()
     live = [{"id": 909, "label": "aimm-x", "actual_status": "running", "dph_total": 0.6}]
     with respx.mock(assert_all_called=False) as mock:
-        mock.get(f"{API}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
+        mock.get(f"{API_V1}/instances/").mock(side_effect=lambda r: httpx.Response(200, json={"instances": list(live)}))
         delete = mock.delete(f"{API}/instances/909/").mock(side_effect=lambda r: (live.clear(), httpx.Response(
             200, json={"success": True}))[1])
         resp = await client.delete(f"/api/jobs/{job.id}")
