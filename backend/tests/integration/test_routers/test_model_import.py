@@ -374,3 +374,80 @@ async def test_safety_gate_reports_live_progress(client, db_session, test_engine
     assert steps == [(1, 3, 78), (2, 3, 87), (3, 3, 95)]
     pcts = [w["progress_pct"] for w in writes]
     assert pcts == sorted(pcts) and pcts[-1] == 96
+
+
+@pytest.mark.asyncio
+async def test_huggingface_lora_import_end_to_end(client, db_session, test_engine, lib, tmp_path, monkeypatch,
+                                                  dispatched):
+    """IMPORT-02: a Hugging Face file link enters the same pipeline: download into staging, convert, gate, register
+    with the repository's name, trigger words and card text; the staged download is the original to dispose of."""
+    import hashlib
+
+    import httpx
+    import respx
+
+    admin, eng = await _engineer(db_session)
+    await seed_h3_pack(db_session, admin, tmp_path / "h3", monkeypatch)
+    made = tmp_path / "made.safetensors"
+    h3_lora(made)
+    body = made.read_bytes()
+    act_as(eng)
+    for bad, code in (({"source": "huggingface"}, "hf_not_found"),
+                      ({"source": "huggingface", "hf_url": "https://huggingface.co/datasets/a/b"}, "hf_not_found")):
+        resp = await client.post("/api/models/imports", json=bad)
+        assert resp.status_code == 422 and _err(resp) == code
+    url = "https://huggingface.co/someone/neon-h3-lora/blob/main/pytorch_lora_weights.safetensors"
+    resp = await client.post("/api/models/imports", json={"source": "huggingface", "hf_url": url})
+    assert resp.status_code == 202, resp.text
+    iid = resp.json()["import_id"]
+
+    with respx.mock:
+        respx.get("https://huggingface.co/api/models/someone/neon-h3-lora/revision/main").mock(
+            return_value=httpx.Response(200, json={
+                "id": "someone/neon-h3-lora", "sha": "c0ffee", "gated": False, "tags": ["lora"],
+                "cardData": {"base_model": "MiniMaxAI/MiniMax-H3", "instance_prompt": "N30N"},
+                "siblings": [{"rfilename": "README.md", "size": 40},
+                             {"rfilename": "pytorch_lora_weights.safetensors", "size": len(body),
+                              "lfs": {"sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}}]}))
+        respx.get("https://huggingface.co/someone/neon-h3-lora/resolve/c0ffee/README.md").mock(
+            return_value=httpx.Response(200, text="# Neon\nA neon city look for H3 shots."))
+        respx.get("https://huggingface.co/someone/neon-h3-lora/resolve/c0ffee/pytorch_lora_weights.safetensors").mock(
+            return_value=httpx.Response(200, content=body))
+        with _sync(test_engine) as s:
+            assert pipeline.run_import(s, iid, dispatch=lambda _: None) == "safety_gate"
+            staged = s.get(ModelImport, iid).local_path
+    assert staged.startswith(str(tmp_path / "staging"))
+    with _sync(test_engine) as s:
+        assert pipeline.run_safety_gate(s, iid, runtime_factory=fake_runtime()) is True
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    assert view["source"] == "huggingface" and view["huggingface"]["repo_id"] == "someone/neon-h3-lora"
+    assert view["huggingface"]["sha"] == "c0ffee" and view["detected_layout"] == "lora"
+    lora = (await db_session.execute(select(LoRARegistry).where(LoRARegistry.id == view["lora_id"]))).scalar_one()
+    assert lora.name.startswith("neon-h3-lora-") and lora.trigger_words == ["N30N"]
+    assert lora.source_url == url and "Hugging Face" in lora.description and "neon city look" in lora.description
+    assert lora.rating_source == "unknown"  # no Civitai card or domain: the app asks the user
+    resp = await client.post(f"/api/models/imports/{iid}/disposition", json={"action": "delete"})
+    assert resp.status_code == 200 and not os.path.exists(staged)
+
+
+@pytest.mark.asyncio
+async def test_huggingface_import_fails_with_the_repo_error(client, db_session, test_engine, lib, tmp_path,
+                                                            monkeypatch):
+    import httpx
+    import respx
+
+    admin, eng = await _engineer(db_session)
+    act_as(eng)
+    iid = (await client.post("/api/models/imports", json={"source": "huggingface", "hf_url": "gated/model"})).json()[
+        "import_id"]
+    with respx.mock:
+        respx.get("https://huggingface.co/api/models/gated/model/revision/main").mock(
+            return_value=httpx.Response(200, json={"id": "gated/model", "sha": "1", "gated": "auto", "siblings": [
+                {"rfilename": "w.safetensors", "size": 10}]}))
+        respx.get("https://huggingface.co/gated/model/resolve/1/w.safetensors").mock(
+            return_value=httpx.Response(403, headers={"x-error-code": "GatedRepo"}))
+        with _sync(test_engine) as s:
+            assert pipeline.run_import(s, iid) == "failed"
+    view = (await client.get(f"/api/models/imports/{iid}")).json()
+    assert view["error_code"] == "hf_gated" and "license" in view["gate_log"]
+    assert not list((tmp_path / "staging").rglob("*.part"))

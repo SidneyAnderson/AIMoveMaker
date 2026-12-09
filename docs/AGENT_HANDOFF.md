@@ -288,8 +288,8 @@ c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored b
   the test project in 7a. Project delete now refuses a project with queued or running jobs (409
   `project_has_active_jobs`) and removes its jobs, characters, overlays, mix and prompt history.
 - The D: entry in MesaAI's `LIBRARY_ALLOWED_ROOTS` (`/mnt/d/AI_Projects/AIMoveMaker/library`).
-- Hugging Face description fetch is not wired: `backend/descriptions.py` can read
-  `source_metadata["huggingface"]["card"]`, but imports only accept `source` `civitai` or `local`.
+- ~~Hugging Face description fetch is not wired~~ Done December 9: imports accept `source` `huggingface`
+  (v1.6 Section C18); the model card feeds the description.
 - ~~PRD docs: IMPORT-09~~ Amended by v1.6 Section C17-04 (December 8).
 - turbo4 renders report 3 steps: **this is correct, not a display bug.** In the installed Diffusers,
   `MiniMaxH3Scheduler.set_timesteps(n)` builds `n` sigma points including the terminal 0, so `num_inference_steps=4`

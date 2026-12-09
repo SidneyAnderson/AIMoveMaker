@@ -13,7 +13,7 @@ The v1 application, all Movie Maker phases and the v1.6 amendment are built and 
 | v1 application (storyboard, canvas, timeline, roles, snapshots, notifications) | Done |
 | Phase 0: MiniMax H3 measured on the RTX 5090 (ModelOpt NVFP4 bases, Ref2VA gate, LoRA budget) | Done |
 | Phase 1: one video model per project, core-operation routing, engine queues, library, secrets | Done |
-| Phase 2: Import Model pipeline (Civitai or local file, NVFP4 conversion, GPU safety gate) | Done |
+| Phase 2: Import Model pipeline (Civitai, Hugging Face or local file, NVFP4 conversion, GPU safety gate) | Done |
 | Phase 3: H3 worker for the five operations, Seed Hunter previews, continuation | Done |
 | Phase 4: Prompt IDE, LoRA slots, captions, narration, masks | Done |
 | Phase 5: seam finishing, timeline render, Vast.ai burst, native installer | Done |
@@ -209,7 +209,7 @@ AIMoveMaker/
     engines/          # H3 worker and runtime, media helpers, audio tools, RelayVSR, tiling
     pipelines/        # core-operation routing and adapters; v1 image and interpolation pipelines
     tasks/            # Celery tasks: h3, audio, import, finishing, vastai
-    integrations/     # Civitai and Vast.ai clients
+    integrations/     # Civitai, Hugging Face and Vast.ai clients
     migrations/       # Alembic
     tests/            # pytest (unit and integration)
   frontend/src/       # views, components (timeline, prompt, canvas, settings), api, stores

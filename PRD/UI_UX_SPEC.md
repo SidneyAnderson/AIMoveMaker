@@ -1420,3 +1420,7 @@ Delete removes the project and everything that belongs to it (shots, stills, job
 ### Unlinking a LoRA from a character (LoRA library)
 
 When Delete LoRA is refused because characters use the LoRA, the confirm box lists each character (marked "keeper" where it is the keeper) with an Unlink button. Unlink removes only that character's link (`DELETE /api/characters/{id}/loras/{link_id}`); the LoRA stays in the library and its file stays on disk. Once nothing uses the LoRA, Delete is enabled.
+
+### Importing from Hugging Face (Library view)
+
+The import box has a third source, "Hugging Face", beside "Civitai URL" and "File on the server". It takes a link to one `.safetensors` file, a folder link (`tree/...`) for a Diffusers transformer folder, a repository link or `<owner>/<repo>`. While the file downloads, the import's progress bar reads "Hugging Face: downloading <file> (x of y GB)". A repository with several weight files fails with `hf_choose_file` and lists them, so the user can paste the one they want; a gated repository whose license is not accepted fails with `hf_gated`. The import row shows the repository name.
