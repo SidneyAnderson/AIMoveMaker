@@ -35,8 +35,9 @@ Rules that always apply:
 - **Secrets:** never commit or print secrets. API keys come only from environment variables / `.env`
   (`CIVITAI_API_KEY`, `HF_TOKEN`, `VASTAI_API_KEY`). No workarounds for gated Hugging Face repos.
 - **MesaAI operations:** every command on MesaAI needs Sid's approval card. Do not touch Producer's ComfyUI on
-  port 8188. Never modify `D:\AI_Projects\AIMoveMaker` (reading is OK). In single-user mode, keep the API port off
-  the tailnet.
+  port 8188. Never modify `D:\AI_Projects\AIMoveMaker` (reading is OK). The API listens on 0.0.0.0:8000 and stays
+  reachable over Tailscale in single-user mode (Sid's decision, December 9, 2026); do not bind it to localhost,
+  firewall it or turn the login back on to change that.
 
 ---
 
@@ -281,8 +282,10 @@ a. **Three "Synthetic H3 VRAM-test" LoRAs** (`c1b22527…`, `ef528a6a…`, `23b9
    project's jobs and other rows with it (before that fix it left them as orphans). The LoRA files at
    `/mnt/a/MovieMakerTests/2026-12-07/synthetic_loras` and the test storage files are not app storage; leave them
    unless Sid says otherwise.
-b. **Orphan SIERRA2 row `5d2c50b6`**: its file `SIERRA2.safetensors` was renamed to `T-WHITEY.safetensors`, which has
-   its own row (`6a7f55ff`). Sid asked for more information before deciding.
+b. ~~**Orphan SIERRA2 row `5d2c50b6`**~~ Resolved December 9: unlinked from the library Sierra and soft deleted
+   through the app (its file had been renamed to `T-WHITEY.safetensors`, which has its own row `6a7f55ff`). SIERRA
+   (`d9a3c44b`, the only Sierra LoRA on A: or E:) is now the library Sierra's keeper, set through the app; it is the
+   LoRA the trailer's Sierra used on December 7.
 c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored by a git push).
 
 ---
