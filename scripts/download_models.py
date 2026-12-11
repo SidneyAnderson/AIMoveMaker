@@ -292,6 +292,38 @@ def run_download(cli: list[str], model: Model, target: Path) -> bool:
     return True
 
 
+# MiniMax-H3-Image NVFP4 conversion: its 66 GB bf16 transformer, quantized the same way as the H3 video transformer.
+# The text encoder is H3's (text_encoder-modelopt-nvfp4 above), so H3-Image needs the H3 download too.
+H3_IMAGE_CONVERSION = ("transformer_diffusers", "MiniMaxH3ImageTransformer2DModel", "image_transformer-modelopt-nvfp4")
+
+
+def h3_image_convert(root: Path, env_file: dict[str, str], dry_run: bool) -> None:
+    image_root = Path(resolve_setting("IMAGE_MODEL_ROOT", "models/image", env_file, root)[0])
+    src = image_root / "MiniMax-H3-Image"
+    conv_dir = Path(resolve_setting("H3_CONVERTED_DIR", "models/h3-converted", env_file, root)[0])
+    py = root / ".venvs" / "import" / "bin" / "python"
+    sub, cls, out_name = H3_IMAGE_CONVERSION
+    out = conv_dir / out_name
+    print("")
+    print("MiniMax-H3-Image NVFP4 conversion (transformer) into", out)
+    if (out / "modelopt_nvfp4.pth").exists():
+        print(f"  {out_name}: already converted")
+        return
+    if not (src / sub / "config.json").exists():
+        print(f"  {out_name}: skipped, {src / sub} is missing (H3-Image not downloaded)")
+        return
+    cmd = [str(py), str(root / "phase0" / "modelopt_convert.py"), "--model-dir", str(src),
+           "--subfolder", sub, "--cls", cls, "--out", str(out)]
+    if dry_run:
+        print("  + " + " ".join(cmd))
+        return
+    if not py.exists():
+        print(f"  {out_name}: skipped, the import venv is missing ({py})")
+        return
+    proc = subprocess.run(cmd, cwd=str(root))
+    print(f"  {out_name}: {'converted' if proc.returncode == 0 else 'FAILED (see output above)'}")
+
+
 def h3_convert(root: Path, env_file: dict[str, str], dry_run: bool) -> None:
     h3_dir = Path(resolve_setting("H3_MODEL_DIR", "models/h3", env_file, root)[0])
     conv_dir = Path(resolve_setting("H3_CONVERTED_DIR", "models/h3-converted", env_file, root)[0])
@@ -327,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=str(REPO_ROOT), help="clone root (default: this repository)")
     ap.add_argument("--models", default="all", help="all | none | comma list of: " + ", ".join(BY_KEY))
     ap.add_argument("--dry-run", action="store_true", help="print the plan and commands; download nothing")
-    ap.add_argument("--skip-h3-convert", action="store_true", help="do not convert the H3 quality base to NVFP4")
+    ap.add_argument("--skip-h3-convert", action="store_true", help="do not convert the H3 quality base or the H3-Image transformer to NVFP4")
     ap.add_argument("--ignore-disk-check", action="store_true", help="download even if free space looks too small")
     args = ap.parse_args(argv)
 
@@ -387,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.skip_h3_convert and any(r["model"].key == "h3" for r in rows):
         h3_convert(root, env_file, args.dry_run)
+    if not args.skip_h3_convert and any(r["model"].key == "h3-image" for r in rows):
+        h3_image_convert(root, env_file, args.dry_run)
     print("")
     if skipped:
         print("  Skipped (gated): " + ", ".join(skipped))

@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from backend.config import get_settings
-from backend.image_registry import RUNTIME_NOT_WIRED, explicit_image_ok, gates_pass, seed_image_registry
+from backend.image_registry import explicit_image_ok, gates_pass, runtime_ready, seed_image_registry
 from backend.models.model_registry import ModelRegistry
 from backend.tests.conftest import act_as, make_user
 
@@ -78,12 +78,25 @@ async def test_imported_plate_keyframe_uses_the_live_t2i_default(client, db_sess
     assert kf["model_id"] == zimage.id
 
 
-def test_unwired_image_runtime_is_never_offered():
+def test_h3_image_is_offered_only_once_its_checkpoints_are_converted(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend import image_registry
+
+    conv = tmp_path / "converted"
+    settings = SimpleNamespace(H3_CONVERTED_DIR=str(conv))
+    monkeypatch.setattr(image_registry, "get_settings", lambda: settings)
     row = ModelRegistry(machine_key="minimax_h3_image", name="minimax_h3_image", display_name="MiniMax-H3-Image",
                         type="image", architecture="h3", storage_path="/x", is_active=True, fits_target_vram=True,
                         license_authorization_status="recorded", image_role="t2i")
-    assert "minimax_h3_image" in RUNTIME_NOT_WIRED
+    assert runtime_ready("minimax_h3_image") is False
     assert explicit_image_ok(row) is False and gates_pass(row) is False
+    for name in ("image_transformer-modelopt-nvfp4", "text_encoder-modelopt-nvfp4"):
+        (conv / name).mkdir(parents=True)
+        (conv / name / "modelopt_nvfp4.pth").write_bytes(b"x")
+    assert runtime_ready("minimax_h3_image") is True
+    assert explicit_image_ok(row) is True and gates_pass(row) is True
+    assert runtime_ready("z_image_turbo") is True  # other models need no conversion
 
 
 @pytest.mark.asyncio

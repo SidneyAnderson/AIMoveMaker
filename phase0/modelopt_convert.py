@@ -34,7 +34,9 @@ KEEP_BF16 = ["*embedder*", "*modulation*", "*norm_out*", "*proj_out*", "*x_embed
 # parameters (26 GB at bf16, measured 2026-11-29); kept at bf16 the converted transformer is 37.5 GB and
 # cannot sit on a 32 GB card. The on-the-fly torchao NVFP4 runs that produced the owner's preferred H3
 # clips quantized them too.
-QUANTIZE_ANYWAY = {"MiniMaxH3Transformer3DModel": ["*adaln*"]}
+# MiniMax-H3-Image runs the same 33.1 B transformer (13.0 B of it in AdaLN projections, counted 2026-12-11), so it
+# gets the same treatment. Its per-step output heads (pdd_proj_out) stay bf16 through "*proj_out*".
+QUANTIZE_ANYWAY = {"MiniMaxH3Transformer3DModel": ["*adaln*"], "MiniMaxH3ImageTransformer2DModel": ["*adaln*"]}
 
 
 def keep_patterns(cls_name: str):

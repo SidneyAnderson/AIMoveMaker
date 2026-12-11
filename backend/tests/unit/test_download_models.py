@@ -147,3 +147,25 @@ def test_install_dry_run_model_options(clone):
     assert "Model downloads skipped" in none and not re.search(rf"\+ {HF} download", none)
     some = subprocess.run([*base, "--models", "kokoro"], capture_output=True, text=True, timeout=60).stdout
     assert re.search(rf"\+ {HF} download hexgrad/Kokoro-82M ", some) and "MiniMaxAI/MiniMax-H3 --local-dir" not in some
+
+
+def test_h3_image_transformer_is_converted_after_its_download(clone):
+    # Not downloaded yet: the convert step says so instead of failing.
+    out = run_dl(clone, "--dry-run", "--models", "h3-image")
+    assert out.returncode == 0, out.stderr
+    assert "image_transformer-modelopt-nvfp4: skipped" in out.stdout
+    src = clone / "models" / "image" / "MiniMax-H3-Image" / "transformer_diffusers"
+    src.mkdir(parents=True)
+    (src / "config.json").write_text("{}")
+    out = run_dl(clone, "--dry-run", "--models", "h3-image")
+    assert re.search(r"modelopt_convert\.py --model-dir \S+/models/image/MiniMax-H3-Image --subfolder "
+                     r"transformer_diffusers --cls MiniMaxH3ImageTransformer2DModel --out "
+                     r"\S+/models/h3-converted/image_transformer-modelopt-nvfp4", out.stdout), out.stdout
+    assert "modelopt_convert.py" not in run_dl(clone, "--dry-run", "--models", "h3-image", "--skip-h3-convert").stdout
+
+
+def test_converter_quantizes_the_h3_image_adaln_like_the_video_transformer():
+    spec = importlib.util.spec_from_file_location("modelopt_convert", ROOT / "phase0" / "modelopt_convert.py")
+    conv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conv)
+    assert conv.QUANTIZE_ANYWAY["MiniMaxH3ImageTransformer2DModel"] == conv.QUANTIZE_ANYWAY["MiniMaxH3Transformer3DModel"]
