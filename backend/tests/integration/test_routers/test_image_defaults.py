@@ -46,9 +46,10 @@ async def test_image_pack_measurements(db_session, tmp_path, monkeypatch):
     raw = await _row(db_session, "krea_2_raw")
     assert (krea.is_active, krea.fits_target_vram, krea.peak_vram_gb) == (True, True, 27.13)
     assert krea.license_authorization_status == "required_missing"  # IMG-10 acknowledgement pending
-    # The November torchao run (fail_vram, 30.71 GB) measured a different runtime. The ModelOpt NVFP4 runtime waits
-    # for its own Phase 0 result, so the row is pending, not failed (AGENTS.md rule 8).
-    assert (h3i.fits_target_vram, h3i.peak_vram_gb, h3i.phase0_result) == (False, None, None)
+    # The November torchao run (fail_vram, 30.71 GB) measured a different runtime. The row reads the ModelOpt NVFP4
+    # runtime's own result (phase0/h3_image_fit.py, December 11, 2026: pass, 21.37 GB at 16 MP).
+    assert (h3i.fits_target_vram, h3i.peak_vram_gb, h3i.phase0_result) == (
+        True, 21.37, "minimax_h3_image__modelopt_nvfp4__te_modelopt_nvfp4.json")
     assert raw.is_active is False  # not downloaded
 
 

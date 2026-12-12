@@ -103,6 +103,11 @@ def main(argv=None) -> int:
                 except torch.cuda.OutOfMemoryError as exc:
                     out, err = None, f"OutOfMemoryError at {w}x{h}: {str(exc).splitlines()[0]}"
             peaks = probe.report()
+            # The model manager resets torch's peak counters at every stage, so the probe's own peak covers only
+            # the last stage. The render's peak is the largest stage peak (out.peak_*); the probe still supplies
+            # min_free_gb, overflow and the shared-card check.
+            for k in ("peak_vram_gb", "peak_reserved_gb", "peak_allocated_gb"):
+                peaks.pop(k, None)
             row = {"size": f"{w}x{h}", "edit": edit, **peaks}
             if out is None:
                 row.update(status="fail_vram", error=redact(err))
@@ -111,8 +116,10 @@ def main(argv=None) -> int:
                 sample = SAMPLES_DIR / f"minimax_h3_image_modelopt_{'edit_' if edit else ''}{w}x{h}.png"
                 out.image.save(sample)
                 first_sample = first_sample or sample
-                fit = peaks["peak_reserved_gb"] <= VRAM_PASS_LINE_GB and not peaks["card_overflowed"]
-                row.update(status="pass" if fit else "fail_vram", seconds=out.seconds,
+                fit = out.peak_reserved_gb <= VRAM_PASS_LINE_GB and not peaks["card_overflowed"]
+                row.update(peak_vram_gb=out.peak_reserved_gb, peak_reserved_gb=out.peak_reserved_gb,
+                           peak_allocated_gb=out.peak_allocated_gb, stages=out.stages,
+                           status="pass" if fit else "fail_vram", seconds=out.seconds,
                            canvas=f"{out.canvas[0]}x{out.canvas[1]}", placements=out.placements,
                            sample_path=str(sample.relative_to(RESULTS_DIR.parent)))
                 if not fit and status == "pass":

@@ -48,12 +48,14 @@ TEXT_ENCODER_CKPT = "text_encoder-modelopt-nvfp4"
 ENCODE_BLOCKS = {"before_encode", "text_encoder"}   # stage 1; the rest (VAE encode, denoise, decode) is stage 2
 STEPS = 6                              # fixed by the checkpoint (one PDD output head per step)
 VENDOR_MIN_GENERATION_AREA = 2048 * 2048
-# VRAM left free for activations. Estimates until the Phase 0 run of this runtime measures them (AGENTS.md rule 8):
-# text encode as for an H3 FL2VA prompt (4 GB) plus 2 GB per reference, like the H3 Ref2VA lean encode; denoise and
-# decode at a 4 MP canvas, scaled by canvas area.
+# VRAM left free for activations. Text encode: as for an H3 FL2VA prompt (4 GB) plus 2 GB per reference, like the
+# H3 Ref2VA lean encode (measured December 11, 2026: 17.4 GiB peak text-only, 17.8 GiB with one reference, over the
+# placed encoder). Denoise and decode, measured the same day on the 5090 with row chunking: about 1 GiB above the
+# resident transformer on a 4 MP canvas, and under 3 GiB above resident weights at 16 MP (the VAE streams leaf by
+# leaf). Planned at 2 GB per 4 MP of canvas, at least twice what was measured.
 TEXT_ENCODE_HEADROOM_GB = 4.0
 TEXT_ENCODE_HEADROOM_PER_REF_GB = 2.0
-DENOISE_HEADROOM_GB_AT_4MP = 6.0
+DENOISE_HEADROOM_GB_AT_4MP = 2.0
 
 
 class H3ImageUnavailable(RuntimeError):
@@ -78,6 +80,7 @@ class ImageRenderOutput:
     peak_allocated_gb: float
     canvas: tuple[int, int]        # (width, height) the image was generated at before the resize
     placements: dict = field(default_factory=dict)
+    stages: list = field(default_factory=list)   # model-manager stage rows (GiB) of this render
 
 
 def checkpoints_from_settings(image_dir: str, settings=None) -> H3ImageCheckpoints:
@@ -245,7 +248,7 @@ class H3ImageRuntime:
         self._release_transformer()  # C16: the text encoder and the transformer are never resident together
         report_stage("encoding prompt", pct=6)
         torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
+        first_stage = len(mm.log.stages)  # each mm.stage resets torch's peak counters and records its own peak
         t0 = time.time()
         workflow = "image_conditioned" if refs else "text2image"
         inputs: dict = {"prompt": prompt, "height": height, "width": width, "min_generation_area": area}
@@ -265,7 +268,6 @@ class H3ImageRuntime:
                 self.loaded_text_encoder = False
                 gc.collect()
                 torch.cuda.empty_cache()
-        peak_res, peak_alloc = torch.cuda.max_memory_reserved(), torch.cuda.max_memory_allocated()
         report_stage("loading H3-Image transformer", pct=8)
         headroom = denoise_headroom_gb(width, height, len(refs), area)
         with mm.stage("h3_image_load_transformer", None) as tr_row:
@@ -281,12 +283,17 @@ class H3ImageRuntime:
             images = rest(**rest_kwargs, generator=torch.Generator("cpu").manual_seed(int(seed)), output="images")
             torch.cuda.synchronize()
             del rest
-        peak_res = max(peak_res, torch.cuda.max_memory_reserved())
-        peak_alloc = max(peak_alloc, torch.cuda.max_memory_allocated())
+        rows = mm.log.stages[first_stage:]
+        gib = 1024**3 / 1e9  # stage rows are in GiB; Phase 0 reports GB
+        peak_res = max((r.get("vram_peak_reserved_gb") or 0 for r in rows), default=0.0) * gib
+        peak_alloc = max((r.get("vram_peak_allocated_gb") or 0 for r in rows), default=0.0) * gib
         image = images[0] if isinstance(images, (list, tuple)) else images
         return ImageRenderOutput(image=image, seconds=round(time.time() - t0, 1),
-                                 peak_reserved_gb=round(peak_res / 1e9, 2), peak_allocated_gb=round(peak_alloc / 1e9, 2),
-                                 canvas=canvas_size(width, height, area), placements=dict(self.placements))
+                                 peak_reserved_gb=round(peak_res, 2), peak_allocated_gb=round(peak_alloc, 2),
+                                 canvas=canvas_size(width, height, area), placements=dict(self.placements),
+                                 stages=[{k: r.get(k) for k in ("stage", "wall_s", "vram_peak_reserved_gb",
+                                                                "vram_peak_allocated_gb", "ram_peak_used_gb")}
+                                         for r in rows])
 
     def unload(self) -> None:
         import torch
