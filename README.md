@@ -42,7 +42,7 @@ The v1 application, all Movie Maker phases and the v1.6 amendment are built and 
 - **Seam finishing.** Grades and transitions at the joins between shots, then a timeline render.
 - **Upscaling with RelayVSR X2.** Per shot (1080p, 1440p, 4K, 8K), as Stage-2, or for the whole timeline at export. Without the weights the app uses a plain resize and labels it as the fallback.
 - **Cloud burst on Vast.ai.** Render one shot on a rented GPU. A banner shows every paid connection with its rate and cost so far, and Terminate now destroys it.
-- **Keyframe images.** Z-Image-Turbo, Krea 2, FLUX 3 Image Klein, and FLUX.1 Dev for stills of Characters with their own FLUX LoRA, as a separate image layer, each only at its whitelisted sizes. Face detail pass and Klein item edits on a still. MiniMax-H3-Image is registered but not wired yet.
+- **Keyframe images.** Z-Image-Turbo, Krea 2, FLUX 3 Image Klein, and FLUX.1 Dev for stills of Characters with their own FLUX LoRA, as a separate image layer, each only at its whitelisted sizes. Face detail pass and Klein item edits on a still. MiniMax-H3-Image runs on NVFP4 checkpoints the installer converts and is offered once they exist; its Phase 0 measurement on this runtime is pending.
 - **Characters.** A portrait and a keeper LoRA per character. Shots that name two to five characters render on Ref2VA with their portraits; a larger cast uses FL2VA from a group still.
 - **Trailer tools.** Voice-over, music and effects tracks with a mix, timed callouts and titles, a script importer, and local text to speech.
 - **Save and load.** Projects save as they are edited, export and import as a bundle with their assets, and re-render only what changed.

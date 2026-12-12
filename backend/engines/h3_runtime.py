@@ -163,13 +163,19 @@ def install_lean_prompt_embeds() -> bool:
     """Route the H3 encode blocks through lean_qwen3vl_prompt_embeds (MM_H3_LEAN_ENCODE=0 turns it off)."""
     if os.environ.get("MM_H3_LEAN_ENCODE", "1").lower() in ("0", "false", "no"):
         return False
-    from diffusers.modular_pipelines.minimax_h3 import encoders
+    import importlib
 
-    if getattr(encoders, "_aimm_lean", False):
-        return True
-    encoders._aimm_stock_prompt_embeds = encoders.get_qwen3vl_prompt_embeds
-    encoders.get_qwen3vl_prompt_embeds = lean_qwen3vl_prompt_embeds
-    encoders._aimm_lean = True
+    # MiniMax-H3-Image keeps its own copy of the helper (same signature, same conditioning layer).
+    for package in ("minimax_h3", "minimax_h3_image"):
+        try:
+            encoders = importlib.import_module(f"diffusers.modular_pipelines.{package}.encoders")
+        except ImportError:
+            continue
+        if getattr(encoders, "_aimm_lean", False):
+            continue
+        encoders._aimm_stock_prompt_embeds = encoders.get_qwen3vl_prompt_embeds
+        encoders.get_qwen3vl_prompt_embeds = lean_qwen3vl_prompt_embeds
+        encoders._aimm_lean = True
     return True
 
 
@@ -469,10 +475,11 @@ class ChunkedH3AttnProcessor:
         return result
 
 
-def install_row_chunking(transformer, rows: int = ROW_CHUNK) -> int:
+def install_row_chunking(transformer, rows: int = ROW_CHUNK, rotary_fn=None) -> int:
     """Row-chunk the feed-forward and attention projections of every H3 block (streamed blocks are moved whole by
     BlockStreamer, so chunks do not re-copy weights; a block under leaf-level group offload is skipped). Returns the
-    number of blocks chunked; 0 when disabled (`MM_H3_ROW_CHUNK=0`)."""
+    number of blocks chunked; 0 when disabled (`MM_H3_ROW_CHUNK=0`). `rotary_fn` is the model module's rotary helper
+    (MiniMax-H3-Image keeps its own copy of the video one)."""
     if rows <= 0:
         return 0
     blocks = getattr(transformer, "transformer_blocks", None) or []
@@ -486,7 +493,7 @@ def install_row_chunking(transformer, rows: int = ROW_CHUNK) -> int:
         ff.forward = _chunked_ff_forward(ff, rows)
         proc = block.attn.processor
         if not isinstance(proc, ChunkedH3AttnProcessor):
-            block.attn.processor = ChunkedH3AttnProcessor(proc, rows)
+            block.attn.processor = ChunkedH3AttnProcessor(proc, rows, rotary_fn=rotary_fn)
         done += 1
     return done
 

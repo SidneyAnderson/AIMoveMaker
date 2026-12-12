@@ -46,7 +46,10 @@ async def test_image_pack_measurements(db_session, tmp_path, monkeypatch):
     raw = await _row(db_session, "krea_2_raw")
     assert (krea.is_active, krea.fits_target_vram, krea.peak_vram_gb) == (True, True, 27.13)
     assert krea.license_authorization_status == "required_missing"  # IMG-10 acknowledgement pending
-    assert (h3i.fits_target_vram, h3i.peak_vram_gb) == (False, 30.71)  # Phase 0 fail_vram (IMG-GATE-02)
+    # The November torchao run (fail_vram, 30.71 GB) measured a different runtime. The row reads the ModelOpt NVFP4
+    # runtime's own result (phase0/h3_image_fit.py, December 11, 2026: pass, 21.37 GB at 16 MP).
+    assert (h3i.fits_target_vram, h3i.peak_vram_gb, h3i.phase0_result) == (
+        True, 21.37, "minimax_h3_image__modelopt_nvfp4__te_modelopt_nvfp4.json")
     assert raw.is_active is False  # not downloaded
 
 
@@ -74,16 +77,17 @@ async def test_keyframe_defaults_follow_gates(client, db_session, h3_profile, tm
     picked = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox", "model_id": krea.id}))
     assert picked.json()["model_id"] == krea.id
 
-    # C15-01: H3-Image is the default only when it is active, acknowledged and fits -- and, since the NaughtyList
-    # run (December 7, 2026), only once its runtime is wired into the image worker (RUNTIME_NOT_WIRED). Until then a
-    # row that fits still must not become the default, because every job on it fails image_runtime_unavailable.
+    # C15-01: H3-Image is the default only when it is active, acknowledged and fits -- and only once the image
+    # worker can run it here: its NVFP4 transformer and H3's NVFP4 text encoder are converted (runtime_ready).
+    # Until then a row that fits still must not become the default, because every job on it would fail
+    # image_runtime_unavailable.
     h3i = await _row(db_session, "minimax_h3_image")
     h3i.fits_target_vram = True
     await db_session.commit()
     kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox"})).json()
     assert kf["model_id"] == (await _row(db_session, "z_image_turbo")).id
     from backend import image_registry
-    monkeypatch.setattr(image_registry, "RUNTIME_NOT_WIRED", frozenset())
+    monkeypatch.setattr(image_registry, "runtime_ready", lambda key, settings=None: True)
     kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "a fox"})).json()
     assert kf["model_id"] == h3i.id
 

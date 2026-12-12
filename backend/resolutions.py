@@ -68,7 +68,7 @@ _SOURCES = {
     "flux_3_image_klein": "BFL Klein reference demo SIZES, about 1 MP",
     "flux_3_image_klein_base": "BFL Klein reference demo SIZES, about 1 MP",
     "minimax_h3_image": ("MiniMaxAI/MiniMax-H3-Image model card, Sizes table: common 16 MP sizes, working range about "
-                         "4 to 20 MP. License and VRAM still gated (Phase 0 fail_vram at 1920x1088)"),
+                         "4 to 20 MP. VRAM pending the Phase 0 run of the NVFP4 runtime (phase0/h3_image_fit.py)"),
 }
 
 ASPECT_TOLERANCE = 0.03

@@ -1,0 +1,162 @@
+"""MiniMax-H3-Image runtime (IMG-05, C15-02): checkpoint checks, canvas math and the image pipeline routing.
+No GPU: the runtime is replaced by a fake where it would load weights."""
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from backend.engines import h3_image_runtime as rt_mod
+from backend.engines.h3_image_runtime import (
+    H3ImageUnavailable,
+    canvas_size,
+    checkpoints_from_settings,
+    denoise_headroom_gb,
+    text_encode_headroom_gb,
+)
+
+
+def _install(tmp_path: Path, *, image=True, h3=True, te=True, tr=True):
+    image_dir = tmp_path / "MiniMax-H3-Image"
+    h3_dir = tmp_path / "MiniMax-H3"
+    conv = tmp_path / "converted"
+    if image:
+        image_dir.mkdir(parents=True)
+        (image_dir / "modular_model_index.json").write_text('{"_class_name": "MiniMaxH3ImageModularPipeline"}')
+    if h3:
+        (h3_dir / "text_encoder").mkdir(parents=True)
+        (h3_dir / "text_encoder" / "config.json").write_text("{}")
+    for flag, name in ((te, "text_encoder-modelopt-nvfp4"), (tr, "image_transformer-modelopt-nvfp4")):
+        if flag:
+            (conv / name).mkdir(parents=True)
+            (conv / name / "modelopt_nvfp4.pth").write_bytes(b"x")
+    return str(image_dir), SimpleNamespace(H3_MODEL_DIR=str(h3_dir), H3_CONVERTED_DIR=str(conv))
+
+
+def test_checkpoints_resolve_from_the_h3_folders(tmp_path):
+    image_dir, settings = _install(tmp_path)
+    ck = checkpoints_from_settings(image_dir, settings)
+    assert ck.transformer_ckpt.endswith("image_transformer-modelopt-nvfp4/modelopt_nvfp4.pth")
+    assert ck.text_encoder_ckpt.endswith("text_encoder-modelopt-nvfp4/modelopt_nvfp4.pth")  # H3's own encoder
+    assert ck.h3_dir == settings.H3_MODEL_DIR
+
+
+def test_a_missing_conversion_names_the_installer_step(tmp_path):
+    image_dir, settings = _install(tmp_path, tr=False)
+    with pytest.raises(H3ImageUnavailable) as exc:
+        checkpoints_from_settings(image_dir, settings)
+    assert str(exc.value).startswith("image_runtime_unavailable")
+    assert "download_models.py --models h3-image" in str(exc.value)
+    image_dir, settings = _install(tmp_path / "b", h3=False, te=False)
+    msg = str(pytest.raises(H3ImageUnavailable, checkpoints_from_settings, image_dir, settings).value)
+    assert "text encoder config" in msg and "NVFP4 text encoder" in msg
+
+
+def test_small_sizes_generate_on_the_vendor_minimum_canvas():
+    # 1344x768 is generated at about 4 MP (the vendor default) and resized back by the pipeline.
+    w, h = canvas_size(1344, 768)
+    assert w % 32 == 0 and h % 32 == 0 and abs(w / h - 1344 / 768) < 0.03
+    assert 0.98 < (w * h) / (2048 * 2048) < 1.02
+    assert canvas_size(5472, 3072) == (5472, 3072)            # 16 MP is above the minimum: unchanged
+    assert canvas_size(1344, 768, min_generation_area=1024) == (1344, 768)
+
+
+def test_headroom_grows_with_canvas_area_and_references():
+    assert denoise_headroom_gb(1344, 768) == pytest.approx(denoise_headroom_gb(2048, 2048), abs=0.1)  # ~4 MP
+    assert denoise_headroom_gb(5472, 3072) > 3 * denoise_headroom_gb(2048, 2048)
+    assert denoise_headroom_gb(2048, 2048, n_refs=1) > denoise_headroom_gb(2048, 2048)
+    assert text_encode_headroom_gb(2) == text_encode_headroom_gb(0) + 4.0
+
+
+class _FakeRuntime:
+    instances: list = []
+
+    def __init__(self, ckpts):
+        self.ckpts, self.loads, self.renders, self.unloaded = ckpts, 0, [], False
+        _FakeRuntime.instances.append(self)
+
+    def load(self):
+        self.loads += 1
+        return 0.0
+
+    def render(self, prompt, *, width, height, seed, references=None, min_generation_area=None):
+        from PIL import Image
+
+        self.renders.append({"prompt": prompt, "size": (width, height), "seed": seed, "refs": references})
+        return rt_mod.ImageRenderOutput(image=Image.new("RGB", (width, height)), seconds=1.0, peak_reserved_gb=1.0,
+                                        peak_allocated_gb=1.0, canvas=canvas_size(width, height),
+                                        placements={"text_encoder": "gpu", "transformer": "gpu"})
+
+    def unload(self):
+        self.unloaded = True
+
+
+@pytest.fixture
+def h3_image_folder(tmp_path, monkeypatch):
+    from backend import model_manager
+
+    image_dir, settings = _install(tmp_path)
+    monkeypatch.setattr(rt_mod, "H3ImageRuntime", _FakeRuntime)
+    monkeypatch.setattr(rt_mod, "checkpoints_from_settings", lambda d, s=None: checkpoints_from_settings(d, settings))
+    _FakeRuntime.instances = []
+    mm = model_manager.get_model_manager()
+    mm.release_all()
+    yield image_dir
+    mm.release_all()
+
+
+def test_t2i_routes_to_the_runtime_and_keeps_it_for_the_next_candidate(h3_image_folder, tmp_path):
+    from backend.pipelines.image import ImagePipeline
+
+    pipe = ImagePipeline()
+    a = pipe.generate_t2i(h3_image_folder, "a lighthouse at dusk", width=1344, height=768, steps=6, cfg_scale=1.0,
+                          seed=7, seed_mode="fixed", output_dir=str(tmp_path / "out"))
+    b = pipe.generate_t2i(h3_image_folder, "a lighthouse at dusk", width=1344, height=768, steps=6, cfg_scale=1.0,
+                          seed=7, seed_mode="variation", variation_index=1, output_dir=str(tmp_path / "out"))
+    assert len(_FakeRuntime.instances) == 1 and _FakeRuntime.instances[0].loads == 1
+    renders = _FakeRuntime.instances[0].renders
+    assert [r["seed"] for r in renders] == [7, 8] and renders[0]["refs"] is None
+    assert (a.width, a.height, b.seed_used) == (1344, 768, 8) and Path(a.output_path).is_file()
+    assert "transformer: gpu" in pipe.placement
+    pipe.unload()
+    assert _FakeRuntime.instances[0].unloaded
+
+
+def test_i2i_sends_the_source_as_picture_1(h3_image_folder, tmp_path):
+    from PIL import Image
+
+    from backend.pipelines.image import ImagePipeline
+
+    src = tmp_path / "src.png"
+    Image.new("RGB", (640, 360)).save(src)
+    out = ImagePipeline().generate_i2i(h3_image_folder, "make <Picture 1> rainy", str(src), seed=3,
+                                       seed_mode="fixed", output_dir=str(tmp_path / "out"))
+    render = _FakeRuntime.instances[0].renders[0]
+    assert render["size"] == (640, 360) and len(render["refs"]) == 1 and (out.width, out.height) == (640, 360)
+
+
+def test_a_lora_request_fails_the_job_instead_of_rendering_without_it(h3_image_folder, tmp_path):
+    from backend.pipelines.image import ImagePipeline, LoraLoadFailed
+
+    with pytest.raises(LoraLoadFailed):
+        ImagePipeline().generate_t2i(h3_image_folder, "x", width=1344, height=768, seed=1, seed_mode="fixed",
+                                     lora_stack=[{"name": "Sierra", "storage_path": "/l.safetensors"}],
+                                     output_dir=str(tmp_path))
+    assert _FakeRuntime.instances == []  # nothing was loaded
+
+
+def test_lean_encode_patches_the_image_encoder_too(monkeypatch):
+    import sys
+    import types
+
+    from backend.engines import h3_runtime
+
+    pkgs = {}
+    for name in ("minimax_h3", "minimax_h3_image"):
+        mod = types.ModuleType(f"diffusers.modular_pipelines.{name}.encoders")
+        mod.get_qwen3vl_prompt_embeds = lambda *a, **k: "stock"
+        pkgs[name] = mod
+        monkeypatch.setitem(sys.modules, f"diffusers.modular_pipelines.{name}.encoders", mod)
+    monkeypatch.setenv("MM_H3_LEAN_ENCODE", "1")
+    assert h3_runtime.install_lean_prompt_embeds() is True
+    for mod in pkgs.values():
+        assert mod.get_qwen3vl_prompt_embeds is h3_runtime.lean_qwen3vl_prompt_embeds
