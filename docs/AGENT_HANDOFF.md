@@ -294,11 +294,13 @@ b. ~~**Orphan SIERRA2 row `5d2c50b6`**~~ Resolved December 9: unlinked from the 
    (`d9a3c44b`, the only Sierra LoRA on A: or E:) is now the library Sierra's keeper, set through the app; it is the
    LoRA the trailer's Sierra used on December 7.
 c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored by a git push).
-d. **turbo4 at 4 model evaluations.** Sid asked on December 11 for the A/B: `num_inference_steps=4` (3 evaluations,
-   today's setting) against 5 (4 evaluations), same seed, FL2VA and Ref2VA. The harness is ready; it waits for a free
-   GPU (the PlanRoom voice service, `wsl_voice.py`, held about 9.5 GB that day). Sid judges the clips.
-e. **MiniMax-H3-Image measurement.** After PR #54 and the conversion, run `phase0/h3_image_fit.py` on a clear card,
-   reseed, and let Sid judge the samples. Until then the row is pending and is offered only if both checkpoints exist.
+d. ~~**turbo4 at 4 model evaluations**~~ Decided December 13: turbo4 now runs `num_inference_steps=5` (4 model
+   evaluations; `H3_VARIANT_DEFAULT_STEPS` in `backend/core_video.py`). In the same-seed A/B of December 11, 3
+   evaluations doubled a bottle in FL2VA and let Ref2VA faces drift; 4 stayed clean for about 0.2 GB more peak VRAM
+   (24.64 GB FL2VA, 28.09 GB Ref2VA at 1344x768). turbo8 and quality are unchanged.
+e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed December 13): Phase 0 pass, 19.84 GB
+   at 1344x768, 21.37 GB at 16 MP, 20.77 GB for an edit. It is now the default for stills with no named Character.
+   No in-app H3-Image job has run yet.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 
@@ -313,11 +315,9 @@ f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #
 - ~~Hugging Face description fetch is not wired~~ Done December 9: imports accept `source` `huggingface`
   (v1.6 Section C18); the model card feeds the description.
 - ~~PRD docs: IMPORT-09~~ Amended by v1.6 Section C17-04 (December 8).
-- turbo4 renders report 3 steps: **this is correct, not a display bug.** In the installed Diffusers,
-  `MiniMaxH3Scheduler.set_timesteps(n)` builds `n` sigma points including the terminal 0, so `num_inference_steps=4`
-  runs 3 model evaluations (`timesteps = 1 - sigmas[:-1]`), and turbo8 runs 7. Whether MiniMax's 4-step turbo LoRA
-  was meant for 4 evaluations (`num_inference_steps=5`) is a quality question for Sid; the render settings were not
-  changed.
+- ~~turbo4 renders report 3 steps~~ Correct, not a display bug: `MiniMaxH3Scheduler.set_timesteps(n)` builds `n`
+  sigma points including the terminal 0, so a render makes `n - 1` model evaluations. Since December 13 turbo4
+  runs 5 (4 evaluations, item 7d); turbo8 runs 7.
 - ~~The import safety gate shows no progress~~ Fixed December 8: the gate reports "Safety gate: test load", "test
   render" with the denoise step counter (70 to 95 percent) and "checking the render", with a heartbeat, and the
   Library import list shows the job's progress bar.

@@ -44,7 +44,7 @@ def test_generate_routes_to_fl2va(gates):
     gates("pass")
     h3 = get_adapter("minimax_h3")
     t = h3.plan(CoreOperation.generate_shot, _req())
-    assert (t.tool_id, t.native, t.mode, t.partition, t.steps) == ("h3.fl2va.t2va", True, "t2va", "fl2va", 4)
+    assert (t.tool_id, t.native, t.mode, t.partition, t.steps) == ("h3.fl2va.t2va", True, "t2va", "fl2va", 5)
     t = h3.plan(CoreOperation.generate_shot, _req(first_frame_asset_id="a"))
     assert (t.mode, t.native) == ("fl2va", True)
 
