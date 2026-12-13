@@ -228,9 +228,8 @@ class ImagePipeline:
         self._modular = False
 
         if family == "h3_image":
-            raise RuntimeError(
-                "image_runtime_unavailable: MiniMax-H3-Image is registered but its local runtime is not wired "
-                "into the image worker yet (Phase 0 recorded fail_vram at 1920x1088).")
+            # generate_t2i and generate_i2i route H3-Image to h3_image_render before reaching here.
+            raise RuntimeError(f"image_runtime_unavailable: MiniMax-H3-Image does not support {mode}")
         if family in ("flux3_modular", "flux", "zimage", "krea2") and not controlnet_path:
             self._load_family(model_path, family, mode, dtype)
             return
@@ -499,6 +498,47 @@ class ImagePipeline:
         return self._flux_denoise(pipe, width=width, height=height, steps=steps, guidance=guidance, seed=seed,
                                   lora_stack=lora_stack, output_dir=output_dir, progress_callback=progress_callback)
 
+    def h3_image_render(self, model_path: str, prompt: str, *, width: int, height: int, seed: int,
+                        lora_stack: list[dict] | None, output_dir: str,
+                        references: list | None = None) -> "ImageGenResult":
+        """MiniMax-H3-Image (backend/engines/h3_image_runtime.py): NVFP4 text encoder, released before the NVFP4
+        transformer loads; six fixed steps, guidance baked in. The small components (VAE, tokenizer, processor,
+        scheduler) stay resident between a job's candidates. No user LoRAs on this model yet: a request with one
+        fails the job (C3-03) rather than rendering without it."""
+        from backend.engines.h3_image_runtime import H3ImageRuntime, checkpoints_from_settings
+        from backend.model_manager import get_model_manager
+
+        if lora_stack:
+            label = str(lora_stack[0].get("name") or lora_stack[0].get("lora_id") or "LoRA")
+            raise LoraLoadFailed(label, RuntimeError("MiniMax-H3-Image does not load user LoRAs"))
+        ckpts = checkpoints_from_settings(model_path)
+        mm = get_model_manager()
+        key = ("h3_image", model_path)
+        if mm.resident_key() != key:
+            self.unload()
+
+        def loader():
+            report_stage("loading MiniMax-H3-Image")
+            rt = H3ImageRuntime(ckpts)
+            rt.load()
+            return rt
+
+        rt = mm.acquire(key, loader, release=lambda r: r.unload())
+        self._pipe, self._family, self._modular, self._is_flux = None, "h3_image", True, False
+        self._current_model_path = None
+        out = rt.render(prompt, width=width, height=height, seed=seed, references=references)
+        self.placement = ", ".join(f"{k}: {v}" for k, v in sorted(out.placements.items())) or "gpu"
+        image = out.image
+        if image.size != (width, height):  # the pipeline returns the requested size; guard a rounding drift
+            from PIL import Image
+
+            image = image.resize((width, height), Image.LANCZOS)
+        os.makedirs(output_dir, exist_ok=True)
+        output_path = os.path.join(output_dir, f"{uuid.uuid4()}.png")
+        image.save(output_path)
+        return ImageGenResult(output_path=output_path, width=width, height=height, seed_used=seed,
+                              file_size_bytes=os.path.getsize(output_path))
+
     def _load_loras(self, lora_stack: list[dict]):
         """Load this job's LoRAs as named adapters. Never fuse them onto a warm pipeline (C3-01).
 
@@ -579,6 +619,10 @@ class ImagePipeline:
         """Text-to-Image generation."""
         import torch
 
+        if model_family(model_path) == "h3_image" and not controlnet_path:
+            actual_seed = _resolve_seed(seed, seed_mode, kwargs.pop("variation_index", 0))
+            return self.h3_image_render(model_path, positive_prompt, width=width, height=height, seed=actual_seed,
+                                        lora_stack=lora_stack, output_dir=output_dir)
         if model_family(model_path) == "flux" and not controlnet_path:
             actual_seed = _resolve_seed(seed, seed_mode, kwargs.pop("variation_index", 0))
             guidance = kwargs.pop("guidance_scale", None)
@@ -683,6 +727,15 @@ class ImagePipeline:
         import torch
         from PIL import Image
 
+        if model_family(model_path) == "h3_image":
+            # An H3-Image edit: the source is <Picture 1> of the prompt. There is no strength; the edit keeps what
+            # the prompt does not change. The output size is the requested one, else the source's.
+            source = Image.open(source_image_path).convert("RGB")
+            return self.h3_image_render(model_path, positive_prompt,
+                                        width=int(kwargs.get("width") or source.width),
+                                        height=int(kwargs.get("height") or source.height),
+                                        seed=_resolve_seed(seed, seed_mode), lora_stack=lora_stack,
+                                        output_dir=output_dir, references=[source])
         self._load_pipeline(model_path, "i2i", precision, use_xformers)
         self._load_loras(lora_stack or [])
         try:

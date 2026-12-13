@@ -55,7 +55,7 @@ IMAGE_MODEL_PACK = [
      "gate": "acknowledge", "phase0": None, "base_model": "Flux.3 Klein-base"},
     {"machine_key": H3_IMAGE, "display_name": "MiniMax-H3-Image", "image_role": "both", "folder": "MiniMax-H3-Image",
      "hf_repo_id": "MiniMaxAI/MiniMax-H3-Image", "license": "MiniMax-H3-Image Community License",
-     "gate": "minimax", "phase0": "minimax_h3_image__nvfp4.json", "base_model": "MiniMax H3 Image"},
+     "gate": "minimax", "phase0": "minimax_h3_image__modelopt_nvfp4__te_modelopt_nvfp4.json", "base_model": "MiniMax H3 Image"},
     # v1.6 C1. Not a global default. Inactive until a local Diffusers folder is configured. License is
     # Admin-acknowledged per deployment (the owner accepted it on December 6, 2026; the row still starts
     # required_missing until that acknowledgement is recorded in this install).
@@ -136,21 +136,29 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
     return counts
 
 
-# Registered image models whose local runtime the image worker does not run yet (pipelines/image.py raises
-# image_runtime_unavailable). They are not offered as an explicit pick or a default until wired.
-RUNTIME_NOT_WIRED = frozenset({"minimax_h3_image"})
+def runtime_ready(machine_key: str, settings=None) -> bool:
+    """Whether the image worker can run this model on this install. MiniMax-H3-Image runs on NVFP4 checkpoints the
+    installer converts (its transformer, and H3's text encoder); until both exist every job on it would fail
+    image_runtime_unavailable, so it is not offered as a pick or a default."""
+    if machine_key != H3_IMAGE:
+        return True
+    from backend.engines.h3_image_runtime import IMAGE_TRANSFORMER_CKPT, TEXT_ENCODER_CKPT
+
+    conv = (settings or get_settings()).H3_CONVERTED_DIR
+    return bool(conv) and all((Path(conv) / name / "modelopt_nvfp4.pth").is_file()
+                              for name in (IMAGE_TRANSFORMER_CKPT, TEXT_ENCODER_CKPT))
 
 
 def gates_pass(row: ModelRegistry | None) -> bool:
-    return bool(row) and row.machine_key not in RUNTIME_NOT_WIRED and row.is_active and row.type == "image" \
-        and row.fits_target_vram and row.license_authorization_status != "required_missing"
+    return bool(row) and row.is_active and row.type == "image" and row.fits_target_vram \
+        and row.license_authorization_status != "required_missing" and runtime_ready(row.machine_key)
 
 
 def explicit_image_ok(row: ModelRegistry | None) -> bool:
     """An explicit pick. Unmeasured rows are allowed (the job warns). A measured fail_vram row is not."""
     if not row or not row.is_active or row.type != "image" or row.image_role == "training_base":
         return False
-    if row.machine_key in RUNTIME_NOT_WIRED:
+    if not runtime_ready(row.machine_key):
         return False
     if row.license_authorization_status == "required_missing":
         return False
