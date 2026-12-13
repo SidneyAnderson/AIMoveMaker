@@ -1,4 +1,4 @@
-# Movie Maker: agent handoff (December 8, 2026)
+# Movie Maker: agent handoff (December 8, 2026; updated December 11)
 
 This file lets another AI agent or developer pick up testing and development of Movie Maker (repo
 [SidneyAnderson/AIMoveMaker](https://github.com/SidneyAnderson/AIMoveMaker)) where the last session stopped.
@@ -186,18 +186,29 @@ It downloads **15 Hugging Face repos, about 552 GB**:
 - **Data and DB:** `/home/sid/aimm-data` (SQLite DB `/home/sid/aimm-data/aimm.db`); DB backups in
   `/home/sid/aimm-data/backups/` (for example `aimm.db.before-card-rating-20261208-145759`).
 - **Environments:** the clone's `.venvs` is a symlink to `/home/sid/aimm-env/.venvs`.
-- **Restart:** `bash /tmp/nl_start_app.sh --restart` (the script is not executable). It runs `./start.sh --stop`,
-  then `./start.sh --api`, with `MM_SYSTEM_RAM_BUDGET_FRACTION=0.5 MM_SINGLE_USER=true`.
+- **Start or restart:** `~/nl_start_app.sh` (or `~/nl_start_app.sh --restart`). It runs `./start.sh --stop` when
+  restarting, then `./start.sh --api` detached, with `MM_SYSTEM_RAM_BUDGET_FRACTION=0.5 MM_SINGLE_USER=true`, and
+  waits for `/api/health`. It lived in `/tmp` until December 11, when a WSL restart wiped it.
 - **MesaAI `.env` overrides** (absolute paths, so clone-relative defaults do not apply there):
   - `LIBRARY_STORAGE_DIR=/mnt/a/models/AIMoveMaker/library/models` (moved from D: on December 8)
   - `IMPORT_QUANT_PYTHON=/home/sid/aimm-worktrees/nl-trailer/.venvs/import/bin/python` (moved off D: on December 8)
-  - `LIBRARY_ALLOWED_ROOTS` still contains a D: entry, `/mnt/d/AI_Projects/AIMoveMaker/library` (left as is)
+  - `LIBRARY_ALLOWED_ROOTS=/mnt/a/CodeModels/models,/mnt/a/models/AIMoveMaker/library` (the D: entry was removed
+    on December 11)
   - H3 and FLUX.1 Dev weights on the WSL ext4 disk since December 9 (reading them from `/mnt/a` over 9p cost about
     170 s per H3 render; `PRD/results/H3_Render_Time_2026-12-09.md`):
     `H3_MODEL_DIR=/home/sid/aimm-models/MiniMax-H3` (official layout without its unused bf16 text encoder and
     transformer weights), `H3_CONVERTED_DIR=/home/sid/aimm-models/converted/MiniMax-H3`,
     `FLUX1_DEV_DIR=/home/sid/aimm-models/FLUX.1-dev`. The originals stay on `/mnt/a/CodeModels/models`. A new or
     re-converted H3 checkpoint goes to `/home/sid/aimm-models/converted/MiniMax-H3`, then `python -m backend.seed`.
+  - Since December 11 the image models, audio tools and upscaler are on ext4 too: `IMAGE_MODEL_ROOT=/home/sid/aimm-models`
+    (MiniMax-H3-Image, Krea-2-Turbo, Z-Image-Turbo, flux-3-image-klein), `AUDIO_MODEL_ROOT=/home/sid/aimm-models/audio`,
+    `UPSCALER_MODEL_DIR=/home/sid/aimm-models/upscalers/RelayVSR_X2`. Copies of `/mnt/a/CodeModels/models`, checked by
+    bytes and file count. LoRAs (`FLUX_LORA_ROOT`, about 90 MB each) and `LIBRARY_STORAGE_DIR` stay on `/mnt/a`: their
+    registry rows hold absolute paths and the gain is under a second per load.
+  - The H3-Image NVFP4 transformer (PR #54) converts to `/home/sid/aimm-models/converted/MiniMax-H3/image_transformer-modelopt-nvfp4`.
+- **After a WSL restart the app does not start by itself.** Redis comes back as a service; the API and workers do
+  not. On December 11 the app had been down since the VM restarted on December 10; `~/nl_start_app.sh` brings it
+  back.
   - Still on `/mnt/a`: `IMAGE_MODEL_ROOT`, `AUDIO_MODEL_ROOT`, `UPSCALER_MODEL_DIR`,
     `FLUX_LORA_ROOT=/mnt/a/AIModelsProd/loras/FLUX`, and the library. `STORAGE_BASE_PATH=/home/sid/aimm-data/storage`.
 
@@ -209,7 +220,7 @@ It downloads **15 Hugging Face repos, about 552 GB**:
 3. `git fetch origin && git reset --hard origin/main && git log --oneline -1`
 4. `venv/bin/python -m alembic upgrade head` and `venv/bin/python -m alembic current` (expect `c9e5a2b7d3f1`).
 5. `(cd frontend && npm run build)`
-6. `bash /tmp/nl_start_app.sh --restart`
+6. `~/nl_start_app.sh --restart`
 7. Health: `curl -s http://127.0.0.1:8000/api/health` (expect `"status":"ok"`), and confirm ComfyUI on 8188 is
    still listening (`ss -ltn | grep :8188`) and untouched.
 
@@ -272,21 +283,24 @@ user. The startup backfill re-rates imported rows whose source is `default`, `ci
 
 ## 7. Open items waiting on Sid
 
-Updated December 8, 2026 (evening).
+Updated December 11, 2026.
 
-a. **Three "Synthetic H3 VRAM-test" LoRAs** (`c1b22527…`, `ef528a6a…`, `23b9379d…`). Sid decided: delete the draft
-   test project **"v1.6 GPU test run 2026-12-06"** (`388d6f47…`) if it is no longer valid, then the three LoRAs. Its
-   four stale jobs were cancelled through the app on December 8 (DB backup
-   `aimm.db.before-stale-job-cancel-20261208-153211`). Nothing in the other projects uses its 54 assets (61 MB, under
-   `/mnt/a/MovieMakerTests/2026-12-06/storage`). Project delete is done after the deploy of the fix that removes a
-   project's jobs and other rows with it (before that fix it left them as orphans). The LoRA files at
-   `/mnt/a/MovieMakerTests/2026-12-07/synthetic_loras` and the test storage files are not app storage; leave them
-   unless Sid says otherwise.
+a. ~~**Three "Synthetic H3 VRAM-test" LoRAs** and the test project "v1.6 GPU test run 2026-12-06"~~ Resolved
+   December 8: the project was deleted and the three LoRAs (`c1b22527…`, `ef528a6a…`, `23b9379d…`) soft deleted
+   through the app (checked December 11). Their files under `/mnt/a/MovieMakerTests` are test files, not app storage,
+   and stay.
 b. ~~**Orphan SIERRA2 row `5d2c50b6`**~~ Resolved December 9: unlinked from the library Sierra and soft deleted
    through the app (its file had been renamed to `T-WHITEY.safetensors`, which has its own row `6a7f55ff`). SIERRA
    (`d9a3c44b`, the only Sierra LoRA on A: or E:) is now the library Sierra's keeper, set through the app; it is the
    LoRA the trailer's Sierra used on December 7.
 c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored by a git push).
+d. **turbo4 at 4 model evaluations.** Sid asked on December 11 for the A/B: `num_inference_steps=4` (3 evaluations,
+   today's setting) against 5 (4 evaluations), same seed, FL2VA and Ref2VA. The harness is ready; it waits for a free
+   GPU (the PlanRoom voice service, `wsl_voice.py`, held about 9.5 GB that day). Sid judges the clips.
+e. **MiniMax-H3-Image measurement.** After PR #54 and the conversion, run `phase0/h3_image_fit.py` on a clear card,
+   reseed, and let Sid judge the samples. Until then the row is pending and is offered only if both checkpoints exist.
+f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
+   LoRA import is planned.
 
 ---
 
@@ -295,7 +309,7 @@ c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored b
 - ~~4 stale `video_generation` jobs from December 7~~ Cancelled through the app on December 8. All four belonged to
   the test project in 7a. Project delete now refuses a project with queued or running jobs (409
   `project_has_active_jobs`) and removes its jobs, characters, overlays, mix and prompt history.
-- The D: entry in MesaAI's `LIBRARY_ALLOWED_ROOTS` (`/mnt/d/AI_Projects/AIMoveMaker/library`).
+- ~~The D: entry in MesaAI's `LIBRARY_ALLOWED_ROOTS`~~ Removed December 11.
 - ~~Hugging Face description fetch is not wired~~ Done December 9: imports accept `source` `huggingface`
   (v1.6 Section C18); the model card feeds the description.
 - ~~PRD docs: IMPORT-09~~ Amended by v1.6 Section C17-04 (December 8).
@@ -307,10 +321,13 @@ c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored b
 - ~~The import safety gate shows no progress~~ Fixed December 8: the gate reports "Safety gate: test load", "test
   render" with the denoise step counter (70 to 95 percent) and "checking the render", with a heartbeat, and the
   Library import list shows the job's progress bar.
-- The NSFW blur is client-side only: `GET /api/loras/{id}/preview` always returns the original image. Fine for a
-  single-user app; revisit if that ever matters.
-- The `.docx` copies of the v1.5 and v1.6 addenda predate the December 8 text (v1.5 B7-05 and B13, v1.6 C17); the
-  `.md` files are current. Regenerate them where pandoc is available.
+- The NSFW blur is client-side only: `GET /api/loras/{id}/preview` always returns the original image. Sid
+  confirmed on December 11 that this is fine.
+- ~~The `.docx` copies of the v1.5 and v1.6 addenda predate the December 8 text~~ Regenerated December 11 with
+  pandoc 3.9 from the `.md` files, using the old `.docx` as the style reference.
+- Image edit research (December 11, `PRD/results/Image_Edit_Options_2026-12-11.md`): Ideogram 4.6 dev is not
+  adopted; Krea 2 stays the Route A target, still blocked on Diffusers PR #14370; H3-Image is a candidate identity
+  route once measured.
 
 ---
 
@@ -319,7 +336,7 @@ c. ~~`scripts/install.sh` is mode 100644~~ Fixed December 8 (exec bit restored b
 ### Suggested next steps
 
 1. Confirm `git log -1` on `main` (it was `6e0697c` when this was written) and that CI is green.
-2. Get Sid's decisions on 7a (synthetic LoRAs / test project), 7b (SIERRA2 row) and 7c (exec bit).
+2. Check section 7 for what still waits on Sid (7d and 7e need the GPU).
 3. Pick backlog items; do each as a branch + PR, push without `scripts/install.sh`, wait for CI on `mesaai-aimm`,
    squash-merge when green, then deploy on MesaAI with Sid's approval (section 4).
 4. Keep notes in a `NOTES.md` in your work folder so an interrupted run can resume.
