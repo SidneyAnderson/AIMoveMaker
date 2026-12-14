@@ -54,3 +54,25 @@ def test_c15_plates_prefer_minimax_h3_image_and_characters_keep_flux():
     assert (plate["width"], plate["height"]) == (5472, 3072)  # nearest whitelisted 16:9, downscaled to the canvas
     zimage = plan_plate_or_edit(is_edit=False, canvas_w=1344, canvas_h=768, machine_key="z_image_turbo")
     assert (zimage["width"], zimage["height"]) == (1536, 864)
+
+
+def test_the_apps_own_processes_are_not_foreign(tmp_path, monkeypatch):
+    """December 13, 2026: on WSL 2 the API's CUDA context (hidden memory) failed image jobs as gpu_busy_external."""
+    import os
+
+    from backend.gpu_preflight import app_pids
+
+    here = tmp_path / "clone"
+    here.mkdir()
+    elsewhere = tmp_path / "other"
+    elsewhere.mkdir()
+    proc = tmp_path / "proc"
+    for pid, cmd, cwd in ((11, "python uvicorn backend.main:app --port 8000", here),
+                          (12, "python -m celery -A backend.celery_app worker -Q gpu_audio", here),
+                          (13, "python main.py --listen 8188", here),
+                          (14, "python uvicorn backend.main:app", elsewhere)):
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "cmdline").write_bytes(cmd.replace(" ", "\0").encode())
+        os.symlink(cwd, proc / str(pid) / "cwd")
+    monkeypatch.chdir(here)
+    assert app_pids([11, 12, 13, 14, 15], proc_root=str(proc)) == {11, 12}

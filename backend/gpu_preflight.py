@@ -100,6 +100,29 @@ def query_compute_apps(runner=None) -> list[GpuApp]:
     return parse_compute_apps(runner() or "")
 
 
+def app_pids(pids, proc_root: str = "/proc") -> set[int]:
+    """The processes among `pids` that are this app (its API or a Celery worker started from the same folder).
+
+    WSL 2 hides per-process GPU memory, so a sibling of this app with a CUDA context (the API, or another worker
+    keeping a model warm) was counted as a foreign program (December 13, 2026). The app shares the card through
+    the model manager; only other programs are refused here. Linux only: elsewhere nothing is added."""
+    own: set[int] = set()
+    try:
+        here = os.path.realpath(os.getcwd())
+    except OSError:
+        return own
+    for pid in pids:
+        try:
+            with open(f"{proc_root}/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            cwd = os.path.realpath(os.readlink(f"{proc_root}/{pid}/cwd"))
+        except OSError:
+            continue
+        if cwd == here and ("backend.main:app" in cmd or "backend.celery_app" in cmd):
+            own.add(pid)
+    return own
+
+
 def foreign_processes(apps: list[GpuApp], *, limit_gb: float, own_pids: set[int] | None = None) -> list[dict]:
     """Processes that are not this app and hold more than limit_gb."""
     own = own_pids if own_pids is not None else {os.getpid()}
@@ -124,8 +147,10 @@ def check_gpu_preflight(runner=None, *, limit_gb: float | None = None, own_pids:
     settings = get_settings()
     limit = settings.GPU_FOREIGN_PROCESS_LIMIT_GB if limit_gb is None else limit_gb
     apps = query_compute_apps(runner)
+    if own_pids is None:
+        own_pids = {os.getpid()} | app_pids([a.pid for a in apps])
     offenders = foreign_processes(apps, limit_gb=limit, own_pids=own_pids)
-    own = own_pids if own_pids is not None else {os.getpid()}
+    own = own_pids
     unknown = [a for a in apps if a.used_memory_mib == UNKNOWN_MIB and a.pid not in own]
     if not offenders and unknown:
         offenders = unknown_memory_offenders(unknown, card_used_mib if card_used_mib is not None

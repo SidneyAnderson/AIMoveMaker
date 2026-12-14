@@ -78,22 +78,37 @@ def detect_gpu() -> dict:
     }
     if not cuda_is_safe():
         return info
+    # Asked in a child process: torch.cuda.mem_get_info opens a CUDA context, and in the API that context stayed on
+    # the card for the life of the server. On WSL 2 the GPU preflight cannot see per-process memory, so it counted
+    # the API as a foreign process and failed image jobs with gpu_busy_external (December 13, 2026).
+    import json
+    import subprocess
+    import sys
+
     try:
-        import torch
-        if torch.cuda.is_available():
-            info["has_cuda"] = True
-            info["device_count"] = torch.cuda.device_count()
-            info["device_name"] = torch.cuda.get_device_name(0)
-            info["compute_capability"] = torch.cuda.get_device_capability(0)
-            props = torch.cuda.get_device_properties(0)
-            # total_memory (PyTorch 2.1+) or total_mem (older)
-            total = getattr(props, "total_memory", None) or getattr(props, "total_mem", 0)
-            info["vram_total_mb"] = total // (1024 * 1024)
-            mem_free = torch.cuda.mem_get_info(0)
-            info["vram_free_mb"] = mem_free[0] // (1024 * 1024)
-    except Exception as e:
+        probe = subprocess.run([sys.executable, "-c", _DETECT_SCRIPT], capture_output=True, text=True, timeout=180)
+        found = json.loads((probe.stdout or "").strip().splitlines()[-1]) if probe.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as e:
         logger.warning(f"GPU detection failed: {e}")
+        return info
+    if found:
+        found["compute_capability"] = tuple(found.get("compute_capability") or (0, 0))
+        info.update(found)
     return info
+
+
+_DETECT_SCRIPT = """
+import json
+import torch
+out = {}
+if torch.cuda.is_available():
+    props = torch.cuda.get_device_properties(0)
+    total = getattr(props, "total_memory", None) or getattr(props, "total_mem", 0)
+    out = {"has_cuda": True, "device_count": torch.cuda.device_count(), "device_name": torch.cuda.get_device_name(0),
+           "compute_capability": list(torch.cuda.get_device_capability(0)), "vram_total_mb": total // (1024 * 1024),
+           "vram_free_mb": torch.cuda.mem_get_info(0)[0] // (1024 * 1024)}
+print(json.dumps(out))
+"""
 
 
 def classify_gpu(gpu_info: dict) -> GPUClass:
@@ -254,18 +269,16 @@ def get_vram_info() -> dict:
     """Get current VRAM usage info for the profiler."""
     if not cuda_is_safe():
         return {"total_mb": 0, "free_mb": 0, "used_mb": 0}
+    # nvidia-smi, not torch: torch.cuda.mem_get_info would leave a CUDA context in the API (see detect_gpu).
+    import subprocess
+
     try:
-        import torch
-        if torch.cuda.is_available():
-            mem_free, mem_total = torch.cuda.mem_get_info(0)
-            return {
-                "total_mb": mem_total // (1024 * 1024),
-                "free_mb": mem_free // (1024 * 1024),
-                "used_mb": (mem_total - mem_free) // (1024 * 1024),
-            }
-    except Exception:
-        pass
-    return {"total_mb": 0, "free_mb": 0, "used_mb": 0}
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10, check=False)
+        total, free = (int(float(v)) for v in out.stdout.strip().splitlines()[0].split(","))
+        return {"total_mb": total, "free_mb": free, "used_mb": total - free}
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return {"total_mb": 0, "free_mb": 0, "used_mb": 0}
 
 
 def estimate_vram_mb(
