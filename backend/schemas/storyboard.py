@@ -67,8 +67,11 @@ class ItemEditRequest(BaseModel):
 
 
 class FacePassRequest(BaseModel):
-    """Face detail pass, route B (v1.6 C5): FLUX.1 Dev inpaint of one face with the character's keeper LoRA."""
+    """Face detail pass (v1.6 C5). Route B (default, `flux_inpaint`): FLUX.1 Dev inpaint of one face with the
+    character's keeper LoRA. Route H (`h3_image`, trial): MiniMax-H3-Image edit of the face crop with the
+    character's portrait."""
     character_id: str
+    route: str | None = None
     face_box: list[float]
     source_asset_id: str | None = None
     strength: float | None = None

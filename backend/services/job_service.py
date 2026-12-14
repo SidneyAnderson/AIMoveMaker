@@ -437,8 +437,10 @@ async def start_face_pass(db: AsyncSession, user_id: str, project_id: str, keyfr
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character not found")
     character = characters[0]
     lora = keeper_flux_lora(character)
+    route = body.get("route")
+    portrait = await db.get(Asset, character["portrait_asset_id"]) if character.get("portrait_asset_id") else None
     try:
-        plan = plan_face_detail(has_flux_keeper=lora is not None)
+        plan = plan_face_detail(has_flux_keeper=lora is not None, route=route, has_portrait=portrait is not None)
         size = (source.width, source.height)
         if not all(size):
             try:
@@ -451,6 +453,9 @@ async def start_face_pass(db: AsyncSession, user_id: str, project_id: str, keyfr
         box = validate_face_box(body.get("face_box"), *size)
     except FacePassError as exc:
         raise_api_error(422, exc.error_code, exc.message)
+    if plan["route"] == "H":
+        return await _start_h3_image_face_pass(db, user_id, project_id, keyframe, source, character, portrait,
+                                               plan, box, size, body)
     strength = float(body["strength"]) if body.get("strength") is not None else plan["strength"]
     if not plan["strength_min"] <= strength <= plan["strength_max"]:
         raise_api_error(422, "strength_out_of_range",
@@ -487,6 +492,44 @@ async def start_face_pass(db: AsyncSession, user_id: str, project_id: str, keyfr
     return {"job_id": job.id, "status": job.status, "operation": "face_pass", "character": character.get("name"),
             "lora": lora.get("name"), "trigger": trigger, "strength": strength, "face_box": list(box),
             "seed": seed, "route_trace": trace}
+
+
+async def _start_h3_image_face_pass(db: AsyncSession, user_id: str, project_id: str, keyframe, source, character: dict,
+                                    portrait, plan: dict, box, size, body: dict) -> dict:
+    """Route H (trial, December 13, 2026): MiniMax-H3-Image edits the face crop with the portrait as <Picture 2>."""
+    from backend.api_errors import raise_api_error
+    from backend.face_detail import FACE_CROP_SIZE, FACE_PASS_MARGIN, H3_IMAGE_FACE_PROMPT
+    from backend.image_registry import _row, check_explicit_image_model
+    from backend.still_routing import H3_IMAGE_KEY
+
+    model = await _row(db, H3_IMAGE_KEY)
+    if model is None:
+        raise_api_error(409, "image_default_unavailable",
+                        "The H3-Image face pass uses MiniMax-H3-Image, and it is not registered.")
+    await check_explicit_image_model(db, model.id)
+    extra = (body.get("prompt") or "").strip()
+    prompt = f"{H3_IMAGE_FACE_PROMPT} {extra}".strip()
+    seed = int(body["seed"]) if body.get("seed") is not None else 42
+    trace = {
+        "operation": "face_pass", "route": plan["route"], "model": H3_IMAGE_KEY, "pipeline": plan["pipeline"],
+        "trial": True, "character": character.get("name"), "character_id": character.get("id"),
+        "portrait_asset_id": portrait.id, "face_box": list(box), "margin": FACE_PASS_MARGIN,
+        "crop_size": list(FACE_CROP_SIZE), "steps": plan["steps"], "seed": seed, "source_asset_id": source.id,
+        "prompt": prompt, "likeness_measured": False,
+    }
+    keyframe.route_trace = trace
+    job = await create_job(db, user_id, {
+        "project_id": project_id, "type": "inpaint", "source_entity_type": "keyframe",
+        "source_entity_id": keyframe.id, "model_id": model.id, "route_trace": trace, "skip_character_still": True,
+        "_exec": {"model_path": model.storage_path, "machine_key": H3_IMAGE_KEY, "mode": "inpaint",
+                  "face_route": "h3_image", "positive_prompt": prompt, "negative_prompt": "", "steps": plan["steps"],
+                  "cfg_scale": 1.0, "seed": seed, "seed_mode": "fixed", "variation_count": 1, "lora_stack": [],
+                  "route_trace": trace, "source_asset_id": source.id, "portrait_asset_id": portrait.id,
+                  "face_box": list(box), "width": size[0], "height": size[1]},
+    })
+    return {"job_id": job.id, "status": job.status, "operation": "face_pass", "route": "h3_image",
+            "character": character.get("name"), "lora": None, "trigger": None, "strength": None,
+            "face_box": list(box), "seed": seed, "route_trace": trace}
 
 
 async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:

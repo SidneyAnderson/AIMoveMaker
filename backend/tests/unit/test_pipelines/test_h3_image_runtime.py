@@ -160,3 +160,38 @@ def test_lean_encode_patches_the_image_encoder_too(monkeypatch):
     assert h3_runtime.install_lean_prompt_embeds() is True
     for mod in pkgs.values():
         assert mod.get_qwen3vl_prompt_embeds is h3_runtime.lean_qwen3vl_prompt_embeds
+
+
+def test_the_h3_image_face_pass_sends_crop_and_portrait_and_pastes_only_the_face(tmp_path):
+    from PIL import Image
+
+    from backend.pipelines.image import ImageGenResult
+    from backend.tasks.generation_tasks import _run_face_pass
+
+    still, portrait = tmp_path / "still.png", tmp_path / "portrait.png"
+    Image.new("RGB", (1344, 768), (10, 10, 10)).save(still)
+    Image.new("RGB", (512, 512), (200, 0, 0)).save(portrait)
+    seen = {}
+
+    class _Pipe:
+        def h3_image_render(self, model_path, prompt, *, width, height, seed, lora_stack, output_dir, references):
+            seen.update(model_path=model_path, prompt=prompt, size=(width, height), seed=seed, refs=references)
+            out = tmp_path / "edited.png"
+            Image.new("RGB", (width, height), (250, 250, 250)).save(out)
+            return ImageGenResult(output_path=str(out), width=width, height=height, seed_used=seed,
+                                  file_size_bytes=out.stat().st_size)
+
+        def generate_inpaint(self, **kw):  # route B must not run
+            raise AssertionError("route H ran the FLUX inpaint")
+
+    params = {"face_route": "h3_image", "source_image_path": str(still), "portrait_image_path": str(portrait),
+              "face_box": [600, 200, 40, 48], "seed": 7}
+    gen = {"model_path": "/m/MiniMax-H3-Image", "positive_prompt": "<Picture 1> ... <Picture 2>",
+           "output_dir": str(tmp_path)}
+    result = _run_face_pass(_Pipe(), gen, params)
+    assert seen["size"] == (1024, 1024) and seen["seed"] == 7 and len(seen["refs"]) == 2
+    assert seen["refs"][1].size == (512, 512)
+    out = Image.open(result.output_path)
+    assert out.size == (1344, 768)
+    assert out.getpixel((620, 224)) != (10, 10, 10)  # the face changed
+    assert out.getpixel((50, 700)) == (10, 10, 10)  # the rest of the still did not
