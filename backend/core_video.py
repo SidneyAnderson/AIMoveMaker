@@ -10,7 +10,11 @@ CORE_VIDEO_MODELS: tuple[str, ...] = ("minimax_h3",)
 # v1.5 B2-02 / B5-03: converted base checkpoint pair a project uses (turbo LoRA merged before quantizing).
 H3_BASE_VARIANTS: tuple[str, ...] = ("turbo4", "turbo8", "quality")
 H3_DEFAULT_BASE_VARIANT = "turbo4"
-H3_VARIANT_DEFAULT_STEPS = {"turbo4": 4, "turbo8": 8, "quality": 20}
+# num_inference_steps per base. MiniMaxH3Scheduler.set_timesteps(n) builds n sigma points including the terminal 0, so
+# a render makes n - 1 transformer passes. turbo4 runs 5 (4 passes): the owner picked it on December 13, 2026 after a
+# same-seed A/B against 4 (3 passes), where 3 passes doubled a bottle in FL2VA and let Ref2VA faces drift; it costs
+# about 0.2 GB more peak VRAM. turbo8 and quality are unchanged (7 and 19 passes).
+H3_VARIANT_DEFAULT_STEPS = {"turbo4": 5, "turbo8": 8, "quality": 20}
 
 # H3 transformer partitions (v1.4 A5.2): FL2VA on transformer/, Ref2VA on transformer_ref/.
 H3_PARTITIONS: tuple[str, ...] = ("fl2va", "ref2va")
