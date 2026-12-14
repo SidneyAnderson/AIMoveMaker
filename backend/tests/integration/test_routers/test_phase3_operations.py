@@ -319,21 +319,63 @@ async def test_edit_consistent_voice_and_restore(client, db_session, test_engine
     await _run_last(test_engine, dispatched, log)
     assert [k for k, _ in log[-1]["refs"]] == ["image", "image", "audio"] and "<Audio 1>" in log[-1]["prompt"]
 
-    # force audio: mux_only is the labeled fallback, latent_lock is not available yet
+    # force audio, latent_lock (December 13, 2026): needs a picture, conditions a Ref2VA render on the audio as
+    # <Audio 1>, then puts the original file on as the soundtrack
+    def tone(name, seconds):
+        path = tmp_path / name
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=330:duration={seconds}",
+                        str(path)], check=True)
+        return path
+    lock_asset = await _asset(db_session, env.pid, tone("lock.m4a", 3), kind="audio", subtype="music",
+                              mime="audio/mp4")
     row = await db_session.get(VideoClip, gen["id"])
-    row.force_audio_asset_id, row.force_audio_mode = audio_asset, "latent_lock"
+    row.force_audio_asset_id, row.force_audio_mode = lock_asset, "latent_lock"
     await db_session.commit()
-    await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
-                                          "source_entity_type": "videoclip", "source_entity_id": gen["id"]})
+    job_body = {"project_id": env.pid, "type": "video_generation", "source_entity_type": "videoclip",
+                "source_entity_id": gen["id"]}
+    resp = await client.post("/api/jobs/", json=job_body)
+    assert resp.status_code == 422 and _err(resp) == "source_asset_required"
+    row.first_frame_asset_id = r1
+    await db_session.commit()
+    resp = await client.post("/api/jobs/", json=job_body)
+    assert resp.status_code == 201, resp.text
+    log.clear()
+    result = await _run_last(test_engine, dispatched, log)
+    assert result["status"] == "done", ((await _job(db_session, resp.json()["id"])).error_msg, result)
+    assert [k for k, _ in log[-1]["refs"]] == ["image", "audio"]
+    assert log[-1]["prompt"].startswith("<Picture 1> <Audio 1> Use <Audio 1> as the complete final soundtrack")
+    job = await _job(db_session, resp.json()["id"])
+    assert job.route_trace["tool_id"] == "h3.ref2va.audio_lock" and job.route_trace["native"] is True
+    assert job.route_trace["metrics"]["force_audio"] == {"mode": "latent_lock", "fallback": None, "conditioned": True}
+    out = await db_session.get(Asset, (await _get(client, env, gen["id"]))["output_asset_id"])
+    assert media.probe(out.storage_path).has_audio
+
+    # a reference clip outside MiniMax's 2 to 15 seconds is refused before rendering
+    row.force_audio_asset_id = await _asset(db_session, env.pid, tone("short.m4a", 1), kind="audio",
+                                            subtype="music", mime="audio/mp4")
+    await db_session.commit()
+    await client.post("/api/jobs/", json=job_body)
     assert (await _run_last(test_engine, dispatched, log)) == {"status": "failed",
-                                                              "error_code": "capability_unavailable"}
-    row.force_audio_mode = "mux_only"
+                                                              "error_code": "profile_limit_violation"}
+
+    # turned off, latent_lock is the labelled mux fallback; mux_only is a plain mux
+    from backend.config import get_settings
+    monkeypatch.setattr(get_settings(), "H3_FORCE_AUDIO_LATENT_LOCK", False)
+    row.force_audio_asset_id = lock_asset
     await db_session.commit()
-    resp = await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
-                                                 "source_entity_type": "videoclip", "source_entity_id": gen["id"]})
+    resp = await client.post("/api/jobs/", json=job_body)
     assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
     job = await _job(db_session, resp.json()["id"])
-    assert job.route_trace["metrics"]["force_audio"] == {"mode": "mux_only", "fallback": "mux_only"}
+    assert job.route_trace["tool_id"] == "h3.fl2va.audio_mux" and job.route_trace["native"] is False
+    assert job.route_trace["metrics"]["force_audio"] == {"mode": "latent_lock", "fallback": "mux_only",
+                                                         "conditioned": False}
+    row.force_audio_mode = "mux_only"
+    await db_session.commit()
+    resp = await client.post("/api/jobs/", json=job_body)
+    assert (await _run_last(test_engine, dispatched, log))["status"] == "done"
+    job = await _job(db_session, resp.json()["id"])
+    assert job.route_trace["metrics"]["force_audio"] == {"mode": "mux_only", "fallback": "mux_only",
+                                                         "conditioned": False}
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,8 @@ gpu_h3 worker with the measured H3 runtime (h3_runtime.H3Runtime) and the ffmpeg
 Seed Hunter (v1.4 A9): `options.previews` renders Stage-1 takes for seeds a, a+1000, a+2000 (PREVIEW-01) at the
 preview size the API sets; the API promotes one. Stage-2 (`options.stage2`) is the labeled spatial fallback while the
 H3 3D latent upscaler is not ported (PREVIEW-05, PREVIEW-08) and exports first and last frame stills (PREVIEW-06).
-Forced audio (GEN-H3-06): `mux_only` muxes the asset onto the render (labeled fallback); `latent_lock` is TBD.
+Forced audio (GEN-H3-06): `mux_only` muxes the asset onto the render; `latent_lock` conditions a Ref2VA render on it
+as <Audio 1> and then muxes the original on as well.
 A warm worker keeps the last loaded partition between shots (B5-06) and swaps partitions under the GPU mutex (B4-02).
 Caller holds the GPU mutex. torch / diffusers are imported lazily so the API venv can import this module.
 """
@@ -57,6 +58,13 @@ def legal_frames(frames: int | None) -> int:
 def frames_to_cover(seconds: float) -> int:
     """Shortest legal render that covers a span (edit_shot renders at least 124 frames, then trims)."""
     return legal_frames(math.ceil(seconds * FPS))
+
+
+# GEN-H3-06 latent_lock. MiniMax's reference prompt guide: an <Audio N> can be "fully copied" as the target's
+# complete final soundtrack; its model card limits a reference clip to 2 to 15 seconds.
+AUDIO_LOCK_PROMPT = ("<Picture 1> <Audio 1> Use <Audio 1> as the complete final soundtrack of this shot, reused one "
+                     "to one (fully copy). Time the action, gestures and any lip movement to it.")
+AUDIO_LOCK_MIN_S, AUDIO_LOCK_MAX_S = 2.0, 15.0
 
 
 def label_prompt(prompt: str, kinds: list[str]) -> str:
@@ -307,18 +315,44 @@ class H3Worker:
         return files
 
     def _force_audio(self, request: ShotRequest, path: str) -> str:
-        """GEN-H3-06: mux_only replaces the render's soundtrack (labeled fallback); latent_lock is TBD."""
+        """GEN-H3-06: the forced audio becomes the shot's soundtrack. mux_only puts it on the render; latent_lock
+        has already conditioned the render on it (h3.ref2va.audio_lock) and then puts the original file on too, so
+        the sound is bit-exact. mux_only, and a latent_lock that could not run as Ref2VA, are labelled mux fallbacks."""
         mode = request.options.get("force_audio_mode") or "off"
         if mode == "off" or not request.options.get("force_audio_asset_id"):
             return path
-        if mode == "latent_lock" and not self.s.H3_FORCE_AUDIO_LATENT_LOCK:
-            raise RoutingError("capability_unavailable",
-                               "Locking forced audio into the H3 latent is not available yet; use mux_only.")
         audio = self.asset_path(request.options["force_audio_asset_id"])
-        self.metrics["force_audio"] = {"mode": mode, "fallback": "mux_only" if mode == "mux_only" else None}
+        locked = bool(self.metrics.get("audio_locked"))
+        self.metrics["force_audio"] = {"mode": mode, "fallback": None if locked else "mux_only", "conditioned": locked}
         return media.mux_audio(path, audio, self._out("forced_audio"))
 
+    def _audio_lock(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
+        """GEN-H3-06 latent_lock: Ref2VA with <Picture 1> (first frame or first reference) and the forced audio as
+        <Audio 1>, asked to reuse it as the whole soundtrack (MiniMax's prompt guide: fully copy)."""
+        picture = self.asset_path(request.first_frame_asset_id or request.reference_asset_ids[0])
+        audio = self.asset_path(request.options["force_audio_asset_id"])
+        try:
+            seconds = media.audio_duration(audio)
+        except (media.MediaError, ValueError):
+            seconds = 0.0
+        if not AUDIO_LOCK_MIN_S <= seconds <= AUDIO_LOCK_MAX_S:
+            raise RoutingError("profile_limit_violation",
+                               f"Audio lock takes a clip of {AUDIO_LOCK_MIN_S:g} to {AUDIO_LOCK_MAX_S:g} seconds; "
+                               f"this one is {seconds:.1f} s. Trim it or use mux_only.",
+                               {"limit": "audio_reference_seconds", "value": round(seconds, 2)})
+        items = [("image", picture), ("audio", audio)]
+        prompt = f"{AUDIO_LOCK_PROMPT} {(request.prompt or '').strip()}".strip()
+        frames = legal_frames(request.frames)
+        self.metrics["audio_locked"] = True
+
+        def one(seed: int) -> str:
+            refs, _ = self._refs(items)
+            return self._render(trace, request, prompt, frames=frames, seed=seed, refs=refs, stem="audio_lock")[0]
+        return self._many(request, one)
+
     def _generate(self, request: ShotRequest, trace: RouteTrace) -> list[RenderedFile]:
+        if trace.tool_id == "h3.ref2va.audio_lock":
+            return self._audio_lock(request, trace)
         if trace.tool_id == "h3.ref2va.multi_character":  # C7-03 / C13-03: Picture 1 scene, Pictures 2.. portraits
             return self._multi_character(request, trace)
         first = self.asset_path(request.first_frame_asset_id)

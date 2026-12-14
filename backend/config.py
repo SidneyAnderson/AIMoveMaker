@@ -116,8 +116,9 @@ class Settings(BaseSettings):
     H3_STAGE2_SIZE: str = "1600x900"
     H3_LATENT_UPSCALER_AVAILABLE: bool = False
     H3_RESTORE_UPSCALE_FACTOR: float = 2.0
-    # GEN-H3-06: locking forced audio into the H3 latent is TBD; mux_only is the labeled fallback.
-    H3_FORCE_AUDIO_LATENT_LOCK: bool = False
+    # GEN-H3-06: latent_lock conditions a Ref2VA render on the forced audio as <Audio 1> (December 13, 2026; how
+    # closely the picture follows it is not measured yet). False routes latent_lock to the labelled mux fallback.
+    H3_FORCE_AUDIO_LATENT_LOCK: bool = True
     # Phase 4 Note N2-02: weighted RefMods need a Diffusers port of the ComfyUI RefMods nodes (v1.4 R6, TBD).
     H3_REFMODS_AVAILABLE: bool = False
 

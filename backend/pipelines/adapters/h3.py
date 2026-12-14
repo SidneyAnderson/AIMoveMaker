@@ -110,6 +110,26 @@ def _large_group_trace(request, trace, characters, approved, mapping, gate, n_pi
     return built
 
 
+def _audio_lock_trace(request: ShotRequest, trace):
+    """GEN-H3-06 latent_lock (December 13, 2026): the forced audio conditions the render as a Ref2VA <Audio 1>,
+    with the first frame (or the first reference image) as <Picture 1>; H3 needs a picture beside audio. The
+    original file is muxed back on afterwards, so the soundtrack is bit-exact and the picture follows it."""
+    opts = request.options or {}
+    if opts.get("force_audio_mode") != "latent_lock" or not opts.get("force_audio_asset_id"):
+        return None
+    if not (request.first_frame_asset_id or request.reference_asset_ids):
+        raise RoutingError("source_asset_required",
+                           "Locking audio into the shot needs a first frame or a reference image as <Picture 1>.",
+                           {"core_operation": "generate_shot", "force_audio_mode": "latent_lock"})
+    if not get_settings().H3_FORCE_AUDIO_LATENT_LOCK:
+        return trace("h3.fl2va.audio_mux", False, "fl2va", "fl2va",
+                     reason="Audio lock is turned off (H3_FORCE_AUDIO_LATENT_LOCK); the audio is muxed on instead.")
+    if not gate_passed(REF2VA_GATE):
+        return trace("h3.fl2va.audio_mux", False, "fl2va", "fl2va", REF2VA_GATE,
+                     f"Phase 0 gate {REF2VA_GATE} has not passed; the audio is muxed on instead.")
+    return trace("h3.ref2va.audio_lock", True, "ref2va", "ref2va", gate=REF2VA_GATE)
+
+
 class MiniMaxH3Adapter:
     family = "minimax_h3"
 
@@ -124,6 +144,9 @@ class MiniMaxH3Adapter:
                               partition=partition, base_variant=variant, steps=steps)
 
         if operation is CoreOperation.generate_shot:
+            locked = _audio_lock_trace(request, trace)
+            if locked is not None:
+                return locked
             multi = _multi_character_trace(request, trace)
             if multi is not None:
                 return multi

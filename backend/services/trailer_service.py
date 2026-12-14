@@ -90,7 +90,7 @@ async def audio_clip_payload(db: AsyncSession, clip: AudioClip) -> dict:
     return {"id": clip.id, "track_id": clip.track_id, "track_name": track.name if track else None,
             "kind": audio_kind_of(clip), "subtype": clip.subtype, "start_ms": clip.start_ms, "end_ms": clip.end_ms,
             "gain_db": gain_to_db(clip.volume), "volume": clip.volume, "fade_in_ms": clip.fade_in_ms,
-            "fade_out_ms": clip.fade_out_ms, "trim_in_ms": int(p.get("trim_in_ms") or 0),
+            "fade_out_ms": clip.fade_out_ms, "trim_in_ms": int(clip.trim_in_ms or 0),
             "render_state": clip.render_state, "asset_id": clip.output_asset_id,
             "source_duration_ms": asset.duration_ms if asset else None,
             "filename": p.get("original_filename"), "script": p.get("script"), "line_id": p.get("line_id"),
@@ -154,7 +154,8 @@ async def upload_audio(db: AsyncSession, user: User, project_id: str, *, filenam
         clip.output_asset_id, clip.render_state = asset.id, "done"
         start_ms = clip.start_ms
         clip.end_ms = int(end_ms) if end_ms else start_ms + usable
-        clip.params = {**(clip.params or {}), "kind": kind, "original_filename": filename, "trim_in_ms": trim_in_ms}
+        clip.params = {**(clip.params or {}), "kind": kind, "original_filename": filename}
+        clip.trim_in_ms = int(trim_in_ms or 0)
         if gain_db:
             clip.volume = db_to_gain(gain_db)
         clip.fade_in_ms, clip.fade_out_ms = fade_in_ms or clip.fade_in_ms, fade_out_ms or clip.fade_out_ms
@@ -163,8 +164,8 @@ async def upload_audio(db: AsyncSession, user: User, project_id: str, *, filenam
         clip = AudioClip(track_id=track.id, start_ms=start_ms, end_ms=int(end_ms) if end_ms else start_ms + usable,
                          order=await _next_order(db, AudioClip, track.id), output_asset_id=asset.id,
                          render_state="done", subtype=subtype, volume=db_to_gain(gain_db), fade_in_ms=fade_in_ms,
-                         fade_out_ms=fade_out_ms, params={"kind": kind, "original_filename": filename,
-                                                          "trim_in_ms": trim_in_ms})
+                         fade_out_ms=fade_out_ms, trim_in_ms=int(trim_in_ms or 0),
+                         params={"kind": kind, "original_filename": filename})
         db.add(clip)
     if clip.end_ms <= clip.start_ms:
         raise_api_error(422, "validation_error", "end_ms must be after start_ms.")
@@ -187,7 +188,7 @@ async def update_audio(db: AsyncSession, user: User, project_id: str, clip_id: s
             setattr(clip, k, int(data[k]))
     params = dict(clip.params or {})
     if data.get("trim_in_ms") is not None:
-        params["trim_in_ms"] = max(0, int(data["trim_in_ms"]))
+        clip.trim_in_ms = max(0, int(data["trim_in_ms"]))
     if data.get("kind") is not None:
         if data["kind"] not in AUDIO_KINDS:
             raise_api_error(422, "validation_error", f"kind must be one of {list(AUDIO_KINDS)}.")
