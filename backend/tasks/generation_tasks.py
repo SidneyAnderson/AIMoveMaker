@@ -267,14 +267,20 @@ def _resolve_asset_paths(params: dict) -> None:
 
         source_asset_id = params.get("source_asset_id") or params.get("source_image_asset_id")
         mask_asset_id = params.get("mask_asset_id") or params.get("mask_image_asset_id")
+        portrait_asset_id = params.get("portrait_asset_id")
 
-        if not source_asset_id and not mask_asset_id:
+        if not source_asset_id and not mask_asset_id and not portrait_asset_id:
             return
 
         sync_url = SETTINGS.DATABASE_URL.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg2")
         engine = create_engine(sync_url)
 
         with Session(engine) as session:
+            if portrait_asset_id and not params.get("portrait_image_path"):
+                portrait = session.get(Asset, portrait_asset_id)
+                if portrait:
+                    params["portrait_image_path"] = portrait.storage_path
+
             if source_asset_id and not params.get("source_image_path"):
                 asset = session.execute(
                     select(Asset).where(Asset.id == source_asset_id)
@@ -334,9 +340,18 @@ def _run_face_pass(pipeline, gen_kwargs: dict, params: dict):
         crop_path, mask_path = os.path.join(work, "crop.png"), os.path.join(work, "mask.png")
         crop.save(crop_path)
         mask.save(mask_path)
-        kwargs = dict(gen_kwargs, source_image_path=crop_path, mask_image_path=mask_path,
-                      denoise_strength=float(params.get("denoise_strength") or 0.6))
-        result = pipeline.generate_inpaint(**kwargs)
+        if params.get("face_route") == "h3_image":
+            # Route H (trial): H3-Image edits the whole crop with the portrait as <Picture 2>; only the face mask
+            # region goes back into the still, as in route B.
+            portrait = Image.open(params["portrait_image_path"]).convert("RGB")
+            result = pipeline.h3_image_render(
+                gen_kwargs["model_path"], gen_kwargs["positive_prompt"], width=crop.width, height=crop.height,
+                seed=int(params.get("seed") or 42), lora_stack=None, output_dir=gen_kwargs["output_dir"],
+                references=[crop, portrait])
+        else:
+            kwargs = dict(gen_kwargs, source_image_path=crop_path, mask_image_path=mask_path,
+                          denoise_strength=float(params.get("denoise_strength") or 0.6))
+            result = pipeline.generate_inpaint(**kwargs)
         edited = Image.open(result.output_path).convert("RGB")
         out = paste_face(source, edited, dest, mask)
         out.save(result.output_path)

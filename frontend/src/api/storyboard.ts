@@ -37,7 +37,7 @@ export async function itemEditKeyframe(
 export async function facePassKeyframe(
   projectId: string,
   keyframeId: string,
-  data: { character_id: string; face_box: number[]; strength?: number; seed?: number; prompt?: string; source_asset_id?: string },
+  data: { character_id: string; face_box: number[]; route?: 'flux_inpaint' | 'h3_image'; strength?: number; seed?: number; prompt?: string; source_asset_id?: string },
 ) {
   const res = await api.post(`/projects/${projectId}/keyframes/${keyframeId}/face-pass`, data)
   return res.data

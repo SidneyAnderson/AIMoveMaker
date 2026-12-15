@@ -78,3 +78,55 @@ async def test_face_pass_queues_a_flux_lora_inpaint_of_one_face(client, db_sessi
     assert outside.status_code == 422 and _err(outside) == "face_box_invalid"
     strong = await client.post(base, json={"character_id": deb, "face_box": [600, 200, 40, 48], "strength": 0.95})
     assert strong.status_code == 422 and _err(strong) == "strength_out_of_range"
+
+
+@pytest.mark.asyncio
+async def test_h3_image_face_pass_uses_the_portrait_and_no_lora(client, db_session, h3_profile, tmp_path, monkeypatch,
+                                                                dispatched):
+    """Route H (trial, December 13, 2026): MiniMax-H3-Image edits the face crop with the portrait as <Picture 2>."""
+    admin = await make_user(db_session)
+    await db_session.commit()
+    act_as(admin)
+    images = tmp_path / "images"
+    (images / "MiniMax-H3-Image").mkdir(parents=True)
+    (images / "Z-Image-Turbo").mkdir(parents=True)
+    conv = tmp_path / "converted"
+    for name in ("image_transformer-modelopt-nvfp4", "text_encoder-modelopt-nvfp4"):
+        (conv / name).mkdir(parents=True)
+        (conv / name / "modelopt_nvfp4.pth").write_bytes(b"x")
+    monkeypatch.setattr(get_settings(), "IMAGE_MODEL_ROOT", str(images))
+    monkeypatch.setattr(get_settings(), "H3_CONVERTED_DIR", str(conv))
+    await seed_image_registry(db_session, admin.id)
+    await db_session.commit()
+    h3i = (await db_session.execute(
+        select(ModelRegistry).where(ModelRegistry.machine_key == "minimax_h3_image"))).scalar_one()
+    assert (await client.patch(f"/api/models/{h3i.id}", json={"license_authorization_status": "recorded"})).status_code == 200
+    pid = (await client.post("/api/projects/", json={
+        "title": "Toast", "core_video_model": "minimax_h3", "workflow_profile_id": h3_profile.id})).json()["id"]
+    still = (await client.post(f"/api/projects/{pid}/assets/", files={"file": ("group.png", _png(), "image/png")})).json()["id"]
+    face = (await client.post(f"/api/projects/{pid}/assets/", files={"file": ("deb.png", _png(512, 512), "image/png")})).json()["id"]
+    deb = (await client.post("/api/characters/", json={"name": "Deb", "description": "Deb", "project_id": pid})).json()["id"]
+    jen = (await client.post("/api/characters/", json={"name": "Jen", "description": "Jen", "project_id": pid})).json()["id"]
+    assert (await client.patch(f"/api/characters/{deb}", json={"portrait_asset_id": face})).status_code == 200
+    kf = (await client.post(f"/api/projects/{pid}/keyframes/", json={"prompt": "nine friends toast"})).json()
+    assert (await client.patch(f"/api/projects/{pid}/keyframes/{kf['id']}", json={"selected_asset_id": still})).status_code == 200
+    base = f"/api/projects/{pid}/keyframes/{kf['id']}/face-pass"
+
+    resp = await client.post(base, json={"character_id": deb, "face_box": [600, 200, 40, 48], "route": "h3_image",
+                                         "seed": 7})
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert (body["route"], body["lora"], body["seed"]) == ("h3_image", None, 7)
+    params = dispatched[-1]["args"][1]
+    assert dispatched[-1]["task"] == "tasks.image_generation"
+    assert (params["machine_key"], params["face_route"], params["mode"]) == ("minimax_h3_image", "h3_image", "inpaint")
+    assert params["portrait_asset_id"] == face and params["source_asset_id"] == still
+    assert params["lora_stack"] == [] and params["face_box"] == [600, 200, 40, 48]
+    assert "<Picture 2>" in params["positive_prompt"]
+    assert params["route_trace"]["route"] == "H" and params["route_trace"]["trial"] is True
+
+    # No portrait: route H has nothing to match the face to.
+    no_portrait = await client.post(base, json={"character_id": jen, "face_box": [600, 200, 40, 48], "route": "h3_image"})
+    assert no_portrait.status_code == 422 and _err(no_portrait) == "portrait_required"
+    unknown = await client.post(base, json={"character_id": deb, "face_box": [600, 200, 40, 48], "route": "krea"})
+    assert unknown.status_code == 422 and _err(unknown) == "unknown_face_route"

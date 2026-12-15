@@ -3,6 +3,10 @@
 Route B, FLUX.1 Dev inpaint with the character's keeper LoRA, is the default. Route A (Krea 2 identity
 edit) stays off until Diffusers PR #14370 is in the release this app pins and the owner has compared it.
 The V2 identity-edit LoRAs are not registered.
+
+Route H (owner request, December 13, 2026) is a trial: MiniMax-H3-Image edits the face crop with the character's
+portrait as a second picture, so it needs a portrait and no LoRA. It runs only when a request names it
+(`route: "h3_image"`); route B stays the default until the owner compares the two.
 """
 from __future__ import annotations
 
@@ -12,6 +16,14 @@ INPAINT_STRENGTH_DEFAULT = 0.6
 INPAINT_STRENGTH_RANGE = (0.45, 0.8)
 INPAINT_STEPS = 28
 INPAINT_GUIDANCE = 3.5
+
+# Route H: the crop is <Picture 1>, the character's portrait <Picture 2>. H3-Image has six fixed steps and no strength.
+H3_IMAGE_FACE_STEPS = 6
+H3_IMAGE_FACE_PROMPT = (
+    "<Picture 1> is a close crop of a person in a film still. Redraw the face in <Picture 1> as the person in "
+    "<Picture 2>: the same identity and facial features, with the expression, head angle, hair, lighting, colour "
+    "and framing of <Picture 1>. Change nothing else.")
+FACE_ROUTES = ("flux_inpaint", "h3_image")
 
 # C13-04: the V2 non-commercial identity-edit LoRA stays excluded.
 EXCLUDED_IDENTITY_LORA_MARKERS = ("krea2_identity_edit_v2",)
@@ -49,9 +61,22 @@ def krea_reference_pipeline_available() -> bool:
     return False
 
 
-def plan_face_detail(*, has_flux_keeper: bool, krea_available: bool | None = None) -> dict:
-    """Choose the face-pass route. Route B runs unless Route A is actually available."""
+def plan_face_detail(*, has_flux_keeper: bool, krea_available: bool | None = None, route: str | None = None,
+                     has_portrait: bool = False) -> dict:
+    """Choose the face-pass route. Route B runs unless Route A is actually available or the request names route H."""
     from backend.config import get_settings
+
+    if route not in (None, *FACE_ROUTES):
+        raise FacePassError("unknown_face_route", f"Face pass routes are {', '.join(FACE_ROUTES)}.")
+    if route == "h3_image":
+        if not has_portrait:
+            raise FacePassError(
+                "portrait_required",
+                "The H3-Image face pass edits the face to match the character's portrait. Set a portrait first.")
+        return {"route": "H", "pipeline": "MiniMax-H3-Image edit", "model": "minimax_h3_image",
+                "width": FACE_CROP_SIZE[0], "height": FACE_CROP_SIZE[1], "steps": H3_IMAGE_FACE_STEPS,
+                "guidance": None, "cfg": None, "strength": None, "krea_available": False, "trial": True,
+                "auto_accept_limit": HEAD_GROWTH_LIMIT}
 
     flag = get_settings().FACE_PASS_KREA_AVAILABLE if krea_available is None else krea_available
     route_a = bool(flag) and krea_reference_pipeline_available()
