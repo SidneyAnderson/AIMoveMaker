@@ -243,6 +243,8 @@ def keyframe_exec_params(keyframe, model, *, prompt: str, width: int, height: in
         "variation_count": int(variation_count or keyframe.variation_count or 1),
         "lora_stack": list(lora_stack or []),
         "route_trace": route_trace or {},
+        # MiniMax-H3-Image prompt expansion (December 15, 2026): on unless the keyframe turned it off.
+        "expand_prompt": params.get("expand_prompt") is not False,
     }
 
 

@@ -140,7 +140,8 @@ def lineage_for_image_job(session: Session, asset_id: str, job_id: str | None, p
         seed=params.get("seed"), prompt=params.get("positive_prompt") or params.get("prompt"),
         negative_prompt=params.get("negative_prompt"),
         extra={"mode": params.get("mode"), "character_ids": params.get("character_ids") or
-               (trace or {}).get("character_ids"), "lora_stack": params.get("lora_stack") or []},
+               (trace or {}).get("character_ids"), "lora_stack": params.get("lora_stack") or [],
+               **({"prompt_expansion": params["prompt_expansion"]} if params.get("prompt_expansion") else {})},
     )
 
 

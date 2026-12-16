@@ -94,8 +94,16 @@ async def test_h3_image_face_pass_uses_the_portrait_and_no_lora(client, db_sessi
     for name in ("image_transformer-modelopt-nvfp4", "text_encoder-modelopt-nvfp4"):
         (conv / name).mkdir(parents=True)
         (conv / name / "modelopt_nvfp4.pth").write_bytes(b"x")
+    (images / "MiniMax-H3-Image" / "modular_model_index.json").write_text(
+        '{"_class_name": "MiniMaxH3ImageModularPipeline"}')
+    h3_dir = tmp_path / "MiniMax-H3"
+    (h3_dir / "text_encoder").mkdir(parents=True)
+    (h3_dir / "text_encoder" / "config.json").write_text("{}")
     monkeypatch.setattr(get_settings(), "IMAGE_MODEL_ROOT", str(images))
     monkeypatch.setattr(get_settings(), "H3_CONVERTED_DIR", str(conv))
+    monkeypatch.setattr(get_settings(), "H3_MODEL_DIR", str(h3_dir))
+    monkeypatch.setattr(get_settings(), "H3_IMAGE_TRANSFORMER_PRECISION", "nvfp4")  # this install is converted
+    monkeypatch.setattr(get_settings(), "H3_IMAGE_TEXT_ENCODER_PRECISION", "nvfp4")
     await seed_image_registry(db_session, admin.id)
     await db_session.commit()
     h3i = (await db_session.execute(

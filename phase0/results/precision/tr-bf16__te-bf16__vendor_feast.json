@@ -1,0 +1,77 @@
+{
+  "model_key": "minimax_h3_image",
+  "variant": "tr-bf16__te-bf16__vendor_feast",
+  "transformer_precision": "bf16",
+  "text_encoder_precision": "bf16",
+  "size": "4736x3552",
+  "canvas": "1344x1008",
+  "seed": 42,
+  "prompt": "The image is an overhead, top-down photograph of a rustic farm-to-table feast spread across a weathered, dark brown wooden table with visible grain, knots, and a worn finish. In the center, a large woven basket holds a freshly baked rustic loaf of bread with a cracked golden-brown crust and scattered flour, alongside a halved loaf. To the left, a large dark ceramic plate presents an assortment of colorful seasonal vegetables, including bright orange carrots, deep red heirloom tomatoes, purple cabbage, and a mound of vibrant green leafy kale and arugula. On the right side, a wooden board displays artisanal cheeses: a wedge of sharp aged cheddar, a round of creamy brie with a rind, a soft blue cheese, and a few scattered almonds and walnuts. Below the bread in the lower center, a shallow bowl contains roasted root vegetables, including golden potatoes and beets, sprinkled with fresh rosemary sprigs. At the upper right, a glass jar of golden olive oil stands beside a smaller jar of honey with a wooden dipper. In the lower left, a rustic cloth napkin holds a silver knife and fork. At the upper left, a bunch of purple and red grapes rests near a small bowl of black olives. Scattered herbs, including fresh thyme and sprigs of oregano, decorate the table. The lighting is natural and warm, coming from the upper left and casting soft, long shadows to the lower right, enhancing the texture of the bread, the moisture of the vegetables, and the overall cozy, bountiful atmosphere of the meal.",
+  "started_at": "2026-12-15T02:09:59+00:00",
+  "timing_s": {
+    "import_torch": 2.0,
+    "wait_for_clear_card": 0.1,
+    "load_pipeline": 8.7,
+    "render": 382.6,
+    "stage:h3_image_text_encode": 70.3,
+    "stage:h3_image_load_transformer": 28.8,
+    "stage:h3_image_denoise_decode": 282.4,
+    "save": 4.1,
+    "unload": 0.9,
+    "total_wall": 398.9
+  },
+  "status": "done",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": null,
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "others_at_start_gb": 1.73,
+  "stages": [
+    {
+      "stage": "h3_image_text_encode",
+      "wall_s": 70.3,
+      "vram_peak_reserved_gb": 23.17,
+      "vram_peak_allocated_gb": 23.15,
+      "ram_peak_used_gb": 0.45
+    },
+    {
+      "stage": "h3_image_load_transformer",
+      "wall_s": 28.8,
+      "vram_peak_reserved_gb": 18.5,
+      "vram_peak_allocated_gb": 18.46,
+      "ram_peak_used_gb": 0.42
+    },
+    {
+      "stage": "h3_image_denoise_decode",
+      "wall_s": 282.4,
+      "vram_peak_reserved_gb": 22.38,
+      "vram_peak_allocated_gb": 21.73,
+      "ram_peak_used_gb": 0.89
+    }
+  ],
+  "peak_reserved_gb": 24.88,
+  "peak_allocated_gb": 24.86,
+  "placements": {
+    "text_encoder": "split (44 layers off the card: 12.7 GB unused past the conditioning layer, 26.8 GB streamed)",
+    "transformer": "split (36 blocks streamed, 43.2 GB)"
+  },
+  "canvas_generated": "4736x3552",
+  "full_path": "phase0/results/precision/tr-bf16__te-bf16__vendor_feast_4736x3552.png",
+  "cut_path": "phase0/results/precision/tr-bf16__te-bf16__vendor_feast_1344x1008.png",
+  "finished_at": "2026-12-15T02:16:38+00:00"
+}

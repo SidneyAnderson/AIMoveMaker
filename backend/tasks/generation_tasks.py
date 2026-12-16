@@ -537,6 +537,118 @@ def _image_job_label(params: dict) -> str:
     return {"t2i": "still", "i2i": "image to image", "inpaint": "inpaint", "outpaint": "outpaint"}.get(mode, mode)
 
 
+def _job_status(job_id: str) -> str | None:
+    try:
+        from backend.models.job import Job
+
+        with _sync_session() as session:
+            job = session.get(Job, job_id)
+            return job.status if job is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wants_prompt_expansion(params: dict) -> bool:
+    """MiniMax-H3-Image text-to-image only: edits and reference renders keep the user's words (the vendor's edit
+    expander is not released). A keyframe turns it off with expand_prompt = false; the install with
+    H3_IMAGE_PE_ENABLED = false."""
+    if params.get("mode", "t2i") != "t2i" or params.get("expand_prompt") is False:
+        return False
+    if not getattr(SETTINGS, "H3_IMAGE_PE_ENABLED", False) or not (params.get("positive_prompt") or "").strip():
+        return False
+    try:
+        from backend.pipelines.image import model_family
+
+        return model_family(params.get("model_path") or "") == "h3_image"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _expand_h3_image_prompt(job_id: str, params: dict, reporter, pipeline) -> None:
+    """Expand a short H3-Image prompt with MiniMax-H3-Image-PE before the render (December 15, 2026). The expansion
+    replaces params["positive_prompt"] for this job; the user's words, the expansion and its timing go into the job's
+    RouteTrace, the still's lineage and the keyframe (params.prompt_expansion), so the UI shows what was rendered
+    and a re-render of the same words reuses the expansion instead of starting the 18 GB expander again. A prompt
+    that is itself the saved expansion (the user adopted it) is rendered as written. When the expander is missing or
+    fails, the job renders the user's words and records why."""
+    from backend.engines import h3_image_pe
+
+    original = params["positive_prompt"].strip()
+    keyframe_id = keyframe_id_for(params)
+    cached = None
+    if keyframe_id:
+        try:
+            from backend.models.keyframe import Keyframe
+
+            with _sync_session() as session:
+                kf = session.get(Keyframe, keyframe_id)
+                cached = dict((kf.params or {}).get("prompt_expansion") or {}) if kf is not None else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not read the saved prompt expansion for keyframe {keyframe_id}: {exc}")
+    record: dict = {"original": original, "model": h3_image_pe.SERVED_NAME}
+    if cached and cached.get("expanded") and original == cached["expanded"].strip():
+        record.update(status="already_expanded", expanded=original)
+    elif cached and cached.get("expanded") and cached.get("original") == original:
+        record.update({k: cached.get(k) for k in ("expanded", "aspect_ratio", "timing_s", "usage", "reasoning_chars")},
+                      status="reused")
+    else:
+        reporter.stage_update("expanding the prompt (MiniMax-H3-Image-PE)", pct=3)
+        try:
+            pipeline.unload()  # the expander takes most of the card; one model at a time
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not unload the image pipeline before the prompt expander: {exc}")
+        log_path = os.path.join(SETTINGS.STORAGE_BASE_PATH or ".", "logs", f"h3_image_pe_{job_id}.log")
+        try:
+            seed = params.get("seed")
+            result = h3_image_pe.expand_prompt(
+                original, seed=seed if isinstance(seed, int) and seed >= 0 else None, log_path=log_path,
+                on_stage=lambda stage: reporter.stage_update(stage, pct=3),
+                should_stop=lambda: _job_status(job_id) == "cancelled")
+            record.update(status="expanded", expanded=result.caption, aspect_ratio=result.aspect_ratio,
+                          timing_s=result.timing_s, usage=result.usage, reasoning_chars=result.reasoning_chars)
+        except h3_image_pe.PromptExpansionUnavailable as exc:
+            record.update(status="unavailable", reason=str(exc))
+        except Exception as exc:  # noqa: BLE001  (failed, timed out, refused): render the user's words
+            record.update(status="failed", reason=str(exc)[:2000], log=str(log_path))
+        if record["status"] != "expanded":
+            logger.warning(f"Job {job_id}: prompt expansion {record['status']}: {record.get('reason')}")
+    if record.get("expanded"):
+        params["positive_prompt"] = record["expanded"]
+    params["prompt_expansion"] = record
+    trace = dict(params.get("route_trace") or {})
+    trace["prompt_expansion"] = record
+    if record["status"] in ("unavailable", "failed"):
+        trace.setdefault("warnings", []).append(f"prompt_expansion_{record['status']}")
+    params["route_trace"] = trace
+    try:
+        from backend.models.job import Job
+
+        with _sync_session() as session:
+            job = session.get(Job, job_id)
+            if job is not None:
+                job.route_trace = {**(job.route_trace or {}), "prompt_expansion": record,
+                                   **({"warnings": trace["warnings"]} if trace.get("warnings") else {})}
+            if keyframe_id:
+                from backend.models.keyframe import Keyframe
+
+                kf = session.get(Keyframe, keyframe_id)
+                kp = dict(kf.params or {}) if kf is not None else None
+                if kp is not None and record["status"] in ("expanded", "reused"):
+                    kp.pop("prompt_expansion_error", None)
+                    kp["prompt_expansion"] = {k: record.get(k) for k in ("original", "expanded", "aspect_ratio",
+                                                                         "timing_s", "usage", "reasoning_chars",
+                                                                         "model")}
+                    kf.params = kp
+                elif kp is not None and record["status"] in ("unavailable", "failed"):
+                    # Shown in the storyboard: this still rendered the user's words, and why.
+                    kp["prompt_expansion_error"] = {"original": original, "status": record["status"],
+                                                    "reason": (record.get("reason") or "")[:500], "job_id": job_id}
+                    kf.params = kp
+            session.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"Could not record the prompt expansion for job {job_id}: {exc}")
+
+
 def _image_generation_body(self, job_id: str, params: dict, reporter):
 
     _resolve_asset_paths(params)
@@ -570,6 +682,8 @@ def _image_generation_body(self, job_id: str, params: dict, reporter):
         variation_count = params.get("variation_count", 1)
 
         asset_ids = []
+        if _wants_prompt_expansion(params):
+            _expand_h3_image_prompt(job_id, params, reporter, pipeline)
 
         label = _image_job_label(params)
         steps = int(params.get("steps", 30) or 30)

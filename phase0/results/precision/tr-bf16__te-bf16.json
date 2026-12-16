@@ -1,0 +1,77 @@
+{
+  "model_key": "minimax_h3_image",
+  "variant": "tr-bf16__te-bf16",
+  "transformer_precision": "bf16",
+  "text_encoder_precision": "bf16",
+  "size": "5472x3072",
+  "canvas": "1344x768",
+  "seed": 1213,
+  "prompt": "A rainy harbour town at dusk, wet cobblestones reflecting warm shop windows, fishing boats moored along the quay, low fog over the water, cinematic wide shot, 35mm film look",
+  "started_at": "2026-12-14T03:14:07+00:00",
+  "timing_s": {
+    "import_torch": 0.9,
+    "wait_for_clear_card": 0.1,
+    "load_pipeline": 5.3,
+    "render": 317.6,
+    "stage:h3_image_text_encode": 22.0,
+    "stage:h3_image_load_transformer": 6.6,
+    "stage:h3_image_denoise_decode": 288.4,
+    "save": 4.8,
+    "unload": 1.8,
+    "total_wall": 330.9
+  },
+  "status": "done",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": null,
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "others_at_start_gb": 1.73,
+  "stages": [
+    {
+      "stage": "h3_image_text_encode",
+      "wall_s": 22.0,
+      "vram_peak_reserved_gb": 23.11,
+      "vram_peak_allocated_gb": 23.09,
+      "ram_peak_used_gb": 0.46
+    },
+    {
+      "stage": "h3_image_load_transformer",
+      "wall_s": 6.6,
+      "vram_peak_reserved_gb": 18.46,
+      "vram_peak_allocated_gb": 18.46,
+      "ram_peak_used_gb": 0.45
+    },
+    {
+      "stage": "h3_image_denoise_decode",
+      "wall_s": 288.4,
+      "vram_peak_reserved_gb": 22.28,
+      "vram_peak_allocated_gb": 21.71,
+      "ram_peak_used_gb": 1.31
+    }
+  ],
+  "peak_reserved_gb": 24.81,
+  "peak_allocated_gb": 24.79,
+  "placements": {
+    "text_encoder": "split (44 layers off the card: 12.7 GB unused past the conditioning layer, 26.8 GB streamed)",
+    "transformer": "split (36 blocks streamed, 43.2 GB)"
+  },
+  "canvas_generated": "5472x3072",
+  "full_path": "phase0/results/precision/tr-bf16__te-bf16_5472x3072.png",
+  "cut_path": "phase0/results/precision/tr-bf16__te-bf16_1344x768.png",
+  "finished_at": "2026-12-14T03:19:38+00:00"
+}

@@ -46,3 +46,6 @@ Thumbs.db
 
 # Claude
 .claude/
+
+# H3-Image precision and prompt tests: full-size renders and comparison sheets stay local (hundreds of MB)
+phase0/results/precision/*.png

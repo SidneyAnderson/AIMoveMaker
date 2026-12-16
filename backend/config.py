@@ -58,6 +58,27 @@ class Settings(BaseSettings):
     H3_MODEL_DIR: str = DEFAULT_LAYOUT["H3_MODEL_DIR"]
     H3_CONVERTED_DIR: str = DEFAULT_LAYOUT["H3_CONVERTED_DIR"]
 
+    # MiniMax-H3-Image precision, "bf16" or "nvfp4" (owner, December 14, 2026: as much quality as the RTX 5090 gives,
+    # even if slower). bf16 reads the vendor shards (H3-Image transformer_diffusers/, H3 text_encoder/) and streams
+    # what does not fit on the card; nvfp4 uses the converted checkpoints in H3_CONVERTED_DIR. The 4-bit transformer
+    # gave visibly crunchy texture at 1:1; bf16 matched the vendor's own published render.
+    H3_IMAGE_TRANSFORMER_PRECISION: str = "bf16"
+    H3_IMAGE_TEXT_ENCODER_PRECISION: str = "bf16"
+    # MiniMax-H3-Image-PE prompt expansion (the vendor's local stand-in for its API's Context-IR). H3-Image expects a
+    # detailed English description of the whole image; a one-line prompt gives flat, generic stills. The expander runs
+    # on SGLang in .venvs/pe as a subprocess of the image worker, before the text encoder, and is stopped before the
+    # render. A keyframe can turn it off (params.expand_prompt = false). Empty PE dir: IMAGE_MODEL_ROOT/MiniMax-H3-Image-PE.
+    H3_IMAGE_PE_ENABLED: bool = True
+    H3_IMAGE_PE_DIR: str = ""
+    H3_IMAGE_PE_PYTHON: str = ""     # empty: <repo>/.venvs/pe/bin/python (installer)
+    # FlashInfer compiles its kernels on first use and needs a full CUDA toolkit that matches the venv's torch (cu130).
+    H3_IMAGE_PE_CUDA_HOME: str = "/usr/local/cuda-13.0"
+    H3_IMAGE_PE_PORT: int = 30011
+    H3_IMAGE_PE_MEM_FRACTION: float = 0.90
+    H3_IMAGE_PE_MIN_FREE_GB: float = 23.2      # measured use 22.7 GB (December 14, 2026) plus a margin
+    H3_IMAGE_PE_START_TIMEOUT_S: int = 1800   # the first start compiles kernels (about 18 minutes on the owner's PC)
+    H3_IMAGE_PE_REQUEST_TIMEOUT_S: int = 1200
+
     # Import Model (v1.4 A6.2, INSTALL-07): staging, converted-library storage and the python that runs ModelOpt
     # quantization (the import / GPU venv; the API venv has no torch). Empty dirs default under STORAGE_BASE_PATH.
     IMPORT_STAGING_DIR: str = ""

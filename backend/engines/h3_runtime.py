@@ -104,6 +104,160 @@ def load_modelopt_component(model_dir: str, subfolder: str, cls_name: str, ckpt:
     return model
 
 
+def mmap_safetensors(path: str) -> dict:
+    """The tensors of one .safetensors file as views of a private mmap of it: nothing is read into RAM until used,
+    so a 62 GB bf16 transformer can be placed and streamed on a 50 GB WSL box (quality first, December 13, 2026)."""
+    import json
+    import struct
+
+    import torch
+
+    dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F8_E4M3": torch.float8_e4m3fn,
+              "I64": torch.int64, "I32": torch.int32, "U8": torch.uint8, "BOOL": torch.bool}
+    with open(path, "rb") as fh:
+        (header_len,) = struct.unpack("<Q", fh.read(8))
+        header = json.loads(fh.read(header_len))
+    size = os.path.getsize(path)
+    storage = torch.UntypedStorage.from_file(path, shared=False, nbytes=size)
+    base = 8 + header_len
+    out = {}
+    for name, meta in header.items():
+        if name == "__metadata__":
+            continue
+        start, end = meta["data_offsets"]
+        dtype = dtypes[meta["dtype"]]
+        t = torch.empty(0, dtype=dtype)
+        t.set_(storage, (base + start) // t.element_size(), tuple(meta["shape"]))
+        if (base + start) % t.element_size():
+            raise ValueError(f"{path}: tensor {name} is not aligned for {meta['dtype']}")
+        out[name] = t
+        if end > start:
+            MMAP_FILE_INDEX[t.data_ptr()] = (path, base + start, end - start, storage.data_ptr(), size)
+    return out
+
+
+# Where each mmap'd tensor lives on disk: data_ptr -> (path, file offset, bytes, mapping base, mapping size). The
+# mapping fields guard against a stale entry whose address was reused after its model was released. BlockStreamer reads streamed layers
+# with large file reads instead of mmap page faults: cold, page faults gave about 0.18 GB/s on the owner's PC against
+# 4.2 GB/s for sequential reads of the same shards (December 14, 2026), so a bf16 H3-Image still after the prompt
+# expander (which pushes the shards out of the page cache) took 1,628 s instead of about 300 s.
+MMAP_FILE_INDEX: dict[int, tuple[str, int, int]] = {}
+
+
+def plan_file_reads(tensors, index: dict | None = None):
+    """The disk reads that fill one streamed layer's staging buffer, or None when any tensor is not mmap'd from a
+    safetensors shard. Tensors of one file are read as one span when they lie close together (a block's weights are
+    contiguous in its shard). Each span starts in the buffer at the same offset modulo 512 as in the file, so every
+    tensor view keeps the alignment the file gives it. Returns (reads, views, nbytes): reads are (path, file_offset,
+    buf_offset, length); views are (tensor, buf_offset, nbytes)."""
+    index = MMAP_FILE_INDEX if index is None else index
+    by_file: dict[str, list] = {}
+    for t in tensors:
+        entry = index.get(t.data_ptr())
+        if entry is None:
+            return None
+        path, off, nbytes, map_base, map_size = entry
+        st = t.untyped_storage()
+        if st.data_ptr() != map_base or st.nbytes() != map_size or t.numel() * t.element_size() != nbytes:
+            index.pop(t.data_ptr(), None)
+            return None
+        by_file.setdefault(path, []).append((off, nbytes, t))
+    reads, views, cursor = [], [], 0
+    for path, items in by_file.items():
+        items.sort(key=lambda x: x[0])
+        spans, cur = [], [items[0]]
+        for item in items[1:]:
+            last_off, last_n, _ = cur[-1]
+            if item[0] - (last_off + last_n) <= 1 << 20:  # small gaps (other tensors) are cheaper to read than to skip
+                cur.append(item)
+            else:
+                spans.append(cur)
+                cur = [item]
+        spans.append(cur)
+        for span in spans:
+            first = span[0][0]
+            end = max(o + n for o, n, _ in span)
+            start = (cursor + 511) // 512 * 512 + first % 512
+            reads.append((path, first, start, end - first))
+            for off, nbytes, t in span:
+                views.append((t, start + off - first, nbytes))
+            cursor = start + end - first
+    return reads, views, cursor
+
+
+def read_spans(reads, buf_np, fds: dict) -> None:
+    """Fill `buf_np` (a uint8 numpy view of the staging buffer) with `reads` using positioned reads."""
+    for path, file_off, buf_off, length in reads:
+        fd = fds.get(path)
+        if fd is None:
+            fd = fds[path] = os.open(path, os.O_RDONLY)
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            except (AttributeError, OSError):
+                pass
+        done = 0
+        while done < length:
+            n = os.preadv(fd, [memoryview(buf_np[buf_off + done:buf_off + length])], file_off + done)
+            if n <= 0:
+                raise OSError(f"short read from {path} at {file_off + done}")
+            done += n
+
+
+def component_bf16_gb(model_dir: str, subfolder: str) -> float:
+    """On-disk size of a component's safetensors shards, in GiB."""
+    folder = Path(model_dir) / subfolder
+    return sum(p.stat().st_size for p in folder.glob("*.safetensors")) / 1024**3
+
+
+def load_bf16_component(model_dir: str, subfolder: str, cls_name: str):
+    """Build a component from its original bf16 safetensors shards without reading them into RAM (mmap, assign=True).
+    Every parameter the model declares must come from the shards: a missing key raises instead of loading silently
+    with empty weights."""
+    import diffusers
+    import torch
+    import transformers
+    from accelerate import init_empty_weights
+
+    folder = Path(model_dir) / subfolder
+    if hasattr(diffusers, cls_name):
+        cls = getattr(diffusers, cls_name)
+        with init_empty_weights():
+            model = cls.from_config(cls.load_config(model_dir, subfolder=subfolder))
+    else:
+        cls = getattr(transformers, cls_name)
+        config = transformers.AutoConfig.from_pretrained(model_dir, subfolder=subfolder)
+        with init_empty_weights():
+            model = cls._from_config(config, torch_dtype=torch.bfloat16)
+    shards = sorted(folder.glob("*.safetensors"))
+    if not shards:
+        raise FileNotFoundError(f"no safetensors shards in {folder}")
+    state: dict = {}
+    for shard in shards:
+        state.update(mmap_safetensors(str(shard)))
+    expected = set(model.state_dict().keys())
+    if not expected & set(state):
+        # transformers checkpoints may carry a different top-level prefix than the module tree; map by suffix
+        state = _match_prefixes(state, expected)
+    result = model.load_state_dict(state, assign=True, strict=False)
+    missing = [k for k in result.missing_keys if k in expected]
+    if missing:
+        raise RuntimeError(f"{cls_name}: {len(missing)} weights missing from {folder} (first: {missing[:3]})")
+    return model
+
+
+def _match_prefixes(state: dict, expected: set) -> dict:
+    out = {}
+    for key, value in state.items():
+        for prefix in ("model.", "language_model.", ""):
+            cand = key[len(prefix):] if prefix and key.startswith(prefix) else key
+            if cand in expected:
+                out[cand] = value
+                break
+        else:
+            out[key] = value
+    return out
+
+
 def denoise_headroom_gb(partition: str, width: int, height: int, frames: int, n_refs: int = 0) -> float:
     """VRAM to leave free for the denoise activations when the transformer is placed (C16-07)."""
     scale = max(0.25, (width * height * frames) / (1344 * 768 * 124))
@@ -311,7 +465,14 @@ class BlockStreamer:
         self.buf = torch.empty(max(total, 1), dtype=torch.uint8)
         self.pinned = _host_register(self.buf) if total else False
         self.hooks = []
+        file_layers = []
         for layer, entries in plan:
+            if entries and all(off is None for _, off, _ in entries):
+                # Not in the pinned buffer: read it from its shard in large chunks when every tensor is mmap'd.
+                fplan = plan_file_reads([t for t, _, _ in entries])
+                if fplan is not None:
+                    file_layers.append((layer, [(t, t.data) for t, _, _ in entries], fplan))
+                    continue
             views = []
             for t, off, nbytes in entries:
                 if off is None:
@@ -323,6 +484,8 @@ class BlockStreamer:
                 views.append((t, v))
             self.hooks.append(layer.register_forward_pre_hook(self._onload(views)))
             self.hooks.append(layer.register_forward_hook(self._offload(views)))
+        self.files = FileStager(file_layers) if file_layers else None
+        self.file_layers = len(file_layers)
 
     def _onload(self, views):
         pinned = self.pinned
@@ -345,6 +508,9 @@ class BlockStreamer:
         for h in self.hooks:
             h.remove()
         self.hooks = []
+        if getattr(self, "files", None) is not None:
+            self.files.release()
+            self.files = None
         if self.buf is not None and self.pinned:
             try:
                 torch.cuda.synchronize()
@@ -354,15 +520,148 @@ class BlockStreamer:
         self.buf, self.pinned = None, False
 
 
+class FileStager:
+    """Streamed layers read straight from their safetensors shards (December 14, 2026). Two pinned staging buffers,
+    each the size of the largest layer: while one layer computes, a reader thread fills the other buffer with the next
+    layer (positioned reads of whole spans), then its weights are copied to the GPU. The order wraps, so the first
+    streamed layer of the next denoise step is read while the last one runs. A reader waits on the CUDA event of the
+    previous copy out of its buffer before overwriting it."""
+
+    def __init__(self, layers):
+        import torch
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.layers = layers  # (layer, cpu views to restore, (reads, views, nbytes))
+        size = max(max(p[2] for _, _, p in layers), 1)
+        self.bufs = [torch.empty(size, dtype=torch.uint8) for _ in range(2)]
+        self.pinned = [_host_register(b) for b in self.bufs]
+        self.arrays = [b.numpy() for b in self.bufs]
+        self.events: list = [None, None]
+        self.fds: dict = {}
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="h3-file-stream")
+        self.pending = None   # (layer position, future, slot): at most one read in flight
+        self.next_slot = 0
+        self.read_s = 0.0
+        self.read_bytes = 0
+        self.hooks = []
+        for pos, (layer, cpu_views, _plan) in enumerate(layers):
+            self.hooks.append(layer.register_forward_pre_hook(self._onload(pos)))
+            self.hooks.append(layer.register_forward_hook(BlockStreamer._offload(cpu_views)))
+
+    def _read(self, pos: int, slot: int) -> None:
+        event = self.events[slot]
+        if event is not None:
+            event.synchronize()
+        reads = self.layers[pos][2][0]
+        t0 = time.perf_counter()
+        read_spans(reads, self.arrays[slot], self.fds)
+        self.read_s += time.perf_counter() - t0
+        self.read_bytes += sum(r[3] for r in reads)
+
+    def _submit(self, pos: int) -> None:
+        slot = self.next_slot
+        self.next_slot ^= 1
+        self.pending = (pos, self.pool.submit(self._read, pos, slot), slot)
+
+    def _take(self, pos: int) -> int:
+        """The slot holding layer `pos`, read now if the prefetch guessed another layer (a pass that skipped or
+        reordered streamed layers); a wrong guess is waited out and discarded, never used."""
+        if self.pending is not None and self.pending[0] != pos:
+            self.pending[1].result()
+            self.pending = None
+        if self.pending is None:
+            self._submit(pos)
+        _, future, slot = self.pending
+        self.pending = None
+        future.result()
+        return slot
+
+    def _onload(self, pos: int):
+        def hook(module, args):
+            import torch
+
+            slot = self._take(pos)
+            buf, pinned = self.bufs[slot], self.pinned[slot]
+            for t, off, nbytes in self.layers[pos][2][1]:
+                t.data = buf[off:off + nbytes].view(t.dtype).view(t.shape).to("cuda", non_blocking=pinned)
+            event = torch.cuda.Event()
+            event.record()
+            self.events[slot] = event
+            self._submit((pos + 1) % len(self.layers))
+        return hook
+
+    def release(self) -> None:
+        import torch
+
+        for h in self.hooks:
+            h.remove()
+        self.hooks = []
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.pending = None
+        try:
+            torch.cuda.synchronize()
+        except Exception:  # noqa: BLE001
+            pass
+        for buf, pinned in zip(self.bufs, self.pinned):
+            if pinned:
+                try:
+                    torch.cuda.cudart().cudaHostUnregister(buf.data_ptr())
+                except Exception:  # noqa: BLE001
+                    pass
+        for fd in self.fds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds, self.bufs, self.arrays = {}, [], []
+
+
+def readahead(tensors, index: dict | None = None) -> int:
+    """Ask the kernel to read the shard ranges behind mmap'd tensors in large chunks (POSIX_FADV_WILLNEED) before
+    they are copied to the GPU, so a cold load does not crawl through page faults. Returns the bytes requested."""
+    index = MMAP_FILE_INDEX if index is None else index
+    spans: dict[str, list] = {}
+    for t in tensors:
+        entry = index.get(t.data_ptr())
+        if entry is not None:
+            spans.setdefault(entry[0], []).append((entry[1], entry[2]))
+    total = 0
+    for path, items in spans.items():
+        items.sort()
+        merged = [list(items[0])]
+        for off, n in items[1:]:
+            last = merged[-1]
+            if off - (last[0] + last[1]) <= 1 << 20:
+                last[1] = max(last[1], off + n - last[0])
+            else:
+                merged.append([off, n])
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            for off, n in merged:
+                os.posix_fadvise(fd, off, n, os.POSIX_FADV_WILLNEED)
+                total += n
+        except (AttributeError, OSError):
+            pass
+        finally:
+            os.close(fd)
+    return total
+
+
 def _place_split(model, excess_gb: float, pinned: bool | float = False):
     """Put `model` on the GPU except the last layers holding about `excess_gb`, which stream from RAM a whole layer at
     a time (BlockStreamer): from one pinned buffer (fast, costs RAM) or from their mmap'd pages (no extra RAM). `pinned` True pins every streamed layer; a number pins only layers up to that many GB and
     streams the rest from mmap, so the pinned copy stays inside the RAM budget. Returns (layers, streamer or None)."""
     if excess_gb <= 0:
+        readahead(model.parameters())
         model.to("cuda")
         return 0, None
     chosen = _tail_layers(model, excess_gb)
     ids = {id(m) for m in chosen}
+    streamed = {id(p) for m in chosen for p in m.parameters()}
+    readahead(p for p in model.parameters() if id(p) not in streamed)
     pin_gb = excess_gb if pinned is True else float(pinned or 0)
     to_pin, total = [], 0.0
     for layer in chosen:
@@ -372,7 +671,8 @@ def _place_split(model, excess_gb: float, pinned: bool | float = False):
         to_pin.append(layer)
         total += size
     # Every streamed layer is a whole block moved by one hook pair (so row chunking runs inside it); the pinned ones
-    # come from the exact-size pinned buffer, the rest straight from their mmap'd pages.
+    # come from the exact-size pinned buffer, the rest from their shards in large reads (FileStager), or from their
+    # mmap'd pages when they are not mmap'd safetensors.
     streamer = BlockStreamer(chosen, copy=to_pin)
     for name, child in model.named_children():
         _to_cuda_except(child, ids)
