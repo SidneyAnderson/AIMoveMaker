@@ -172,8 +172,12 @@ def parse_response(response: dict, allowed_ratios: list) -> tuple[str, str, int]
 # Fixed cache sizes (December 15, 2026). Left to itself SGLang sizes its KV and Mamba caches to fill whatever is free
 # after the weights: with 3.3 GB held by other programs it took 5.5 GB of KV (89,415 tokens) and 4.7 GB of Mamba state
 # (32 slots), left 0 GB for its CUDA graph capture and hung there. One request needs at most the 16k context.
+# SGLang 0.5.23 keeps 5 Mamba state slots per running request with the radix cache on (max requests = slots // 5;
+# 4 slots refused to start, "resulting max_num_reqs=0"). 10 slots is two requests' worth, about 1.5 GB at the
+# measured 145 MB per slot.
 MAX_TOTAL_TOKENS = 20480
-MAMBA_CACHE_SLOTS = 4
+MAMBA_SLOTS_PER_REQUEST = 5
+MAMBA_CACHE_SLOTS = 2 * MAMBA_SLOTS_PER_REQUEST
 
 
 def server_command(python: Path, folder: Path, port: int, mem_fraction: float) -> list[str]:

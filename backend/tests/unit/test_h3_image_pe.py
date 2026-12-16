@@ -86,7 +86,10 @@ def test_the_server_is_local_single_request_and_without_autotune(tmp_path):
     assert "--disable-flashinfer-autotune" in cmd and "--constrained-json-disable-any-whitespace" in cmd
     # December 15, 2026: uncapped caches filled the card and the CUDA graph capture hung with 0 GB free.
     assert cmd[cmd.index("--max-total-tokens") + 1] == "20480"
-    assert cmd[cmd.index("--max-mamba-cache-size") + 1] == "4"
+    # SGLang keeps 5 Mamba slots per request; 4 slots meant zero requests and the server refused to start.
+    slots = int(cmd[cmd.index("--max-mamba-cache-size") + 1])
+    max_running = int(cmd[cmd.index("--max-running-requests") + 1])
+    assert slots // pe.MAMBA_SLOTS_PER_REQUEST >= max_running
     assert int(cmd[cmd.index("--context-length") + 1]) <= pe.MAX_TOTAL_TOKENS
 
 
