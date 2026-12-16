@@ -109,6 +109,13 @@ def main(argv=None) -> int:
         out = rt.render(args.prompt, width=w, height=h, seed=args.seed)
         result["timing_s"]["render"] = round(time.time() - t, 1)
         result["stages"] = out.stages  # per stage: wall_s, VRAM peaks (GiB), RAM peak
+        streamed = {}
+        for name in ("_te_stream", "_tr_stream"):
+            files = getattr(getattr(rt, name, None), "files", None)
+            if files is not None:  # streamed layers read from their shards (FileStager, December 15, 2026)
+                streamed[name.strip("_")] = {"file_layers": len(files.layers), "read_gb": round(files.read_bytes / 1024**3, 1),
+                                             "read_s": round(files.read_s, 1)}
+        result["file_streaming"] = streamed
         for row in out.stages:
             result["timing_s"][f"stage:{row.get('stage')}"] = row.get("wall_s")
         t = time.time()

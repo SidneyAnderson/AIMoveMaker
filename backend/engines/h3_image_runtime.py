@@ -227,7 +227,7 @@ class H3ImageRuntime:
         needed = max(0.0, te_gb - unused_gb - (free_gb - headroom_gb))
         if needed > budget:
             raise InsufficientMemory("h3_image_text_encoder", te_gb - unused_gb, free_gb, budget)
-        offloaded, _ = _place_split(te, min(te_gb, needed + unused_gb))
+        offloaded, self._te_stream = _place_split(te, min(te_gb, needed + unused_gb))
         self.placements["text_encoder"] = "gpu" if not offloaded else (
             f"split ({offloaded} layers off the card: {unused_gb:.1f} GB unused past the conditioning layer, "
             f"{needed:.1f} GB streamed)")
@@ -269,6 +269,12 @@ class H3ImageRuntime:
         self.transformer_resident = False
         gc.collect()
         torch.cuda.empty_cache()
+
+    def _release_te_stream(self) -> None:
+        """The text encoder's streamed layers: its pinned buffers, reader thread and shard handles."""
+        streamer, self._te_stream = getattr(self, "_te_stream", None), None
+        if streamer is not None:
+            streamer.release()
 
     def _sub_pipeline(self, keep, workflow: str):
         """The blocks of one workflow (`text2image` or `image_conditioned`), flattened, keeping the names `keep`
@@ -317,6 +323,7 @@ class H3ImageRuntime:
             finally:
                 del stage1
                 _release_module(getattr(self.pipe, "text_encoder", None))
+                self._release_te_stream()
                 self.loaded_text_encoder = False
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -351,6 +358,7 @@ class H3ImageRuntime:
         import torch
 
         self._release_transformer()
+        self._release_te_stream()
         pipe, self.pipe = self.pipe, None
         if pipe is not None:
             for name in getattr(pipe, "component_names", []):
