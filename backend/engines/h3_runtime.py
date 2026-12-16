@@ -185,22 +185,42 @@ def plan_file_reads(tensors, index: dict | None = None):
     return reads, views, cursor
 
 
-def read_spans(reads, buf_np, fds: dict) -> None:
-    """Fill `buf_np` (a uint8 numpy view of the staging buffer) with `reads` using positioned reads."""
+READ_CHUNK = 64 << 20
+READ_THREADS = 8   # December 15, 2026, cold shard on the owner's PC: one buffered stream 0.93 GB/s, eight 3.97 GB/s
+
+
+def _fd(path: str, fds: dict) -> int:
+    fd = fds.get(path)
+    if fd is None:
+        fd = fds[path] = os.open(path, os.O_RDONLY)
+    return fd
+
+
+def _pread_into(fd: int, view, file_off: int, path: str) -> None:
+    done, length = 0, len(view)
+    while done < length:
+        n = os.preadv(fd, [view[done:]], file_off + done)
+        if n <= 0:
+            raise OSError(f"short read from {path} at {file_off + done}")
+        done += n
+
+
+def read_spans(reads, buf_np, fds: dict, pool=None) -> None:
+    """Fill `buf_np` (a uint8 numpy view of the staging buffer) with `reads` using positioned reads. With a thread
+    pool the spans are cut into 64 MB chunks read in parallel: buffered reads stay in the page cache (so later denoise
+    steps can hit it) and reach the disk's speed only with several in flight."""
+    jobs = []
     for path, file_off, buf_off, length in reads:
-        fd = fds.get(path)
-        if fd is None:
-            fd = fds[path] = os.open(path, os.O_RDONLY)
-            try:
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
-            except (AttributeError, OSError):
-                pass
-        done = 0
-        while done < length:
-            n = os.preadv(fd, [memoryview(buf_np[buf_off + done:buf_off + length])], file_off + done)
-            if n <= 0:
-                raise OSError(f"short read from {path} at {file_off + done}")
-            done += n
+        fd = _fd(path, fds)
+        mv = memoryview(buf_np[buf_off:buf_off + length])
+        for start in range(0, length, READ_CHUNK if pool is not None else max(length, 1)):
+            jobs.append((fd, mv[start:start + (READ_CHUNK if pool is not None else length)], file_off + start, path))
+    if pool is None:
+        for job in jobs:
+            _pread_into(*job)
+        return
+    for future in [pool.submit(_pread_into, *job) for job in jobs]:
+        future.result()
 
 
 def component_bf16_gb(model_dir: str, subfolder: str) -> float:
@@ -539,6 +559,7 @@ class FileStager:
         self.events: list = [None, None]
         self.fds: dict = {}
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="h3-file-stream")
+        self.chunks = ThreadPoolExecutor(READ_THREADS, thread_name_prefix="h3-file-read")
         self.pending = None   # (layer position, future, slot): at most one read in flight
         self.next_slot = 0
         self.read_s = 0.0
@@ -554,7 +575,7 @@ class FileStager:
             event.synchronize()
         reads = self.layers[pos][2][0]
         t0 = time.perf_counter()
-        read_spans(reads, self.arrays[slot], self.fds)
+        read_spans(reads, self.arrays[slot], self.fds, self.chunks)
         self.read_s += time.perf_counter() - t0
         self.read_bytes += sum(r[3] for r in reads)
 
@@ -597,6 +618,7 @@ class FileStager:
             h.remove()
         self.hooks = []
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self.chunks.shutdown(wait=True, cancel_futures=True)
         self.pending = None
         try:
             torch.cuda.synchronize()
@@ -617,15 +639,19 @@ class FileStager:
 
 
 def readahead(tensors, index: dict | None = None) -> int:
-    """Ask the kernel to read the shard ranges behind mmap'd tensors in large chunks (POSIX_FADV_WILLNEED) before
-    they are copied to the GPU, so a cold load does not crawl through page faults. Returns the bytes requested."""
+    """Read the shard ranges behind mmap'd tensors into the page cache with parallel 64 MB reads before they are
+    copied to the GPU, so the copy's page faults hit memory instead of crawling through a cold disk (one buffered
+    stream ran at 0.93 GB/s on the owner's PC, eight at 3.97 GB/s). Returns the bytes read."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
     index = MMAP_FILE_INDEX if index is None else index
     spans: dict[str, list] = {}
     for t in tensors:
         entry = index.get(t.data_ptr())
         if entry is not None:
             spans.setdefault(entry[0], []).append((entry[1], entry[2]))
-    total = 0
+    chunks = []
     for path, items in spans.items():
         items.sort()
         merged = [list(items[0])]
@@ -635,19 +661,33 @@ def readahead(tensors, index: dict | None = None) -> int:
                 last[1] = max(last[1], off + n - last[0])
             else:
                 merged.append([off, n])
+        for off, n in merged:
+            chunks.extend((path, o, min(READ_CHUNK, off + n - o)) for o in range(off, off + n, READ_CHUNK))
+    if not chunks:
+        return 0
+    local = threading.local()
+    fds: dict = {}
+    lock = threading.Lock()
+
+    def read(chunk) -> int:
+        path, off, n = chunk
+        scratch = getattr(local, "buf", None)
+        if scratch is None:
+            scratch = local.buf = bytearray(READ_CHUNK)
+        with lock:
+            fd = _fd(path, fds)
         try:
-            fd = os.open(path, os.O_RDONLY)
+            _pread_into(fd, memoryview(scratch)[:n], off, path)
         except OSError:
-            continue
-        try:
-            for off, n in merged:
-                os.posix_fadvise(fd, off, n, os.POSIX_FADV_WILLNEED)
-                total += n
-        except (AttributeError, OSError):
-            pass
-        finally:
+            return 0
+        return n
+
+    try:
+        with ThreadPoolExecutor(READ_THREADS, thread_name_prefix="h3-readahead") as pool:
+            return sum(pool.map(read, chunks))
+    finally:
+        for fd in fds.values():
             os.close(fd)
-    return total
 
 
 def _place_split(model, excess_gb: float, pinned: bool | float = False):

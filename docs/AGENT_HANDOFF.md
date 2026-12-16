@@ -306,8 +306,10 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    Sid judged the NVFP4 stills washed out; the bf16 runtime reproduced the vendor's own reference render. The rest of
    the quality gap was the prompt: H3-Image wants a long description, so text-to-image stills are first expanded by
    MiniMax-H3-Image-PE (SGLang in `.venvs/pe`, `backend/engines/h3_image_pe.py`), and the expansion is saved on the
-   keyframe and shown in the storyboard. Streamed bf16 layers are read from their shards with large reads
-   (`FileStager` in `h3_runtime.py`): cold, mmap page faults ran at about 0.18 GB/s against 4.2 GB/s for reads.
+   keyframe and shown in the storyboard. WSL drops the page cache between runs, so every render starts cold: the
+   bf16 shards are now read with eight parallel 64 MB reads (`readahead` for resident layers, `FileStager` for
+   streamed ones, in `h3_runtime.py`). One buffered stream ran at 0.93 GB/s, eight at 3.97 GB/s. The expanded
+   harbour still at 5472x3072, cold: 1,623 s before, 304 s after, pixel-identical output.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 

@@ -84,3 +84,26 @@ def test_readahead_asks_for_the_shard_ranges(tmp_path):
     expected = sum(v.numel() * v.element_size() for v in tensors.values())
     assert readahead(loaded.values()) >= expected
     assert readahead([torch.zeros(3)]) == 0
+
+
+def test_parallel_chunked_reads_give_the_same_bytes(tmp_path, monkeypatch):
+    """Eight 64 MB reads in flight (December 15, 2026: 3.97 GB/s cold against 0.93 GB/s for one stream). Small chunks
+    here so every span is cut into several pieces."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend.engines import h3_runtime
+
+    monkeypatch.setattr(h3_runtime, "READ_CHUNK", 100)
+    tensors, loaded = _block_file(tmp_path)
+    plan = h3_runtime.plan_file_reads([loaded[n] for n in tensors])
+    reads, views, nbytes = plan
+    buf = torch.empty(nbytes, dtype=torch.uint8)
+    fds: dict = {}
+    with ThreadPoolExecutor(4) as pool:
+        h3_runtime.read_spans(reads, buf.numpy(), fds, pool)
+    for t, off, n in views:
+        assert torch.equal(buf[off:off + n].view(t.dtype).view(t.shape), t)
+    for fd in fds.values():
+        os.close(fd)
+    assert h3_runtime.readahead(loaded.values()) >= sum(v.numel() * v.element_size() for v in tensors.values())
