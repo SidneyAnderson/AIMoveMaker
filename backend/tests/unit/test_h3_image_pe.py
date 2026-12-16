@@ -84,6 +84,10 @@ def test_the_server_is_local_single_request_and_without_autotune(tmp_path):
     assert cmd[1] == "serve" and cmd[cmd.index("--host") + 1] == "127.0.0.1"
     assert cmd[cmd.index("--max-running-requests") + 1] == "1"
     assert "--disable-flashinfer-autotune" in cmd and "--constrained-json-disable-any-whitespace" in cmd
+    # December 15, 2026: uncapped caches filled the card and the CUDA graph capture hung with 0 GB free.
+    assert cmd[cmd.index("--max-total-tokens") + 1] == "20480"
+    assert cmd[cmd.index("--max-mamba-cache-size") + 1] == "4"
+    assert int(cmd[cmd.index("--context-length") + 1]) <= pe.MAX_TOTAL_TOKENS
 
 
 class FakeProc:
@@ -196,10 +200,10 @@ class _Pipeline:
         _Pipeline.unloaded += 1
 
 
-def _run(monkeypatch, params, keyframe=None, expansion=None, error=None):
+def _run(monkeypatch, params, keyframe=None, expansion=None, error=None, status="running"):
     from backend.tasks import generation_tasks as gt
 
-    store = _Store(keyframe, SimpleNamespace(route_trace={"model": "minimax_h3_image"}))
+    store = _Store(keyframe, SimpleNamespace(route_trace={"model": "minimax_h3_image"}, status=status))
     monkeypatch.setattr(gt, "_sync_session", store.session)
     asked = []
 
@@ -284,3 +288,13 @@ def test_only_h3_image_text_to_image_is_expanded(monkeypatch):
     assert not gt._wants_prompt_expansion({"model_path": "/h3i", "positive_prompt": "  "})
     monkeypatch.setattr(gt.SETTINGS, "H3_IMAGE_PE_ENABLED", False)
     assert not gt._wants_prompt_expansion({"model_path": "/h3i", "positive_prompt": "x"})
+
+
+def test_a_job_cancelled_during_expansion_renders_nothing(monkeypatch):
+    """December 15, 2026: a job cancelled while the expander started went on to render the one-line prompt."""
+    from backend.tasks import generation_tasks as gt
+
+    params = {"positive_prompt": "a harbour", "keyframe_id": "kf-1"}
+    with pytest.raises(gt.JobCancelledDuringExpansion):
+        _run(monkeypatch, params, SimpleNamespace(params={}), status="cancelled",
+             error=pe.PromptExpansionFailed("the job was cancelled while the expander started"))
