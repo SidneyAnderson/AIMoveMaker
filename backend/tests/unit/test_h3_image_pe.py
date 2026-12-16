@@ -308,7 +308,7 @@ def test_build_jobs_follow_available_memory(tmp_path, monkeypatch):
     monkeypatch.setattr(pe.os, "cpu_count", lambda: 24)
     mem = tmp_path / "meminfo"
     mem.write_text("MemTotal:       53455872 kB\nMemAvailable:   51380224 kB\n", encoding="ascii")
-    assert pe.build_jobs(SimpleNamespace(), str(mem)) == 9          # 49 GB free, 5 GB a job
+    assert pe.build_jobs(SimpleNamespace(), str(mem)) == 6          # 49 GB free, 8 GB a job
     mem.write_text("MemAvailable:   2097152 kB\n", encoding="ascii")
     assert pe.build_jobs(SimpleNamespace(), str(mem)) == 1          # never zero
     assert pe.build_jobs(SimpleNamespace(H3_IMAGE_PE_BUILD_JOBS=3), str(mem)) == 3

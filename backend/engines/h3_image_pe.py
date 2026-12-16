@@ -103,14 +103,15 @@ PE_MEASURED_GB = 22.7
 
 
 # FlashInfer compiles its FP4 kernels on the first start of each .venvs/pe (the venv path is part of its build file).
-# Left to itself ninja runs one job per CPU thread plus two; one cicc took up to 3.3 GB, and 16 of them filled the
-# owner's 50 GB of RAM and 47 GB of swap (December 16, 2026). Allow one job per 5 GB of available memory.
-BUILD_GB_PER_JOB = 5.0
+# Left to itself ninja runs one job per CPU thread plus two: 16 cicc processes filled the owner's 50 GB of RAM and
+# 47 GB of swap (December 16, 2026). Unswapped, one cicc held 5.0 to 5.5 GB, so nine filled the RAM again. Allow one
+# job per 8 GB of available memory.
+BUILD_GB_PER_JOB = 8.0
 
 
 def build_jobs(s=None, meminfo: str = "/proc/meminfo") -> int:
     """Parallel compile jobs for FlashInfer's first-start build: H3_IMAGE_PE_BUILD_JOBS when set above 0,
-    else one per 5 GB of MemAvailable, between 1 and the CPU count."""
+    else one per 8 GB of MemAvailable, between 1 and the CPU count."""
     fixed = int(getattr(s, "H3_IMAGE_PE_BUILD_JOBS", 0) or 0)
     if fixed > 0:
         return fixed
