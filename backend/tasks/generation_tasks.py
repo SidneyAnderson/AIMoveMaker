@@ -537,6 +537,10 @@ def _image_job_label(params: dict) -> str:
     return {"t2i": "still", "i2i": "image to image", "inpaint": "inpaint", "outpaint": "outpaint"}.get(mode, mode)
 
 
+class JobCancelledDuringExpansion(Exception):
+    """The user cancelled an H3-Image job while its prompt was being expanded: stop instead of rendering."""
+
+
 def _job_status(job_id: str) -> str | None:
     try:
         from backend.models.job import Job
@@ -612,6 +616,8 @@ def _expand_h3_image_prompt(job_id: str, params: dict, reporter, pipeline) -> No
             record.update(status="failed", reason=str(exc)[:2000], log=str(log_path))
         if record["status"] != "expanded":
             logger.warning(f"Job {job_id}: prompt expansion {record['status']}: {record.get('reason')}")
+        if _job_status(job_id) == "cancelled":
+            raise JobCancelledDuringExpansion(job_id)
     if record.get("expanded"):
         params["positive_prompt"] = record["expanded"]
     params["prompt_expansion"] = record
@@ -832,6 +838,11 @@ def _image_generation_body(self, job_id: str, params: dict, reporter):
 
         return {"job_id": job_id, "status": "done", "asset_ids": asset_ids}
 
+    except JobCancelledDuringExpansion:
+        # The job row already says cancelled (the user did it); leave it so, and render nothing.
+        logger.info(f"Image job {job_id} was cancelled while its prompt was being expanded; nothing rendered")
+        reporter.finish("cancelled")
+        return {"job_id": job_id, "status": "cancelled"}
     except Exception as e:
         from backend.gpu_preflight import GpuBusyExternal
         from backend.pipelines.image import LoraLoadFailed

@@ -169,15 +169,24 @@ def parse_response(response: dict, allowed_ratios: list) -> tuple[str, str, int]
     return caption.strip(), ratio, len(message.get("reasoning_content") or "")
 
 
+# Fixed cache sizes (December 15, 2026). Left to itself SGLang sizes its KV and Mamba caches to fill whatever is free
+# after the weights: with 3.3 GB held by other programs it took 5.5 GB of KV (89,415 tokens) and 4.7 GB of Mamba state
+# (32 slots), left 0 GB for its CUDA graph capture and hung there. One request needs at most the 16k context.
+MAX_TOTAL_TOKENS = 20480
+MAMBA_CACHE_SLOTS = 4
+
+
 def server_command(python: Path, folder: Path, port: int, mem_fraction: float) -> list[str]:
     """The vendor's `sglang serve` flags, plus what one request on a shared 32 GB card needs: one running request,
-    CUDA graphs for batch 1 only, a 16k context (the task prompt is about 3.6k tokens, the answer at most 4,096), and
-    no FlashInfer autotune (it stalled on the owner's PC). Bound to 127.0.0.1: only the worker talks to it."""
+    CUDA graphs for batch 1 only, a 16k context (the task prompt is about 3.6k tokens, the answer at most 4,096),
+    caches capped to that one request, and no FlashInfer autotune (it stalled on the owner's PC). Bound to
+    127.0.0.1: only the worker talks to it."""
     return [str(python.parent / "sglang"), "serve", "--model-path", str(folder), "--served-model-name", SERVED_NAME,
             "--model-type", "llm", "--reasoning-parser", "qwen3", "--grammar-backend", "xgrammar",
             "--constrained-json-disable-any-whitespace", "--host", "127.0.0.1", "--port", str(port),
             "--mem-fraction-static", f"{mem_fraction:.2f}", "--max-running-requests", "1",
             "--cuda-graph-max-bs-decode", "1", "--cuda-graph-max-bs-prefill", "1", "--context-length", "16384",
+            "--max-total-tokens", str(MAX_TOTAL_TOKENS), "--max-mamba-cache-size", str(MAMBA_CACHE_SLOTS),
             "--disable-flashinfer-autotune"]
 
 
