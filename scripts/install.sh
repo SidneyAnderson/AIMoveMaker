@@ -3,8 +3,8 @@
 # AI Movie Maker installer for Ubuntu 22.04+ and WSL 2 on a Windows host
 # PRD addendum v1.4 INSTALL-01 to INSTALL-05 (amended by v1.5 B7: venvs h3, audio, import; upscale added by B11).
 #
-#   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-upscaler] [--skip-frontend] [--dry-run]
-#                      [--models all|none|<comma list>] [--skip-models] [--skip-h3-convert]
+#   scripts/install.sh [--root DIR] [--skip-apt] [--skip-venvs] [--skip-upscaler] [--skip-pe] [--skip-frontend]
+#                      [--dry-run] [--models all|none|<comma list>] [--skip-models] [--skip-h3-convert]
 #   scripts/install.sh --redis-only      install or upgrade native Redis and stop there (needs root)
 #   REDIS_SERIES=7.4 (default) picks the Redis release line that apt is pinned to.
 #   --env-root DIR (or ENV_ROOT) keeps the Python environments in DIR and links them into the install root. Use a
@@ -12,7 +12,8 @@
 #
 # Installs and starts native redis-server (no Docker, no Memurai), ffmpeg and rsync; creates the app venv and the
 # engine venvs .venvs/h3, .venvs/audio, .venvs/import, .venvs/upscale (with the LightX2V source at a pinned commit in
-# .vendor/LightX2V, for the RelayVSR upscaler); installs the pinned requirements; builds the frontend; creates
+# .vendor/LightX2V, for the RelayVSR upscaler) and .venvs/pe (SGLang for the MiniMax-H3-Image prompt expander, with the
+# CUDA 13.0 toolkit it compiles kernels with); installs the pinned requirements; builds the frontend; creates
 # .env (mode 0600) from .env.example; runs Alembic migrations; seeds the bootstrap Admin and the model packs.
 # On a Windows host run it inside WSL 2 (Ubuntu), never from PowerShell.
 # ============================================================================
@@ -20,7 +21,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_FRONTEND=false; DRY_RUN=false; REDIS_ONLY=false
+SKIP_APT=false; SKIP_VENVS=false; SKIP_UPSCALER=false; SKIP_PE=false; SKIP_FRONTEND=false; DRY_RUN=false; REDIS_ONLY=false
 MODELS="all"; SKIP_H3_CONVERT=false   # foundation model downloads (LoRAs are never downloaded)
 REDIS_SERIES="${REDIS_SERIES:-7.4}"   # the spec names Redis 7 (v1 3.4); 7.4 is its last release line
 ENV_ROOT="${ENV_ROOT:-}"              # where venv, .venvs and .vendor really live; empty = inside the install root
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
         --skip-apt) SKIP_APT=true; shift ;;
         --skip-venvs) SKIP_VENVS=true; shift ;;
         --skip-upscaler) SKIP_UPSCALER=true; shift ;;
+        --skip-pe) SKIP_PE=true; shift ;;
         --skip-frontend) SKIP_FRONTEND=true; shift ;;
         --dry-run) DRY_RUN=true; shift ;;
         --redis-only) REDIS_ONLY=true; shift ;;
@@ -232,6 +234,32 @@ if ! $SKIP_VENVS && ! $SKIP_UPSCALER; then
     run git -C "$ROOT/.vendor/LightX2V" checkout --quiet "$LIGHTX2V_COMMIT"
     make_venv "$ROOT/.venvs/upscale" "$ROOT/requirements/upscale.txt"
     run "$ROOT/.venvs/upscale/bin/pip" install -q --no-deps -e "$ROOT/.vendor/LightX2V"
+fi
+
+# MiniMax-H3-Image prompt expander (December 15, 2026): MiniMax-H3-Image-PE on SGLang, in its own venv, run as a
+# subprocess of the gpu_h3 worker before an H3-Image still. FlashInfer compiles its kernels on first use and needs a
+# full CUDA 13.0 toolkit matching the venv's torch (the pip nvcc wheel has no headers), so the toolkit comes from
+# NVIDIA's apt repository (WSL-Ubuntu flavour on WSL: it never installs a Linux GPU driver). The weights (about 18 GB)
+# come with --models h3-image-pe.
+PE_CUDA_HOME="${H3_IMAGE_PE_CUDA_HOME:-/usr/local/cuda-13.0}"
+if ! $SKIP_VENVS && ! $SKIP_PE; then
+    info "Prompt expander venv (.venvs/pe): SGLang 0.5.23 for MiniMax-H3-Image-PE"
+    if [[ ! -x "$PE_CUDA_HOME/bin/nvcc" ]]; then
+        if $SKIP_APT; then
+            warn "No CUDA 13.0 toolkit at $PE_CUDA_HOME, and --skip-apt is set. The prompt expander cannot compile its"
+            warn "  kernels until it is installed (apt package cuda-toolkit-13-0) or H3_IMAGE_PE_CUDA_HOME points at one."
+        else
+            if ! dpkg -s cuda-keyring &>/dev/null; then
+                CUDA_REPO="ubuntu2204"; is_wsl && CUDA_REPO="wsl-ubuntu"
+                run wget -q -O /tmp/cuda-keyring.deb \
+                    "https://developer.download.nvidia.com/compute/cuda/repos/$CUDA_REPO/x86_64/cuda-keyring_1.1-1_all.deb"
+                run $SUDO dpkg -i /tmp/cuda-keyring.deb
+                run $SUDO apt-get update -qq
+            fi
+            run $SUDO apt-get install -y -qq cuda-toolkit-13-0
+        fi
+    fi
+    make_venv "$ROOT/.venvs/pe" "$ROOT/requirements/pe.txt"
 fi
 
 # ---------------------------------------------------------------------------

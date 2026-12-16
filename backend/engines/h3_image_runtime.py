@@ -31,6 +31,8 @@ from typing import Any
 
 from backend.engines.h3_runtime import (
     _place_split,
+    component_bf16_gb,
+    load_bf16_component,
     _release_module,
     install_fast_nvfp4_dequant,
     install_lean_prompt_embeds,
@@ -70,6 +72,10 @@ class H3ImageCheckpoints:
     h3_dir: str                    # MiniMaxAI/MiniMax-H3 layout: the text encoder's config
     text_encoder_ckpt: str         # H3's ModelOpt NVFP4 text encoder (modelopt_nvfp4.pth)
     transformer_ckpt: str          # H3-Image's ModelOpt NVFP4 transformer (modelopt_nvfp4.pth)
+    # "nvfp4" (the converted checkpoints above) or "bf16" (the vendor's own shards, mmap'd and placed with partial
+    # residency: as many layers on the card as fit, the rest streamed from disk). December 13, 2026, quality first.
+    transformer_precision: str = "nvfp4"
+    text_encoder_precision: str = "nvfp4"
 
 
 @dataclass
@@ -83,8 +89,49 @@ class ImageRenderOutput:
     stages: list = field(default_factory=list)   # model-manager stage rows (GiB) of this render
 
 
+PRECISIONS = ("nvfp4", "bf16")
+
+
+def with_precision(ck: H3ImageCheckpoints, transformer: str = "nvfp4", text_encoder: str = "nvfp4"):
+    """The same install at another precision. bf16 reads the vendor shards: transformer_diffusers/ in the H3-Image
+    folder and text_encoder/ in the H3 folder. Raises H3ImageUnavailable naming what is not on disk."""
+    import dataclasses
+
+    for value in (transformer, text_encoder):
+        if value not in PRECISIONS:
+            raise ValueError(f"precision must be one of {PRECISIONS}, not {value!r}")
+    ck = dataclasses.replace(ck, transformer_precision=transformer, text_encoder_precision=text_encoder)
+    missing = missing_components(ck)
+    if missing:
+        raise H3ImageUnavailable("image_runtime_unavailable: MiniMax-H3-Image needs " + "; ".join(missing))
+    return ck
+
+
+def missing_components(ck: H3ImageCheckpoints) -> list[str]:
+    """What this install lacks to run `ck` at its precisions (empty when it can run)."""
+    missing = []
+    if not (Path(ck.image_dir) / "modular_model_index.json").is_file():
+        missing.append(f"the MiniMax-H3-Image folder ({ck.image_dir})")
+    if not (Path(ck.h3_dir) / "text_encoder" / "config.json").is_file():
+        missing.append(f"the MiniMax-H3 text encoder config ({ck.h3_dir}/text_encoder)")
+    if ck.text_encoder_precision == "bf16":
+        if not list((Path(ck.h3_dir) / "text_encoder").glob("*.safetensors")):
+            missing.append(f"H3's bf16 text encoder shards ({Path(ck.h3_dir) / 'text_encoder'})")
+    elif not Path(ck.text_encoder_ckpt).is_file():
+        missing.append(f"H3's NVFP4 text encoder ({ck.text_encoder_ckpt})")
+    if ck.transformer_precision == "bf16":
+        if not list((Path(ck.image_dir) / TRANSFORMER_SUBFOLDER).glob("*.safetensors")):
+            missing.append(f"the bf16 H3-Image transformer shards ({Path(ck.image_dir) / TRANSFORMER_SUBFOLDER})")
+    elif not Path(ck.transformer_ckpt).is_file():
+        missing.append(f"the NVFP4 H3-Image transformer ({ck.transformer_ckpt}; the installer's convert step makes it: "
+                       "scripts/download_models.py --models h3-image)")
+    return missing
+
+
 def checkpoints_from_settings(image_dir: str, settings=None) -> H3ImageCheckpoints:
-    """The checkpoints this install would use for `image_dir`. Raises H3ImageUnavailable naming what is missing."""
+    """The checkpoints this install uses for `image_dir`, at H3_IMAGE_TRANSFORMER_PRECISION and
+    H3_IMAGE_TEXT_ENCODER_PRECISION (bf16 by default since December 15, 2026: the owner judged the 4-bit stills washed
+    out, and full bf16 matched the vendor's own reference render). Raises H3ImageUnavailable naming what is missing."""
     if settings is None:
         from backend.config import get_settings
 
@@ -93,17 +140,14 @@ def checkpoints_from_settings(image_dir: str, settings=None) -> H3ImageCheckpoin
     ck = H3ImageCheckpoints(
         image_dir=str(image_dir), h3_dir=str(settings.H3_MODEL_DIR or ""),
         text_encoder_ckpt=str(conv / TEXT_ENCODER_CKPT / "modelopt_nvfp4.pth"),
-        transformer_ckpt=str(conv / IMAGE_TRANSFORMER_CKPT / "modelopt_nvfp4.pth"))
-    missing = []
-    if not (Path(ck.image_dir) / "modular_model_index.json").is_file():
-        missing.append(f"the MiniMax-H3-Image folder ({ck.image_dir})")
-    if not (Path(ck.h3_dir) / "text_encoder" / "config.json").is_file():
-        missing.append(f"the MiniMax-H3 text encoder config ({ck.h3_dir}/text_encoder)")
-    if not Path(ck.text_encoder_ckpt).is_file():
-        missing.append(f"H3's NVFP4 text encoder ({ck.text_encoder_ckpt})")
-    if not Path(ck.transformer_ckpt).is_file():
-        missing.append(f"the NVFP4 H3-Image transformer ({ck.transformer_ckpt}; the installer's convert step makes it: "
-                       "scripts/download_models.py --models h3-image)")
+        transformer_ckpt=str(conv / IMAGE_TRANSFORMER_CKPT / "modelopt_nvfp4.pth"),
+        transformer_precision=getattr(settings, "H3_IMAGE_TRANSFORMER_PRECISION", "nvfp4"),
+        text_encoder_precision=getattr(settings, "H3_IMAGE_TEXT_ENCODER_PRECISION", "nvfp4"))
+    for value in (ck.transformer_precision, ck.text_encoder_precision):
+        if value not in PRECISIONS:
+            raise H3ImageUnavailable(f"image_runtime_unavailable: H3-Image precision must be one of {PRECISIONS}, "
+                                     f"not {value!r}")
+    missing = missing_components(ck)
     if missing:
         raise H3ImageUnavailable("image_runtime_unavailable: MiniMax-H3-Image needs " + "; ".join(missing))
     return ck
@@ -166,11 +210,16 @@ class H3ImageRuntime:
             return
         from backend.model_manager import GIB, InsufficientMemory, get_model_manager
 
-        te_gb = os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB
+        bf16 = self.ckpts.text_encoder_precision == "bf16"
+        te_gb = (component_bf16_gb(self.ckpts.h3_dir, "text_encoder") if bf16
+                 else os.path.getsize(self.ckpts.text_encoder_ckpt) / GIB)
         free_gb = usable_vram_gb()
-        budget = get_model_manager().ram_budget_gb()
-        te = load_modelopt_component(self.ckpts.h3_dir, "text_encoder", TEXT_ENCODER_CLASS,
-                                     self.ckpts.text_encoder_ckpt)
+        # bf16 layers off the card are read from their shards a layer at a time into two small pinned buffers
+        # (FileStager), so they do not draw on the pinned-RAM budget and do not depend on the page cache.
+        budget = float("inf") if bf16 else get_model_manager().ram_budget_gb()
+        te = (load_bf16_component(self.ckpts.h3_dir, "text_encoder", TEXT_ENCODER_CLASS) if bf16 else
+              load_modelopt_component(self.ckpts.h3_dir, "text_encoder", TEXT_ENCODER_CLASS,
+                                      self.ckpts.text_encoder_ckpt))
         unused_gb = 0.0
         if getattr(self, "lean_encode", False):
             unused_gb = sum(p.numel() * p.element_size() for layer in text_encoder_layers_needed(te)
@@ -178,7 +227,7 @@ class H3ImageRuntime:
         needed = max(0.0, te_gb - unused_gb - (free_gb - headroom_gb))
         if needed > budget:
             raise InsufficientMemory("h3_image_text_encoder", te_gb - unused_gb, free_gb, budget)
-        offloaded, _ = _place_split(te, min(te_gb, needed + unused_gb))
+        offloaded, self._te_stream = _place_split(te, min(te_gb, needed + unused_gb))
         self.placements["text_encoder"] = "gpu" if not offloaded else (
             f"split ({offloaded} layers off the card: {unused_gb:.1f} GB unused past the conditioning layer, "
             f"{needed:.1f} GB streamed)")
@@ -188,14 +237,17 @@ class H3ImageRuntime:
     def _load_transformer(self, headroom_gb: float) -> None:
         from backend.model_manager import GIB, InsufficientMemory, get_model_manager
 
-        tr_gb = os.path.getsize(self.ckpts.transformer_ckpt) / GIB
+        bf16 = self.ckpts.transformer_precision == "bf16"
+        tr_gb = (component_bf16_gb(self.ckpts.image_dir, TRANSFORMER_SUBFOLDER) if bf16
+                 else os.path.getsize(self.ckpts.transformer_ckpt) / GIB)
         free_gb = usable_vram_gb()
-        budget = get_model_manager().ram_budget_gb()
+        budget = float("inf") if bf16 else get_model_manager().ram_budget_gb()  # see _ensure_text_encoder
         excess = min(tr_gb, max(0.0, tr_gb - (free_gb - headroom_gb)))
         if excess > budget:
             raise InsufficientMemory("h3_image_transformer", tr_gb + headroom_gb, free_gb, budget)
-        model = load_modelopt_component(self.ckpts.image_dir, TRANSFORMER_SUBFOLDER, TRANSFORMER_CLASS,
-                                        self.ckpts.transformer_ckpt)
+        model = (load_bf16_component(self.ckpts.image_dir, TRANSFORMER_SUBFOLDER, TRANSFORMER_CLASS) if bf16 else
+                 load_modelopt_component(self.ckpts.image_dir, TRANSFORMER_SUBFOLDER, TRANSFORMER_CLASS,
+                                         self.ckpts.transformer_ckpt))
         offloaded, self._tr_stream = _place_split(model, excess)
         from diffusers.models.transformers.transformer_minimax_h3_image import _apply_rotary_emb
 
@@ -217,6 +269,12 @@ class H3ImageRuntime:
         self.transformer_resident = False
         gc.collect()
         torch.cuda.empty_cache()
+
+    def _release_te_stream(self) -> None:
+        """The text encoder's streamed layers: its pinned buffers, reader thread and shard handles."""
+        streamer, self._te_stream = getattr(self, "_te_stream", None), None
+        if streamer is not None:
+            streamer.release()
 
     def _sub_pipeline(self, keep, workflow: str):
         """The blocks of one workflow (`text2image` or `image_conditioned`), flattened, keeping the names `keep`
@@ -265,6 +323,7 @@ class H3ImageRuntime:
             finally:
                 del stage1
                 _release_module(getattr(self.pipe, "text_encoder", None))
+                self._release_te_stream()
                 self.loaded_text_encoder = False
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -299,6 +358,7 @@ class H3ImageRuntime:
         import torch
 
         self._release_transformer()
+        self._release_te_stream()
         pipe, self.pipe = self.pipe, None
         if pipe is not None:
             for name in getattr(pipe, "component_names", []):

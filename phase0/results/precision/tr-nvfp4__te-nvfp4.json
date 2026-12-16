@@ -1,0 +1,77 @@
+{
+  "model_key": "minimax_h3_image",
+  "variant": "tr-nvfp4__te-nvfp4",
+  "transformer_precision": "nvfp4",
+  "text_encoder_precision": "nvfp4",
+  "size": "5472x3072",
+  "canvas": "1344x768",
+  "seed": 1213,
+  "prompt": "A rainy harbour town at dusk, wet cobblestones reflecting warm shop windows, fishing boats moored along the quay, low fog over the water, cinematic wide shot, 35mm film look",
+  "started_at": "2026-12-14T03:05:38+00:00",
+  "timing_s": {
+    "import_torch": 0.8,
+    "wait_for_clear_card": 0.1,
+    "load_pipeline": 4.8,
+    "render": 267.8,
+    "stage:h3_image_text_encode": 68.3,
+    "stage:h3_image_load_transformer": 40.1,
+    "stage:h3_image_denoise_decode": 158.5,
+    "save": 4.6,
+    "unload": 0.7,
+    "total_wall": 279.1
+  },
+  "status": "done",
+  "runtime": {
+    "os": "wsl2",
+    "os_release": "6.18.33.2-microsoft-standard-WSL2",
+    "distro": "Ubuntu 22.04.5 LTS",
+    "python": "3.11.14",
+    "driver_version": "621.40",
+    "system_ram_gb": 54.7,
+    "diffusers_version": "0.43.0",
+    "transformers_version": "5.24.1",
+    "torchao_version": null,
+    "pytorch_cuda_alloc_conf": "expandable_segments:True"
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "vram_total_gb": 34.2,
+    "cuda_version": "12.8",
+    "compute_capability": "sm_120",
+    "pytorch_version": "2.11.0+cu128"
+  },
+  "others_at_start_gb": 1.73,
+  "stages": [
+    {
+      "stage": "h3_image_text_encode",
+      "wall_s": 68.3,
+      "vram_peak_reserved_gb": 17.38,
+      "vram_peak_allocated_gb": 17.29,
+      "ram_peak_used_gb": 0.53
+    },
+    {
+      "stage": "h3_image_load_transformer",
+      "wall_s": 40.1,
+      "vram_peak_reserved_gb": 17.51,
+      "vram_peak_allocated_gb": 17.51,
+      "ram_peak_used_gb": 0.54
+    },
+    {
+      "stage": "h3_image_denoise_decode",
+      "wall_s": 158.5,
+      "vram_peak_reserved_gb": 19.9,
+      "vram_peak_allocated_gb": 19.56,
+      "ram_peak_used_gb": 1.35
+    }
+  ],
+  "peak_reserved_gb": 21.37,
+  "peak_allocated_gb": 21.0,
+  "placements": {
+    "text_encoder": "split (13 layers off the card: 3.2 GB unused past the conditioning layer, 0.0 GB streamed)",
+    "transformer": "gpu"
+  },
+  "canvas_generated": "5472x3072",
+  "full_path": "phase0/results/precision/tr-nvfp4__te-nvfp4_5472x3072.png",
+  "cut_path": "phase0/results/precision/tr-nvfp4__te-nvfp4_1344x768.png",
+  "finished_at": "2026-12-14T03:10:17+00:00"
+}

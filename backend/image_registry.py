@@ -137,16 +137,19 @@ async def seed_image_registry(session: AsyncSession, admin_id: str) -> dict:
 
 
 def runtime_ready(machine_key: str, settings=None) -> bool:
-    """Whether the image worker can run this model on this install. MiniMax-H3-Image runs on NVFP4 checkpoints the
-    installer converts (its transformer, and H3's text encoder); until both exist every job on it would fail
-    image_runtime_unavailable, so it is not offered as a pick or a default."""
+    """Whether the image worker can run this model on this install. MiniMax-H3-Image needs its components at the
+    configured precisions (bf16 vendor shards, or the NVFP4 checkpoints the installer converts); until they exist
+    every job on it would fail image_runtime_unavailable, so it is not offered as a pick or a default."""
     if machine_key != H3_IMAGE:
         return True
-    from backend.engines.h3_image_runtime import IMAGE_TRANSFORMER_CKPT, TEXT_ENCODER_CKPT
+    from backend.engines.h3_image_runtime import H3ImageUnavailable, checkpoints_from_settings
 
-    conv = (settings or get_settings()).H3_CONVERTED_DIR
-    return bool(conv) and all((Path(conv) / name / "modelopt_nvfp4.pth").is_file()
-                              for name in (IMAGE_TRANSFORMER_CKPT, TEXT_ENCODER_CKPT))
+    s = settings or get_settings()
+    try:
+        checkpoints_from_settings(str(Path(s.IMAGE_MODEL_ROOT or "") / "MiniMax-H3-Image"), s)
+    except H3ImageUnavailable:
+        return False
+    return True
 
 
 def gates_pass(row: ModelRegistry | None) -> bool:

@@ -78,13 +78,23 @@ async def test_imported_plate_keyframe_uses_the_live_t2i_default(client, db_sess
     assert kf["model_id"] == zimage.id
 
 
-def test_h3_image_is_offered_only_once_its_checkpoints_are_converted(tmp_path, monkeypatch):
+def _h3_image_install(tmp_path, precision: str):
     from types import SimpleNamespace
 
+    root, h3, conv = tmp_path / "image", tmp_path / "h3", tmp_path / "converted"
+    (root / "MiniMax-H3-Image").mkdir(parents=True)
+    (root / "MiniMax-H3-Image" / "modular_model_index.json").write_text("{}")
+    (h3 / "text_encoder").mkdir(parents=True)
+    (h3 / "text_encoder" / "config.json").write_text("{}")
+    return SimpleNamespace(H3_CONVERTED_DIR=str(conv), IMAGE_MODEL_ROOT=str(root), H3_MODEL_DIR=str(h3),
+                           H3_IMAGE_TRANSFORMER_PRECISION=precision, H3_IMAGE_TEXT_ENCODER_PRECISION=precision)
+
+
+def test_h3_image_is_offered_only_once_its_checkpoints_are_converted(tmp_path, monkeypatch):
     from backend import image_registry
 
+    settings = _h3_image_install(tmp_path, "nvfp4")
     conv = tmp_path / "converted"
-    settings = SimpleNamespace(H3_CONVERTED_DIR=str(conv))
     monkeypatch.setattr(image_registry, "get_settings", lambda: settings)
     row = ModelRegistry(machine_key="minimax_h3_image", name="minimax_h3_image", display_name="MiniMax-H3-Image",
                         type="image", architecture="h3", storage_path="/x", is_active=True, fits_target_vram=True,
@@ -97,6 +107,21 @@ def test_h3_image_is_offered_only_once_its_checkpoints_are_converted(tmp_path, m
     assert runtime_ready("minimax_h3_image") is True
     assert explicit_image_ok(row) is True and gates_pass(row) is True
     assert runtime_ready("z_image_turbo") is True  # other models need no conversion
+
+
+def test_h3_image_at_bf16_needs_the_vendor_shards_not_the_conversions(tmp_path, monkeypatch):
+    """December 15, 2026: bf16 is the default. It reads the vendor shards, so it is ready without any NVFP4
+    conversion and not ready while a shard folder is empty."""
+    from backend import image_registry
+
+    settings = _h3_image_install(tmp_path, "bf16")
+    monkeypatch.setattr(image_registry, "get_settings", lambda: settings)
+    assert runtime_ready("minimax_h3_image") is False
+    (tmp_path / "image" / "MiniMax-H3-Image" / "transformer_diffusers").mkdir()
+    (tmp_path / "image" / "MiniMax-H3-Image" / "transformer_diffusers" / "a.safetensors").write_bytes(b"x")
+    assert runtime_ready("minimax_h3_image") is False  # the text encoder shards are still missing
+    (tmp_path / "h3" / "text_encoder" / "model-00001-of-00001.safetensors").write_bytes(b"x")
+    assert runtime_ready("minimax_h3_image") is True
 
 
 @pytest.mark.asyncio

@@ -155,6 +155,7 @@ It downloads **15 Hugging Face repos, about 552 GB**:
 | `krea-2-turbo` | `krea/Krea-2-Turbo` | 35.7 GB | yes (auto) |
 | `krea-2-raw` | `krea/Krea-2-Raw` | 35.7 GB | yes (auto) |
 | `h3-image` | `MiniMaxAI/MiniMax-H3-Image` | 135.4 GB | no |
+| `h3-image-pe` | `MiniMaxAI/MiniMax-H3-Image-PE` (prompt expander) | 17.9 GB | no |
 | `flux1-dev` | `black-forest-labs/FLUX.1-dev` | 33.7 GB | yes (auto) |
 | `whisper` | `openai/whisper-large-v3-turbo` | 1.6 GB | no |
 | `qwen3-asr` | `Qwen/Qwen3-ASR-1.7B` | 4.7 GB | no |
@@ -301,6 +302,14 @@ d. ~~**turbo4 at 4 model evaluations**~~ Decided December 13: turbo4 now runs `n
 e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed December 13): Phase 0 pass, 19.84 GB
    at 1344x768, 21.37 GB at 16 MP, 20.77 GB for an edit. It is now the default for stills with no named Character.
    No in-app H3-Image job has run yet.
+   December 15: H3-Image runs at bf16 by default (`H3_IMAGE_TRANSFORMER_PRECISION`, `H3_IMAGE_TEXT_ENCODER_PRECISION`).
+   Sid judged the NVFP4 stills washed out; the bf16 runtime reproduced the vendor's own reference render. The rest of
+   the quality gap was the prompt: H3-Image wants a long description, so text-to-image stills are first expanded by
+   MiniMax-H3-Image-PE (SGLang in `.venvs/pe`, `backend/engines/h3_image_pe.py`), and the expansion is saved on the
+   keyframe and shown in the storyboard. WSL drops the page cache between runs, so every render starts cold: the
+   bf16 shards are now read with eight parallel 64 MB reads (`readahead` for resident layers, `FileStager` for
+   streamed ones, in `h3_runtime.py`). One buffered stream ran at 0.93 GB/s, eight at 3.97 GB/s. The expanded
+   harbour still at 5472x3072, cold: 1,623 s before, 304 s after, pixel-identical output.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 

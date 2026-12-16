@@ -1,0 +1,39 @@
+{
+  "id": "eccb641cf0614073ac6567b1ee8ad167",
+  "object": "chat.completion",
+  "created": 1797306902,
+  "model": "MiniMax-H3-Image-PE",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"expanded_caption\": \"The image is a cinematic 35mm film photograph of a rainy harbor town at dusk, shot in a widescreen landscape composition. In the foreground, a street of wet, irregular cobblestones stretches diagonally from the lower left toward the right, glossy with rainwater and reflecting the warm amber light of adjacent buildings. On the right side of the midground, a stone quay juts into a calm harbor, where three weathered wooden fishing boats are securely moored with thick ropes tied to iron bollards. The boats face screen-left with their masts and rigging rising against the twilight sky, and their gunwales and fishing nets are visibly textured by the damp conditions. The water channel on the left side of the harbor is covered with a soft layer of low fog and mist drifting close to the surface. On the far left side, a stone wall separates the harbor from a wet pedestrian walkway. Behind the quay and extending across the upper right, a row of historic multi-story stone buildings lines the street, featuring large shop windows that glow warmly. One shop window prominently displays hanging lamps and wooden fixtures. Tall black metal street lamps with spherical glowing amber globes are placed on the sidewalk, creating circular reflections on the wet cobblestones. The sky above the harbor is a deep dusk navy blue with soft, heavy clouds. Fine rain falls across the scene, with visible rain streaks and mist enhancing the moody atmosphere. The photograph has natural film grain, high contrast between the cool tones of the sky and water and the warm light of the town, and realistic cinematic lighting.\", \"aspect_ratio\": \"16:9\"}",
+        "reasoning_content": "The user wants a detailed caption for a rainy harbor town at dusk.\nInput text: A rainy harbour town at dusk, wet cobblestones reflecting warm shop windows, fishing boats moored along the quay, low fog over the water, cinematic wide shot, 35mm film look.\nRequirements:\n- Rainy harbor town at dusk\n- Wet cobblestones reflecting warm shop windows\n- Fishing boats moored along the quay\n- Low fog over the water\n- Cinematic wide shot\n- 35mm film look\n\nLet's choose aspect ratio. Cinematic wide shot implies 16:9 or 21:9. Let's use 21:9 or 16:9. 16:9 is standard for cinematic film.\n\nBreakdown of the image:\n- Medium: Realistic 35mm film photograph.\n- Layout:\n    - Quayside with cobblestones in the foreground.\n    - Fishing boats moored along the quay in the midground.\n    - Water and low fog in the left/midground.\n    - Shops and warm windows on the right/background.\n    - Rain, dusk lighting.\n- Lighting: Warm amber light from the shop windows reflecting on wet cobblestones, contrast with cool blue dusk sky.\n- Details:\n    - Cobblestones wet and shiny.\n    - Shop windows: glowing warm light, displaying goods or just lit with light inside.\n    - Fishing boats: wooden hulls, masts, ropes tied to dock bollards.\n    - Low fog hovering over the water.\n    - Weather: Rain falls diagonally, raindrops on the camera lens or visible moisture.\n    - Atmosphere: Romantic, quiet, moody.\n\nAspect Ratio: 16:9 for a cinematic wide shot.\n\nDrafting the caption:\nThe image is a cinematic 35mm film photograph of a rainy harbor town at dusk, shot in a 16:9 landscape format. In the foreground, a street of wet, irregular cobblestones stretches from the lower left toward the center, reflecting the warm amber light of adjacent buildings. Along the right side of the foreground and midground, a charming historic quay holds several small wooden fishing boats securely moored by thick ropes tied to brass and iron bollards. The boats have weathered brown hulls, tall masts with rigging, and nets resting inside their gunwales. On the far left, a deep channel of water separates the quay from the rest of the town, covered by a soft layer of low mist and fog drifting at the surface. A stone promenade separates the water from the street. Above the harbor, tall stone buildings on the right feature glowing warm yellow shop windows with visible framed art and merchandise inside, illuminating the wet stone façades. Tall street lamps cast warm pools of light along the cobblestone path. The sky above transitions from a deep twilight navy blue at the top to a soft glowing horizon behind the town. Fine rain falls across the scene, catching the warm light and creating tiny glowing streaks. Overall, the photograph employs shallow depth and high contrast to capture a moody atmosphere with crisp textural reflections, film grain, and realistic photorealistic lighting.\n"
+      },
+      "logprobs": null,
+      "finish_reason": "stop",
+      "matched_stop": 248046
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 3559,
+    "total_tokens": 4573,
+    "completion_tokens": 1014,
+    "prompt_tokens_details": null,
+    "reasoning_tokens": 678,
+    "completion_tokens_details": {
+      "reasoning_tokens": 678
+    }
+  },
+  "metadata": {
+    "weight_version": "default",
+    "weight_versions": [
+      {
+        "version": "default",
+        "start": 0,
+        "end": 1014
+      }
+    ]
+  }
+}

@@ -12,6 +12,7 @@ import CanvasEditor from '@/components/canvas/CanvasEditor'
 import CharactersPanel from '@/components/characters/CharactersPanel'
 import KleinItemEdit from '@/components/storyboard/KleinItemEdit'
 import FacePass from '@/components/storyboard/FacePass'
+import PromptExpansion from '@/components/storyboard/PromptExpansion'
 import CharacterPicker from '@/components/characters/CharacterPicker'
 import JobProgress from '@/components/jobs/JobProgress'
 import { generateKeyframeStill } from '@/api/jobs'
@@ -875,6 +876,7 @@ export default function StoryboardView() {
                 </p>
               </div>
 
+              {projectId && <PromptExpansion projectId={projectId} keyframe={selectedKeyframe} />}
               {projectId && (
                 <KleinItemEdit projectId={projectId} keyframeId={selectedKeyframe.id} savedTrace={selectedKeyframe.route_trace} />
               )}

@@ -51,6 +51,29 @@ def test_a_missing_conversion_names_the_installer_step(tmp_path):
     assert "text encoder config" in msg and "NVFP4 text encoder" in msg
 
 
+def test_bf16_reads_the_vendor_shards_and_needs_no_conversion(tmp_path):
+    """December 15, 2026: bf16 is the app's H3-Image setting (the 4-bit stills looked washed out to the owner)."""
+    image_dir, settings = _install(tmp_path, te=False, tr=False)
+    settings.H3_IMAGE_TRANSFORMER_PRECISION = settings.H3_IMAGE_TEXT_ENCODER_PRECISION = "bf16"
+    msg = str(pytest.raises(H3ImageUnavailable, checkpoints_from_settings, image_dir, settings).value)
+    assert "bf16 H3-Image transformer shards" in msg and "bf16 text encoder shards" in msg
+    (Path(image_dir) / "transformer_diffusers").mkdir()
+    (Path(image_dir) / "transformer_diffusers" / "a.safetensors").write_bytes(b"x")
+    (Path(settings.H3_MODEL_DIR) / "text_encoder" / "b.safetensors").write_bytes(b"x")
+    ck = checkpoints_from_settings(image_dir, settings)
+    assert ck.transformer_precision == "bf16" and ck.text_encoder_precision == "bf16"
+    settings.H3_IMAGE_TRANSFORMER_PRECISION = "fp8"
+    assert "precision must be one of" in str(pytest.raises(H3ImageUnavailable, checkpoints_from_settings,
+                                                           image_dir, settings).value)
+
+
+def test_the_app_default_is_bf16():
+    from backend.config import Settings
+
+    assert Settings.model_fields["H3_IMAGE_TRANSFORMER_PRECISION"].default == "bf16"
+    assert Settings.model_fields["H3_IMAGE_TEXT_ENCODER_PRECISION"].default == "bf16"
+
+
 def test_small_sizes_generate_on_the_vendor_minimum_canvas():
     # 1344x768 is generated at about 4 MP (the vendor default) and resized back by the pipeline.
     w, h = canvas_size(1344, 768)
