@@ -37,14 +37,23 @@ async def get_asset(db: AsyncSession, asset_id: str) -> Asset:
     return asset
 
 
+def full_render_path(asset) -> str | None:
+    """The full render kept beside a still's canvas cut (lineage["full_render"]["file"], in the cut's folder)."""
+    name = ((asset.lineage or {}).get("full_render") or {}).get("file")
+    if not name or not asset.storage_path or os.path.basename(name) != name:
+        return None
+    return os.path.join(os.path.dirname(asset.storage_path), name)
+
+
 async def delete_asset(db: AsyncSession, asset_id: str) -> None:
     asset = await get_asset(db, asset_id)
     # Optionally remove file from disk
-    if asset.storage_path and os.path.exists(asset.storage_path):
-        try:
-            os.remove(asset.storage_path)
-        except OSError:
-            pass  # Log but don't fail
+    for path in (asset.storage_path, full_render_path(asset)):
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass  # Log but don't fail
     await db.delete(asset)
     await db.flush()
 
@@ -70,6 +79,18 @@ def _under_allowed_root(real_path: str) -> bool:
         except ValueError:  # different drives on Windows
             continue
     return False
+
+
+async def get_full_render_path(db: AsyncSession, asset_id: str) -> str:
+    """The kept full render of a still, path-checked like get_asset_path; 404 when the still has none on disk."""
+    asset = await get_asset(db, asset_id)
+    path = full_render_path(asset)
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This still has no full render on disk")
+    real_path = os.path.realpath(path)
+    if not _under_allowed_root(real_path):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid asset path")
+    return real_path
 
 
 async def get_asset_path(db: AsyncSession, asset_id: str) -> str:

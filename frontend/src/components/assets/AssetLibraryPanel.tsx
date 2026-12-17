@@ -4,8 +4,8 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import api from '@/api/client'
 import {
-  type LibraryAsset, type UseSlot, SLOT_LABELS, SLOT_TYPES, assetFileUrl, getLineage, getShotStatus, labelAsset,
-  listLibrary, useAsset,
+  type LibraryAsset, type UseSlot, SLOT_LABELS, SLOT_TYPES, assetFileUrl, fullRenderUrl, getLineage, getShotStatus,
+  labelAsset, listLibrary, useAsset,
 } from '@/api/projectFiles'
 
 /**
@@ -168,6 +168,17 @@ function AssetDetail({ projectId, assetId, onSelect }: { projectId: string; asse
         <dt>Seed</dt><dd>{lin.seed ?? '-'}</dd>
         <dt>Prompt</dt><dd className="break-words">{lin.prompt || '-'}</dd>
         <dt>Size</dt><dd>{asset.width && asset.height ? `${asset.width}x${asset.height} · ` : ''}{fmtBytes(asset.file_size_bytes)}</dd>
+        {lin.full_render && (
+          <>
+            <dt>Full render</dt>
+            <dd>
+              {lin.full_render.width}x{lin.full_render.height}
+              {lin.full_render.file_size_bytes ? ` · ${fmtBytes(lin.full_render.file_size_bytes)}` : ''} ·{' '}
+              <a className="text-accent hover:underline" href={fullRenderUrl(projectId, asset.id)} target="_blank"
+                rel="noreferrer">Open</a>
+            </dd>
+          </>
+        )}
       </dl>
       {(lin.inputs?.length || 0) > 0 && (
         <div>

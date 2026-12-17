@@ -13,6 +13,7 @@ import CharactersPanel from '@/components/characters/CharactersPanel'
 import KleinItemEdit from '@/components/storyboard/KleinItemEdit'
 import FacePass from '@/components/storyboard/FacePass'
 import PromptExpansion from '@/components/storyboard/PromptExpansion'
+import FullRenderLink from '@/components/storyboard/FullRenderLink'
 import CharacterPicker from '@/components/characters/CharacterPicker'
 import JobProgress from '@/components/jobs/JobProgress'
 import { generateKeyframeStill } from '@/api/jobs'
@@ -863,6 +864,10 @@ export default function StoryboardView() {
                   <p className="text-sm text-text-primary">{selectedKeyframe.height ?? '--'}px</p>
                 </div>
               </div>
+              {projectId && (
+                <FullRenderLink projectId={projectId}
+                  assetId={selectedKeyframe.selected_asset_id || selectedKeyframe.thumbnail_asset_id || null} />
+              )}
               <div>
                 <label className="text-xs text-text-muted block mb-1">Storyboard ID</label>
                 <p className="text-xs text-text-secondary font-mono truncate">{selectedKeyframe.storyboard_id}</p>

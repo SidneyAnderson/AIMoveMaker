@@ -13,7 +13,7 @@ from backend.dependencies import get_current_active_user
 from backend.models.asset import Asset
 from backend.models.user import User
 from backend.schemas.assets import AssetListResponse, AssetResponse
-from backend.services.asset_service import delete_asset, get_asset, get_asset_path, list_assets
+from backend.services.asset_service import delete_asset, get_asset, get_asset_path, get_full_render_path, list_assets
 
 router = APIRouter(prefix="/projects/{project_id}/assets", tags=["Assets"])
 
@@ -139,3 +139,22 @@ async def download_asset_endpoint(
     disposition = "attachment" if asset.subtype == "export" else "inline"
     return FileResponse(path, media_type=asset.mime_type, filename=f"{stem}_{asset_id[:8]}{ext}",
                         content_disposition_type=disposition)
+
+
+@router.get("/{asset_id}/full")
+async def download_full_render_endpoint(
+    project_id: str,
+    asset_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """The full render of a still that was cut to the project canvas (KEEP_FULL_STILLS), served inline."""
+    asset = await get_asset(db, asset_id)
+    if asset.project_id and asset.project_id != project_id:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found in this project")
+    path = await get_full_render_path(db, asset_id)
+    ext = os.path.splitext(path)[1] or ""
+    return FileResponse(path, media_type=asset.mime_type, filename=f"still_full_{asset_id[:8]}{ext}",
+                        content_disposition_type="inline")
