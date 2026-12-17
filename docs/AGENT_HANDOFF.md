@@ -327,14 +327,21 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    still feeds the keyframe and its shots; the full render opens from the keyframe panel and the asset library
    (`GET /api/projects/{id}/assets/{asset_id}/full`) and is deleted with its still. Stills made before this kept
    only the cut, and a project bundle (Save As) carries only the cut.
-   December 17: O_DIRECT for the streamed layers was tried and rejected. On a cold 16 MP still the page cache holds
-   most of the 43 GB streamed tail, so the denoise steps read it at 11 GB/s buffered against 3.9 GB/s direct (render
-   163 s against 207 s, identical pixels; `phase0/results/precision/stream_direct_ab.json`). That still took 181 s
-   from start to finish with the VAE fixes. Each still's job saves its stream read rate as `reads` on the
-   `h3_image_text_encode` and `h3_image_denoise_decode` rows of `route_trace.stages`; a rate far below 11 GB/s means
-   host memory pressure squeezed the page cache, as in the slow December 16 run, which was not reproduced. The same
-   still through the app after the deploy took 190 s from submit to done (text encoder 54 s, transformer load 34 s,
-   denoise and decode 79 s) and kept its 5472x3072 full render.
+   December 17: O_DIRECT for the streamed layers was tried and rejected: on a cold 16 MP still the denoise steps read
+   at 11 GB/s buffered against 3.9 GB/s direct (render 163 s against 207 s, identical pixels;
+   `phase0/results/precision/stream_direct_ab.json`). Both figures count every streamed layer twice: `_tail_layers`
+   lists the tail last-first, so FileStager's read-ahead fetches the layer that has just run, misses, and the layer is
+   read again (519.5 GB for 6 steps over a 43.2 GB tail; 54.5 GB for one text-encoder pass over 27.2 GB). The second
+   read is a page-cache hit; the distinct data runs at about 5 to 8 GB/s. Listing the layers in running order halved
+   the reads with identical pixels but made the still no faster (128 to 144 s against 118 to 140 s), and pinning
+   19.2 GB of the tail within the RAM budget saved about 14 s of denoise but added 19 to 48 s of load. Both were
+   dropped and the order is kept on purpose (`phase0/results/precision/stream_order_pin_ab.json`; measure before
+   changing it). Each still's job saves its stream read rate as `reads` on the `h3_image_text_encode` and
+   `h3_image_denoise_decode` rows of `route_trace.stages`; a transformer rate far below 11 GB/s means host memory
+   pressure squeezed the page cache, as in the slow December 16 run, which was not reproduced. The app's `gpu_h3`
+   worker keeps the H3-Image model on the card (24.75 GB) after a still until the app restarts; a Phase 0 run on the
+   card needs that freed first. The same still through the app after the deploy took 190 s, then 156 s, from submit to
+   done, and kept its 5472x3072 full render.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 
