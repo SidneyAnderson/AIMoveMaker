@@ -241,11 +241,6 @@ class _FakeVae:
     def parameters(self):
         return [_FakeParam(2**29)]
 
-    def to(self, device):
-        self.device = str(device)
-        self.log.append(f"to:{self.device}")
-        return self
-
     def decode(self, z, return_dict=True):
         self.log.append(f"decode on {self.device}")
         return z
@@ -255,30 +250,41 @@ class _FakeVae:
         return x
 
 
-def _wrapped(free, log, placed):
-    vae = _FakeVae(log)
-    rt_mod.install_resident_vae_calls(
-        vae, device="cuda", free_gb=lambda: free,
+def _wrap_vae(vae, log, free, placed=None, headroom=None, ready=None, module=None):
+    def to_card(m):
+        m.device = "cuda"
+        log.append("to card")
+
+        def restore():
+            m.device = "cpu"
+            log.append("back to RAM")
+        return restore
+
+    extra = {} if headroom is None else {"headroom_gb": headroom}
+    (module or rt_mod).install_resident_vae_calls(
+        vae, free_gb=lambda: free, to_card=to_card, ready=ready,
         remove_offload=lambda m: log.append("hooks off"), apply_offload=lambda m: log.append("hooks on"),
-        record=lambda name, how: placed.append((name, how)))
+        record=(lambda name, how: placed.append((name, how))) if placed is not None else None, **extra)
     return vae
 
 
 def test_the_vae_decodes_on_the_card_when_there_is_room():
     """December 16, 2026: streamed per 256-pixel tile, a 16 MP decode took about 250 s on the CPU; resident, 7.3 s."""
     log, placed = [], []
-    vae = _wrapped(free=4.0, log=log, placed=placed)
+    vae = _FakeVae(log)
+    _wrap_vae(vae, log, free=4.0, placed=placed)
     assert vae.decode("z", return_dict=False) == "z"
-    assert log == ["hooks off", "to:cuda", "decode on cuda", "to:cpu", "hooks on"]
+    assert log == ["hooks off", "to card", "decode on cuda", "back to RAM", "hooks on"]
     assert placed == [("decode", "resident")]
     log.clear()
     vae.encode("x")
-    assert log == ["hooks off", "to:cuda", "encode on cuda", "to:cpu", "hooks on"]
+    assert log == ["hooks off", "to card", "encode on cuda", "back to RAM", "hooks on"]
 
 
 def test_the_vae_streams_when_the_card_is_short():
     log, placed = [], []
-    vae = _wrapped(free=1.0 + rt_mod.VAE_CALL_HEADROOM_GB - 0.1, log=log, placed=placed)   # 1 GiB of weights
+    vae = _FakeVae(log)
+    _wrap_vae(vae, log, free=1.0 + rt_mod.VAE_CALL_HEADROOM_GB - 0.1, placed=placed)   # 1 GiB of weights
     vae.decode("z")
     assert log == ["decode on cpu"] and placed == [("decode", "streamed")]
 
@@ -292,12 +298,69 @@ def test_the_vae_goes_back_to_ram_with_its_hooks_after_a_failed_call():
         raise RuntimeError("out of memory")
 
     vae.decode = boom
-    rt_mod.install_resident_vae_calls(
-        vae, device="cuda", free_gb=lambda: 4.0,
-        remove_offload=lambda m: log.append("hooks off"), apply_offload=lambda m: log.append("hooks on"))
+    _wrap_vae(vae, log, free=4.0)
     with pytest.raises(RuntimeError):
         vae.decode("z")
-    assert log == ["hooks off", "to:cuda", "decode failed on cuda", "to:cpu", "hooks on"]
+    assert log == ["hooks off", "to card", "decode failed on cuda", "back to RAM", "hooks on"]
+
+
+def test_every_vae_call_waits_for_the_pinned_weights_first():
+    log = []
+    vae = _FakeVae(log)
+    _wrap_vae(vae, log, free=0.0, ready=lambda: log.append("ready"))
+    vae.decode("z")
+    vae.encode("x")
+    assert log == ["ready", "decode on cpu", "ready", "encode on cpu"]
+
+
+def test_pinning_runs_in_the_background_and_hands_over_once():
+    """December 16, 2026: pinning the 5.57 GB video VAE at load added about 13 s; it now overlaps the encode and
+    denoise."""
+    import threading
+
+    from backend.engines import h3_runtime
+
+    gate = threading.Event()
+    calls = []
+
+    def work():
+        gate.wait(5)
+        calls.append(threading.current_thread().name)
+        return ["pinned a", "pinned b"]
+
+    wait, state = h3_runtime.pin_in_background(work)
+    assert calls == []                     # the caller was not held up
+    gate.set()
+    assert wait() == ["pinned a", "pinned b"]
+    assert set(calls) == {"vae-pin"} and state["error"] is None and state["seconds"] is not None
+    assert wait() is None                  # handed over once
+
+
+def test_a_pinning_failure_leaves_the_vae_streaming():
+    from backend.engines import h3_runtime
+
+    def work():
+        raise RuntimeError("cudaHostRegister failed")
+
+    wait, state = h3_runtime.pin_in_background(work)
+    assert wait() is None and "cudaHostRegister" in state["error"]
+
+
+def test_pinned_copies_share_one_buffer_and_keep_the_values(monkeypatch):
+    import torch
+
+    from backend.engines import h3_runtime
+
+    registered = []
+    monkeypatch.setattr(h3_runtime, "_host_register", lambda buf: registered.append(buf.numel()) or True)
+    a, b = torch.arange(6, dtype=torch.bfloat16).view(2, 3), torch.ones(5, dtype=torch.float32)
+    va, vb = h3_runtime.pinned_copies([a, b])
+    assert torch.equal(va, a) and torch.equal(vb, b) and va.dtype == a.dtype and vb.shape == b.shape
+    assert va.untyped_storage().data_ptr() == vb.untyped_storage().data_ptr()   # one buffer
+    assert registered == [512 + 20]                                             # one registration, exact size
+    monkeypatch.setattr(h3_runtime, "_host_register", lambda buf: False)
+    with pytest.raises(RuntimeError):
+        h3_runtime.pinned_copies([a])
 
 
 def test_the_video_vae_needs_more_room_than_the_image_vae():
@@ -307,9 +370,7 @@ def test_the_video_vae_needs_more_room_than_the_image_vae():
     assert h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB >= 2 * 1.57 / 1.0737   # twice the measured GB, in GiB
     log, placed = [], []
     vae = _FakeVae(log)                                          # 1 GiB of weights
-    h3_runtime.install_resident_vae_calls(
-        vae, device="cuda", free_gb=lambda: 1.0 + h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB - 0.1,
-        remove_offload=lambda m: log.append("hooks off"), apply_offload=lambda m: log.append("hooks on"),
-        record=lambda name, how: placed.append((name, how)), headroom_gb=h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB)
+    _wrap_vae(vae, log, free=1.0 + h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB - 0.1, placed=placed,
+             headroom=h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB, module=h3_runtime)
     vae.decode("z")
     assert placed == [("decode", "streamed")] and log == ["decode on cpu"]

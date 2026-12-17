@@ -210,7 +210,7 @@ class H3ImageRuntime:
         vae = getattr(pipe, "vae", None)
         if isinstance(vae, torch.nn.Module):
             def record(name, how):
-                self.placements[f"vae_{name}"] = "gpu" if how == "resident" else "streamed from pinned RAM"
+                self.placements[f"vae_{name}"] = {"resident": "gpu", "streamed": "streamed from pinned RAM"}.get(how, how)
 
             place_vae_per_call(vae, headroom_gb=VAE_CALL_HEADROOM_GB, record=record)
         self.pipe = pipe
