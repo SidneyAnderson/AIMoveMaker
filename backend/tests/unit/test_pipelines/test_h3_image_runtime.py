@@ -218,3 +218,83 @@ def test_the_h3_image_face_pass_sends_crop_and_portrait_and_pastes_only_the_face
     assert out.size == (1344, 768)
     assert out.getpixel((620, 224)) != (10, 10, 10)  # the face changed
     assert out.getpixel((50, 700)) == (10, 10, 10)  # the rest of the still did not
+
+
+class _FakeParam:
+    def __init__(self, n):
+        self.n = n
+
+    def numel(self):
+        return self.n
+
+    def element_size(self):
+        return 2
+
+
+class _FakeVae:
+    """1 GiB of bf16 'weights'; records every move and call in order."""
+
+    def __init__(self, log):
+        self.log = log
+        self.device = "cpu"
+
+    def parameters(self):
+        return [_FakeParam(2**29)]
+
+    def to(self, device):
+        self.device = str(device)
+        self.log.append(f"to:{self.device}")
+        return self
+
+    def decode(self, z, return_dict=True):
+        self.log.append(f"decode on {self.device}")
+        return z
+
+    def encode(self, x, return_dict=True):
+        self.log.append(f"encode on {self.device}")
+        return x
+
+
+def _wrapped(free, log, placed):
+    vae = _FakeVae(log)
+    rt_mod.install_resident_vae_calls(
+        vae, device="cuda", free_gb=lambda: free,
+        remove_offload=lambda m: log.append("hooks off"), apply_offload=lambda m: log.append("hooks on"),
+        record=lambda name, how: placed.append((name, how)))
+    return vae
+
+
+def test_the_vae_decodes_on_the_card_when_there_is_room():
+    """December 16, 2026: streamed per 256-pixel tile, a 16 MP decode took about 250 s on the CPU; resident, 7.3 s."""
+    log, placed = [], []
+    vae = _wrapped(free=4.0, log=log, placed=placed)
+    assert vae.decode("z", return_dict=False) == "z"
+    assert log == ["hooks off", "to:cuda", "decode on cuda", "to:cpu", "hooks on"]
+    assert placed == [("decode", "resident")]
+    log.clear()
+    vae.encode("x")
+    assert log == ["hooks off", "to:cuda", "encode on cuda", "to:cpu", "hooks on"]
+
+
+def test_the_vae_streams_when_the_card_is_short():
+    log, placed = [], []
+    vae = _wrapped(free=1.0 + rt_mod.VAE_CALL_HEADROOM_GB - 0.1, log=log, placed=placed)   # 1 GiB of weights
+    vae.decode("z")
+    assert log == ["decode on cpu"] and placed == [("decode", "streamed")]
+
+
+def test_the_vae_goes_back_to_ram_with_its_hooks_after_a_failed_call():
+    log = []
+    vae = _FakeVae(log)
+
+    def boom(*a, **k):
+        log.append(f"decode failed on {vae.device}")
+        raise RuntimeError("out of memory")
+
+    vae.decode = boom
+    rt_mod.install_resident_vae_calls(
+        vae, device="cuda", free_gb=lambda: 4.0,
+        remove_offload=lambda m: log.append("hooks off"), apply_offload=lambda m: log.append("hooks on"))
+    with pytest.raises(RuntimeError):
+        vae.decode("z")
+    assert log == ["hooks off", "to:cuda", "decode failed on cuda", "to:cpu", "hooks on"]

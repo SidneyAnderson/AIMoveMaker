@@ -174,6 +174,50 @@ def text_encode_headroom_gb(n_refs: int = 0) -> float:
     return TEXT_ENCODE_HEADROOM_GB + TEXT_ENCODE_HEADROOM_PER_REF_GB * n_refs
 
 
+# The VAE decodes (and encodes) in 256-pixel tiles, about 460 of them at 16 MP. Streamed leaf by leaf it copied all of
+# its weights to the card again for every tile, and with low_cpu_mem_usage=True it re-pinned them in RAM each time:
+# the CPU did the work with the GPU at 2 to 6 percent. Measured December 16, 2026 on the 5090, VAE alone, 5472x3072:
+# resident on the card 7.3 s (1.95 GB peak, the 1.53 GB VAE included), streamed from pinned RAM 34.0 s, streamed as
+# before about 250 s (63.5 s at a quarter of the area; py-spy: 65 percent of it pinning host memory).
+# So the VAE moves onto the card for each decode or encode call when there is room, and back to RAM afterwards;
+# between calls it keeps its offload hooks, which is also how the pipeline finds its execution device.
+VAE_CALL_HEADROOM_GB = 1.5   # activations above the weights; 0.42 GB measured at 16 MP
+
+
+def vae_card_need_gb(vae) -> float:
+    return sum(p.numel() * p.element_size() for p in vae.parameters()) / 1024**3 + VAE_CALL_HEADROOM_GB
+
+
+def install_resident_vae_calls(vae, *, device, free_gb, remove_offload, apply_offload, record=None) -> None:
+    """Wrap vae.decode and vae.encode: when free_gb() covers the VAE plus its activations, drop the offload hooks, run
+    the call with the VAE on `device`, then move it back to RAM and restore the hooks. Otherwise run it streamed."""
+    need = vae_card_need_gb(vae)
+
+    def wrap(name):
+        streamed = getattr(vae, name)
+
+        def call(*args, **kwargs):
+            if free_gb() < need:
+                if record is not None:
+                    record(name, "streamed")
+                return streamed(*args, **kwargs)
+            remove_offload(vae)
+            try:
+                vae.to(device)
+                if record is not None:
+                    record(name, "resident")
+                return streamed(*args, **kwargs)
+            finally:
+                vae.to("cpu")
+                apply_offload(vae)
+
+        setattr(vae, name, call)
+
+    for name in ("decode", "encode"):
+        if callable(getattr(vae, name, None)):
+            wrap(name)
+
+
 class H3ImageRuntime:
     def __init__(self, ckpts: H3ImageCheckpoints):
         self.ckpts = ckpts
@@ -193,12 +237,29 @@ class H3ImageRuntime:
         self.fast_dequant = install_fast_nvfp4_dequant()
         names = [n for n in pipe.pretrained_component_names if n not in ("text_encoder", "transformer")]
         pipe.load_components(names=names, dtype=torch.bfloat16)
-        # The VAE (2.3 GB, fp32 on disk) is only needed to decode (and, for edits, encode references): it streams from
-        # RAM layer by layer, like the H3 video VAE, so it never competes with the transformer for VRAM.
+        # The VAE (1.53 GB in bf16) is only needed to decode (and, for edits, encode references). Between those calls
+        # it waits in pinned RAM with leaf-level offload hooks, so it takes no VRAM during the denoise; for each call
+        # it moves onto the card when there is room (see install_resident_vae_calls), else it streams from pinned RAM.
         vae = getattr(pipe, "vae", None)
         if isinstance(vae, torch.nn.Module):
-            apply_group_offloading(vae, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                                   offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+            from diffusers.hooks import HookRegistry
+
+            def offload(m):
+                apply_group_offloading(m, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                                       offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=False)
+
+            def remove_offload(m):
+                registry = HookRegistry.check_if_exists_or_initialize(m)
+                for hook in ("group_offloading", "layer_execution_tracker", "lazy_prefetch_group_offloading"):
+                    registry.remove_hook(hook, recurse=True)
+
+            offload(vae)
+            def record(name, how):
+                self.placements[f"vae_{name}"] = "gpu" if how == "resident" else "streamed from pinned RAM"
+
+            install_resident_vae_calls(
+                vae, device=torch.device("cuda"), free_gb=lambda: torch.cuda.mem_get_info()[0] / 1024**3,
+                remove_offload=remove_offload, apply_offload=offload, record=record)
         self.pipe = pipe
         self.loaded_text_encoder = False
         self.transformer_resident = False

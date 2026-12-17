@@ -310,6 +310,13 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    bf16 shards are now read with eight parallel 64 MB reads (`readahead` for resident layers, `FileStager` for
    streamed ones, in `h3_runtime.py`). One buffered stream ran at 0.93 GB/s, eight at 3.97 GB/s. The expanded
    harbour still at 5472x3072, cold: 1,623 s before, 304 s after, pixel-identical output.
+   December 16: the first in-app harbour still with an expanded prompt finished in 529 s. Its VAE decode ran about
+   300 s on the CPU: the VAE decodes in 256-pixel tiles (about 460 at 16 MP) and, streamed leaf by leaf with
+   `low_cpu_mem_usage=True`, re-pinned and copied its weights for every tile. It now moves onto the card for each
+   decode or encode call when there is room (7.3 s for the decode alone, 1.95 GB peak; `phase0/results/precision/
+   vae_decode/results.json`) and streams from pinned RAM otherwise (34 s). The H3 video VAE uses the old setting
+   and has not been measured. The expander's first start compiles FlashInfer's FP4 kernels once per `.venvs/pe`;
+   `H3_IMAGE_PE_BUILD_JOBS` caps that build (16 parallel compilers filled 50 GB of RAM and 47 GB of swap).
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 
