@@ -1455,5 +1455,19 @@ section and the Timeline sections above disagree, this section wins.
 | Playback | Space plays and pauses; arrows step a frame (Shift: a second); Home and End; Esc deselects. Browsers cap preview volume at 100 percent; the export applies the clip's volume |
 | Zoom | Out, in, and fit the cut to the window; the ruler labels adapt |
 
+### Shot panel: Sound (forced audio, GEN-H3-06)
+
+| Choice | Behavior |
+|---|---|
+| H3 native (picture and sound together) | The default. H3 makes the sound itself |
+| Lay my audio on top | H3 renders as usual; the chosen file becomes the soundtrack, cut or padded with silence to the shot |
+| Sync the shot to my audio | H3 renders on Ref2VA with the still as `<Picture 1>` and the file as `<Audio 1>`, then the file becomes the soundtrack. Needs a still or a character, and a clip of 2 to 15 seconds. How closely the picture follows has not been measured |
+
+The Audio file list shows the project's audio by file name and length, with Upload beside it and a player under it.
+The row warns, before any render, when syncing has no picture, when the clip is outside 2 to 15 seconds, and when
+the audio is longer or shorter than the shot. The server setting `H3_FORCE_AUDIO_LATENT_LOCK=false` turns syncing
+into the lay-on-top fallback for every shot. Saving the shot panel keeps the clip's trim on the timeline; a new
+length in frames moves only the end, and never past the next clip on the track.
+
 Clips are drawn from `start_ms` and `end_ms`; fades show as dark wedges, a volume other than 100 percent shows on the
 clip, and an audio clip's waveform shows only the part it plays.

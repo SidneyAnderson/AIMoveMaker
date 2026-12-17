@@ -10,7 +10,7 @@ from backend.finishing import RenderClip, place_on_timeline, render_timeline, sh
 from backend.models.audio_clip import AudioClip
 from backend.models.track import Track
 from backend.models.video_clip import VideoClip
-from backend.tests.integration.test_routers.test_phase3_operations import _asset, _clip, _err, _setup
+from backend.tests.integration.test_routers.test_phase3_operations import _asset, _clip, _err, _png, _setup
 from backend.tests.unit.test_services.test_media_and_worker import make_clip
 
 
@@ -131,3 +131,37 @@ def test_export_keeps_timeline_time_and_in_points(tmp_path):
     assert _mean_luma(str(out), 0.5) > 200                  # first shot
     assert _mean_luma(str(out), 1.5) < 30                   # the gap is black
     assert _mean_luma(str(out), 2.5) > 200                  # second shot starts at its in-point (white)
+
+
+@pytest.mark.asyncio
+async def test_forced_audio_row_takes_this_projects_audio(client, db_session, h3_profile, tmp_path, monkeypatch,
+                                                          dispatched):
+    """The shot panel's forced-audio row (December 17, 2026): the mode is one of three, the file is audio in the
+    project, and an uploaded file keeps its name and length so the row can show them."""
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    clip = await _clip(client, env, core_operation="generate_shot", start_ms=0, end_ms=2000)
+    url = f"/api/projects/{env.pid}/videoclips/{clip['id']}"
+
+    wav = tmp_path / "line one.wav"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=3", str(wav)],
+                   check=True)
+    with open(wav, "rb") as f:
+        resp = await client.post(f"/api/projects/{env.pid}/assets/", files={"file": ("line one.wav", f, "audio/wav")})
+    assert resp.status_code == 201, resp.text
+    audio = resp.json()
+    assert audio["type"] == "audio" and audio["label"] == "line one.wav" and 2900 <= audio["duration_ms"] <= 3100
+    picture = await _asset(db_session, env.pid, _png(tmp_path / "x.png"), kind="image", subtype="still", mime="image/png")
+    other = await _setup(client, db_session, h3_profile, tmp_path / "other", monkeypatch)
+    foreign = await _asset(db_session, other.pid, wav, kind="audio", subtype="music", mime="audio/wav")
+
+    resp = await client.patch(url, json={"force_audio_mode": "loud"})
+    assert resp.status_code == 422 and _err(resp) == "invalid_force_audio_mode"
+    for asset_id in (picture, foreign, "no-such-asset"):
+        resp = await client.patch(url, json={"force_audio_mode": "mux_only", "force_audio_asset_id": asset_id})
+        assert resp.status_code == 422 and _err(resp) == "force_audio_not_audio", asset_id
+
+    resp = await client.patch(url, json={"force_audio_mode": "latent_lock", "force_audio_asset_id": audio["id"]})
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["force_audio_mode"], resp.json()["force_audio_asset_id"]) == ("latent_lock", audio["id"])
+    resp = await client.patch(url, json={"force_audio_mode": "off"})
+    assert resp.status_code == 200 and resp.json()["force_audio_mode"] == "off"

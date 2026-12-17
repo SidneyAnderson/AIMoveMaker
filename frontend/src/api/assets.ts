@@ -11,6 +11,7 @@ export interface Asset {
   height?: number | null
   duration_ms?: number | null
   file_size_bytes: number
+  label?: string | null
   created_at: string
 }
 
