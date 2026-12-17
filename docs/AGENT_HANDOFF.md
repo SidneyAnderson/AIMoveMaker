@@ -344,8 +344,9 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    restarted. Cancel now stops a running job too: the progress reporter reads the job's status at each stage and
    denoise step (at most once a second) and raises `JobCancelled`, a BaseException so the render path's broad
    `except Exception` fallbacks pass it on; the task leaves the row `cancelled`, attaches nothing, does not retry,
-   and a shot goes back to its state before the render. `_update_job_status` never overwrites `cancelled`. The same still through the app after the deploy took 190 s, then 156 s, from submit to
-   done, and kept its 5472x3072 full render.
+   and a shot goes back to its state before the render. `_update_job_status` never overwrites `cancelled`. The
+   same still through the app after the deploy took 190 s, then 156 s, from submit to done, and kept its 5472x3072
+   full render.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 
