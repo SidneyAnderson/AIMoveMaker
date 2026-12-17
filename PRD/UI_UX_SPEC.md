@@ -1424,3 +1424,36 @@ When Delete LoRA is refused because characters use the LoRA, the confirm box lis
 ### Importing from Hugging Face (Library view)
 
 The import box has a third source, "Hugging Face", beside "Civitai URL" and "File on the server". It takes a link to one `.safetensors` file, a folder link (`tree/...`) for a Diffusers transformer folder, a repository link or `<owner>/<repo>`. While the file downloads, the import's progress bar reads "Hugging Face: downloading <file> (x of y GB)". A repository with several weight files fails with `hf_choose_file` and lists them, so the user can paste the one they want; a gated repository whose license is not accepted fails with `hf_gated`. The import row shows the repository name.
+
+## As-Built Amendment (December 17, 2026): timeline editing
+
+The Timeline is an inline editor for rendered shots and audio (owner request, December 13, 2026). Where this
+section and the Timeline sections above disagree, this section wins.
+
+```
+┌ preview: the cut as the export renders it (first visible, unmuted video track; gaps black) ──────────────┐
+│ [|<] [<|] [▶] [|>] [>|]  00:00:10:11 / 00:00:15:00      [1080p ▾] [Plain resize ▾] [Render]  Files ... │
+├ Shot: colour bars  Track [V2 ▾] Start [10.46] Length [2.17] In-point [3.00]                              │
+│ Volume ──●── [50] %  Fade in [0.50]  Fade out [1.67]            [✂ Split at playhead] [Delete] [x]      │
+├ (shot panel for a video shot, as before; this area scrolls on its own) ─────────────────────────────────┤
+│ [-] [+] [fit]  [✂ Split]   Drag to move ... Alt to drag without snapping ...                             │
+│ Tracks      + │00:00      00:02      00:04      00:06      00:08      00:10      00:12                   │
+│ ⋮ V1    🔊 🔒 │ [ test pattern ][ a shot not rendered ]                                                  │
+│ ⋮ V2    🔊 🔓 │                              [ colour bars ][◢colour 50%◣]                              │
+│ ⋮ Music 🔊 🔓 │    [ music ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ]                                    │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| Action | Behavior |
+|---|---|
+| Drag a clip | Moves it in time; dropped on another track of its kind, it moves there. Edges snap to other clips, the playhead and 0 (Alt turns snapping off). A move onto another clip on the track turns red and is refused |
+| Drag an edge | Trims. A head trim moves the in-point by the same amount, so the picture under the cut stays put; it cannot go before the file's first frame. A tail cannot go past the end of the file. Both stop at the neighbouring clip |
+| Split at playhead (S) | Cuts the selected clip in two; both halves play the same rendered file, so nothing re-renders. The left half keeps the fade-in, the right half the fade-out |
+| Inspector | Track, start, length and in-point in seconds (each lands on a frame), volume 0 to 400 percent (the slider goes to 200), fade in and fade out (kept inside the clip) |
+| Delete | Removes the clip from the timeline after a confirmation; rendered files stay in the asset library |
+| Track header | Drag the grip to reorder, mute (left out of the preview and the export), lock (its clips cannot be edited), delete |
+| Playback | Space plays and pauses; arrows step a frame (Shift: a second); Home and End; Esc deselects. Browsers cap preview volume at 100 percent; the export applies the clip's volume |
+| Zoom | Out, in, and fit the cut to the window; the ruler labels adapt |
+
+Clips are drawn from `start_ms` and `end_ms`; fades show as dark wedges, a volume other than 100 percent shows on the
+clip, and an audio clip's waveform shows only the part it plays.
