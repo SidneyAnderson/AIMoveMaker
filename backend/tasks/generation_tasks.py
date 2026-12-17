@@ -218,14 +218,15 @@ def _create_asset_record(
         raise
 
 
-def _record_image_lineage(asset_id: str, job_id: str, params: dict, seed=None) -> None:
+def _record_image_lineage(asset_id: str, job_id: str, params: dict, seed=None, full_render: dict | None = None) -> None:
     """Asset library: version and lineage (model, seed, prompt, base image) for a still or edit. Never fails a job."""
     try:
         from backend.services.asset_library import lineage_for_image_job
 
         with _sync_session() as session:
             lineage_for_image_job(session, asset_id, job_id, {**params, **({"seed": seed} if seed is not None
-                                                                           and seed != -1 else {})})
+                                                                           and seed != -1 else {}),
+                                                              **({"full_render": full_render} if full_render else {})})
             session.commit()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Could not record lineage for asset {asset_id}: {e}")
@@ -435,7 +436,8 @@ def _record_stages(job_id: str, stage_log) -> None:
 
 
 def _fit_still_to_canvas(result, trace: dict | None):
-    """C6-05: a still generated at a larger whitelisted size is center-cropped and downscaled to the canvas."""
+    """C6-05: a still generated at a larger whitelisted size is center-cropped and downscaled to the canvas. The full
+    render is kept beside the cut as <name>_full<ext> (KEEP_FULL_STILLS) and noted on the result as `full_render`."""
     resize = (trace or {}).get("resize") or {}
     canvas_w, canvas_h = resize.get("canvas_width"), resize.get("canvas_height")
     if not canvas_w or not canvas_h or (result.width, result.height) == (canvas_w, canvas_h):
@@ -444,7 +446,14 @@ def _fit_still_to_canvas(result, trace: dict | None):
 
     from backend.resolutions import apply_center_downscale
 
-    fitted = apply_center_downscale(Image.open(result.output_path).convert("RGB"), int(canvas_w), int(canvas_h))
+    full = Image.open(result.output_path).convert("RGB")
+    fitted = apply_center_downscale(full, int(canvas_w), int(canvas_h))
+    if getattr(SETTINGS, "KEEP_FULL_STILLS", True):
+        stem, ext = os.path.splitext(result.output_path)
+        full_path = f"{stem}_full{ext}"
+        os.replace(result.output_path, full_path)
+        result.full_render = {"file": os.path.basename(full_path), "width": full.width, "height": full.height,
+                              "file_size_bytes": os.path.getsize(full_path)}
     fitted.save(result.output_path)
     result.width, result.height = fitted.size
     result.file_size_bytes = os.path.getsize(result.output_path)
@@ -775,7 +784,8 @@ def _image_generation_body(self, job_id: str, params: dict, reporter):
                 height=result.height,
             )
             asset_ids.append(asset_id)
-            _record_image_lineage(asset_id, job_id, params, getattr(result, "seed", None))
+            _record_image_lineage(asset_id, job_id, params, getattr(result, "seed", None),
+                                  getattr(result, "full_render", None))
             if klein is not None:
                 _attach_klein_asset(job_id, klein, asset_id)
 

@@ -20,6 +20,8 @@ export interface Lineage {
   input_hash?: string | null
   mode?: string | null
   reconstructed?: boolean
+  /** A still cut to the project canvas keeps its full render (for example 5472x3072) beside the cut. */
+  full_render?: { file: string; width: number; height: number; file_size_bytes?: number } | null
   [key: string]: unknown
 }
 
@@ -120,6 +122,11 @@ export function thumbnailUrl(asset: LibraryAsset): string | null {
 
 export function assetFileUrl(projectId: string, assetId: string): string {
   return `/api/projects/${projectId}/assets/${assetId}/download`
+}
+
+/** The full render of a still that was cut to the project canvas (only when lineage.full_render is set). */
+export function fullRenderUrl(projectId: string, assetId: string): string {
+  return `/api/projects/${projectId}/assets/${assetId}/full`
 }
 
 // ------------------------------------------------------------------ save / load

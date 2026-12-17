@@ -322,6 +322,11 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    held up. Larger VAE tiles were tried and rejected: 384 px and up decode 3 to 30 times faster but print a grid
    pattern over the whole picture with both VAEs, so the vendor's 256 px tiles stay (`phase0/h3_vae_tile_bench.py`). The expander's first start compiles FlashInfer's FP4 kernels once per `.venvs/pe`;
    `H3_IMAGE_PE_BUILD_JOBS` caps that build (16 parallel compilers filled 50 GB of RAM and 47 GB of swap).
+   December 17: a still rendered above the canvas (H3-Image's 5472x3072 for a 1344x768 project) keeps its full
+   render beside the canvas cut as `<name>_full.png` (`KEEP_FULL_STILLS`, default on; about 30 MB each). The cut
+   still feeds the keyframe and its shots; the full render opens from the keyframe panel and the asset library
+   (`GET /api/projects/{id}/assets/{asset_id}/full`) and is deleted with its still. Stills made before this kept
+   only the cut, and a project bundle (Save As) carries only the cut.
    December 17: O_DIRECT for the streamed layers was tried and rejected. On a cold 16 MP still the page cache holds
    most of the 43 GB streamed tail, so the denoise steps read it at 11 GB/s buffered against 3.9 GB/s direct (render
    163 s against 207 s, identical pixels; `phase0/results/precision/stream_direct_ab.json`). That still took 181 s
