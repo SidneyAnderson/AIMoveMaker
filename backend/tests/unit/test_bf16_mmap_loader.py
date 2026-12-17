@@ -107,3 +107,14 @@ def test_parallel_chunked_reads_give_the_same_bytes(tmp_path, monkeypatch):
     for fd in fds.values():
         os.close(fd)
     assert h3_runtime.readahead(loaded.values()) >= sum(v.numel() * v.element_size() for v in tensors.values())
+
+
+def test_the_read_note_reports_size_time_and_rate():
+    from types import SimpleNamespace
+
+    from backend.engines.h3_runtime import stream_read_note
+
+    files = SimpleNamespace(read_bytes=22 * 1024**3, read_s=2.0)
+    assert stream_read_note(SimpleNamespace(files=files)) == "22.0 GB read in 2.0 s, 11.00 GB/s"
+    assert stream_read_note(SimpleNamespace(files=None)) is None
+    assert stream_read_note(None) is None

@@ -1,0 +1,113 @@
+{
+ "date": "2026-12-17",
+ "decision": "streamed layers stay buffered; O_DIRECT rejected",
+ "render_ab": {
+  "what": "cold H3-Image harbour still, expanded prompt, 5472x3072, bf16, seed 1213, page cache evicted before each run",
+  "buffered": {
+   "render_s": 163.0,
+   "total_wall_s": 181.1,
+   "denoise_decode_s": 72.4,
+   "transformer_reads": "519.5 GB in 47.3 s, 10.99 GB/s",
+   "text_encoder_reads": "54.5 GB in 17.5 s, 3.12 GB/s",
+   "page_cache_after_gb": 43.6
+  },
+  "direct": {
+   "render_s": 206.7,
+   "total_wall_s": 224.8,
+   "denoise_decode_s": 151.1,
+   "transformer_reads": "519.5 GB in 133.9 s, 3.88 GB/s",
+   "text_encoder_reads": "53.6 GB in 13.6 s, 3.93 GB/s",
+   "page_cache_after_gb": 43.5
+  },
+  "pixels": "identical",
+  "files": [
+   "tr-bf16__te-bf16__harbour_pe_direct0.json (buffered)",
+   "tr-bf16__te-bf16__harbour_pe_direct1.json (direct)"
+  ]
+ },
+ "read_bench": {
+  "note": "41 GB of shards read twice with 8 threads in waves of 8 chunks; it showed no page cache gain on the second pass and misled: the render's denoise steps do hit the cache",
+  "runs": [
+   {
+    "ballast_gb": 0,
+    "mode": "buffered",
+    "pass": 1,
+    "gb_per_s": 2.44,
+    "seconds": 18.0,
+    "avail_gb": 48.2,
+    "cached_gb": 43.7,
+    "swap_used_gb": 0.6
+   },
+   {
+    "ballast_gb": 0,
+    "mode": "buffered",
+    "pass": 2,
+    "gb_per_s": 2.25,
+    "seconds": 19.6,
+    "avail_gb": 48.2,
+    "cached_gb": 43.7,
+    "swap_used_gb": 0.6
+   },
+   {
+    "ballast_gb": 0,
+    "mode": "direct",
+    "pass": 1,
+    "gb_per_s": 3.85,
+    "seconds": 11.5,
+    "avail_gb": 48.4,
+    "cached_gb": 2.7,
+    "swap_used_gb": 0.6
+   },
+   {
+    "ballast_gb": 0,
+    "mode": "direct",
+    "pass": 2,
+    "gb_per_s": 3.86,
+    "seconds": 11.4,
+    "avail_gb": 48.4,
+    "cached_gb": 2.7,
+    "swap_used_gb": 0.6
+   },
+   {
+    "ballast_gb": 24,
+    "mode": "buffered",
+    "pass": 1,
+    "gb_per_s": 2.38,
+    "seconds": 18.5,
+    "avail_gb": 24.4,
+    "cached_gb": 24.7,
+    "swap_used_gb": 0.6
+   },
+   {
+    "ballast_gb": 24,
+    "mode": "buffered",
+    "pass": 2,
+    "gb_per_s": 3.33,
+    "seconds": 13.2,
+    "avail_gb": 26.2,
+    "cached_gb": 26.7,
+    "swap_used_gb": 2.6
+   },
+   {
+    "ballast_gb": 24,
+    "mode": "direct",
+    "pass": 1,
+    "gb_per_s": 3.66,
+    "seconds": 12.0,
+    "avail_gb": 26.2,
+    "cached_gb": 0.9,
+    "swap_used_gb": 2.6
+   },
+   {
+    "ballast_gb": 24,
+    "mode": "direct",
+    "pass": 2,
+    "gb_per_s": 3.22,
+    "seconds": 13.7,
+    "avail_gb": 26.2,
+    "cached_gb": 0.9,
+    "swap_used_gb": 2.6
+   }
+  ]
+ }
+}

@@ -327,6 +327,12 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    still feeds the keyframe and its shots; the full render opens from the keyframe panel and the asset library
    (`GET /api/projects/{id}/assets/{asset_id}/full`) and is deleted with its still. Stills made before this kept
    only the cut, and a project bundle (Save As) carries only the cut.
+   December 17: O_DIRECT for the streamed layers was tried and rejected. On a cold 16 MP still the page cache holds
+   most of the 43 GB streamed tail, so the denoise steps read it at 11 GB/s buffered against 3.9 GB/s direct (render
+   163 s against 207 s, identical pixels; `phase0/results/precision/stream_direct_ab.json`). That still took 181 s
+   from start to finish with the VAE fixes. Each render now notes its stream read rate in its placements
+   (`text_encoder_reads`, `transformer_reads`); a rate far below 11 GB/s means host memory pressure squeezed the
+   page cache, as in the slow December 16 run, which was not reproduced.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 
