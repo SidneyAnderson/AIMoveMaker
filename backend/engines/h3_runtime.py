@@ -31,6 +31,9 @@ STOCK_DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 9.5}  # MM_H3_ROW_CHUNK=0
 STOCK_DENOISE_HEADROOM_PER_REF_GB = 2.6
 DENOISE_OOM_RETRIES = 2
 DENOISE_RETRY_STREAM_GB = 6.0
+# The video VAE (5.57 GB in bf16) on the card for its decode: 7.14 GB peak for a 121-frame shot at 1344x768
+# (December 16, 2026), 1.57 GB above the weights. Planned at about twice that; longer shots need more.
+VIDEO_VAE_CALL_HEADROOM_GB = 3.0
 # Placement aims under the C6-07 pass line (VRAM_PASS_LINE_GB of torch-reserved memory), minus a small margin for
 # allocator fragmentation, not merely under the free memory of the card.
 LINE_MARGIN_GIB = 0.2
@@ -187,6 +190,164 @@ def plan_file_reads(tensors, index: dict | None = None):
 
 READ_CHUNK = 64 << 20
 READ_THREADS = 8   # December 15, 2026, cold shard on the owner's PC: one buffered stream 0.93 GB/s, eight 3.97 GB/s
+
+
+# Both H3 VAEs decode in 256-pixel tiles (the video VAE also in time chunks) and wait between calls behind leaf-level
+# offload hooks, which is also how the modular pipeline finds its execution device (without them it would take the
+# first component's device, the CPU). Streamed with low_cpu_mem_usage=True they re-pinned and copied all their weights
+# for every tile (December 16, 2026: a 16 MP still spent about 250 s decoding on the CPU). Now:
+# - the weights are pinned once, in a background thread started at load (pinning the 5.57 GB video VAE took about
+#   13 s on the owner's PC), and swapped in on the first VAE call, which waits for the thread if it is still running;
+# - each decode or encode call runs with the VAE on the card when the free VRAM covers it plus its headroom, copied
+#   from the pinned weights and pointed back at them afterwards, so nothing is pinned again; else it streams from
+#   pinned RAM.
+# Keep the vendor's 256-pixel tiles. December 16, 2026: larger tiles (384 px up to whole frames) decoded 3 to 30 times
+# faster from pinned RAM but printed a grid pattern over the whole picture with both VAEs
+# (phase0/h3_vae_tile_bench.py).
+def vae_card_need_gb(vae, headroom_gb: float) -> float:
+    return sum(p.numel() * p.element_size() for p in vae.parameters()) / 1024**3 + headroom_gb
+
+
+def install_resident_vae_calls(vae, *, free_gb, remove_offload, apply_offload, to_card, record=None,
+                               headroom_gb: float = 1.5, ready=None) -> None:
+    """Wrap vae.decode and vae.encode. `ready()` runs first (the pinned weights go in place). When free_gb() covers the
+    VAE plus its activations: drop the offload hooks, `to_card(vae)` (returns the function that points the weights
+    back at RAM), run the call, restore, put the hooks back, also when the call fails. Otherwise run it streamed."""
+    need = vae_card_need_gb(vae, headroom_gb)
+
+    def wrap(name):
+        streamed = getattr(vae, name)
+
+        def call(*args, **kwargs):
+            if ready is not None:
+                ready()
+            if free_gb() < need:
+                if record is not None:
+                    record(name, "streamed")
+                return streamed(*args, **kwargs)
+            remove_offload(vae)
+            restore = None
+            try:
+                restore = to_card(vae)
+                if record is not None:
+                    record(name, "resident")
+                return streamed(*args, **kwargs)
+            finally:
+                if restore is not None:
+                    restore()
+                apply_offload(vae)
+
+        setattr(vae, name, call)
+
+    for name in ("decode", "encode"):
+        if callable(getattr(vae, name, None)):
+            wrap(name)
+
+
+def pin_in_background(work):
+    """Run `work()` (it returns the pinned copies) on a daemon thread. Returns (wait, state): wait() joins the thread
+    and returns the copies (None on failure, and on any later call); state has seconds and error."""
+    import threading
+
+    state: dict = {"pinned": None, "error": None, "seconds": None}
+
+    def run():
+        t0 = time.time()
+        try:
+            state["pinned"] = work()
+        except Exception as exc:  # noqa: BLE001  (no pinnable memory: the VAE keeps streaming unpinned)
+            state["error"] = str(exc)[:200]
+        state["seconds"] = round(time.time() - t0, 1)
+
+    thread = threading.Thread(target=run, name="vae-pin", daemon=True)
+    thread.start()
+
+    def wait():
+        thread.join()
+        pinned, state["pinned"] = state["pinned"], None
+        return pinned
+
+    return wait, state
+
+
+def pinned_copies(tensors) -> list:
+    """Copies of `tensors` in one RAM buffer pinned in place with a single cudaHostRegister, as BlockStreamer does.
+    December 16, 2026: pinning the video VAE tensor by tensor (one cudaHostAlloc each, rounded up to a power of two)
+    beside a loading pipeline took 31 s and held the load up from 4 s to 43 s."""
+    import torch
+
+    plan, total = [], 0
+    for t in tensors:
+        off = (total + 511) // 512 * 512
+        plan.append((t, off))
+        total = off + t.numel() * t.element_size()
+    buf = torch.empty(max(total, 1), dtype=torch.uint8)
+    views = []
+    for t, off in plan:
+        v = buf[off:off + t.numel() * t.element_size()].view(t.dtype).view(t.shape)
+        v.copy_(t)
+        views.append(v)
+    if not _host_register(buf):
+        raise RuntimeError("cudaHostRegister failed")
+    return views
+
+
+def place_vae_per_call(vae, *, headroom_gb: float, record=None) -> None:
+    """Leaf offload between calls (pinned in the background), the VAE on the card for each decode or encode call when
+    it fits. `record(name, how)`: how is "resident" or "streamed" per call, or a note on the pinning ("pinning")."""
+    import torch
+    from diffusers.hooks import HookRegistry, apply_group_offloading
+
+    def offload(m):
+        # low_cpu_mem_usage=True keeps the CPU tensors the weights already hold; once they are the pinned copies,
+        # the hooks find nothing to pin per call.
+        apply_group_offloading(m, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                               offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+
+    def remove_offload(m):
+        registry = HookRegistry.check_if_exists_or_initialize(m)
+        for hook in ("group_offloading", "layer_execution_tracker", "lazy_prefetch_group_offloading"):
+            registry.remove_hook(hook, recurse=True)
+
+    tensors = list(vae.parameters()) + list(vae.buffers())
+    offload(vae)
+    t_load = time.time()
+    wait, pin_state = pin_in_background(lambda: pinned_copies([t.data for t in tensors]))
+    swapped = [False]
+
+    def ready():
+        if swapped[0]:
+            return
+        swapped[0] = True
+        t0 = time.time()
+        pinned = wait()
+        waited = round(time.time() - t0, 1)
+        if pinned is not None:
+            remove_offload(vae)
+            for t, p in zip(tensors, pinned):
+                t.data = p
+            offload(vae)
+        if record is not None:
+            note = (f"failed ({pin_state['error']}); streaming unpinned" if pinned is None else
+                    f"{pin_state['seconds']} s in the background, first call waited {waited} s "
+                    f"({round(t0 - t_load, 1)} s after load)")
+            record("pinning", note)
+
+    def to_card(m):
+        copies = [t.data.to("cuda", non_blocking=True) for t in tensors]   # all copies first: an OOM moves nothing
+        ram = [t.data for t in tensors]
+        for t, c in zip(tensors, copies):
+            t.data = c
+
+        def restore():
+            for t, r in zip(tensors, ram):
+                t.data = r
+        return restore
+
+    install_resident_vae_calls(vae, free_gb=lambda: torch.cuda.mem_get_info()[0] / 1024**3,
+                               remove_offload=remove_offload, apply_offload=offload, to_card=to_card,
+                               record=record, headroom_gb=headroom_gb, ready=ready)
+
 
 
 def _fd(path: str, fds: dict) -> int:
@@ -847,11 +1008,13 @@ class H3Runtime:
         self.lora_names: list[str] = []
         self.loaded_text_encoder = False
 
+    def _record_vae(self, name: str, how: str) -> None:
+        self.vae_placement[name] = {"resident": "gpu", "streamed": "streamed from pinned RAM"}.get(how, how)
+
     # --- load -------------------------------------------------------------------------------------------------
     def load(self, workflow: str | None = None) -> float:
         import torch
         from diffusers import ModularPipeline
-        from diffusers.hooks import apply_group_offloading
 
         t0 = time.time()
         c = self.ckpts
@@ -864,14 +1027,13 @@ class H3Runtime:
         pipe.load_components(names=names, dtype=torch.bfloat16)
         # v1.6 C16: neither the text encoder nor the transformer is loaded here. render() stages them: text encoder
         # (encode, free), then the transformer from its mmap'd checkpoint. They are never resident together.
-        offload = dict(onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                       offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+        self.vae_placement: dict = {}
         for name in pipe.component_names:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
             if name == "vae":
-                apply_group_offloading(module, **offload)
+                place_vae_per_call(module, headroom_gb=VIDEO_VAE_CALL_HEADROOM_GB, record=self._record_vae)
             else:  # transformer partition, audio_vae
                 module.to("cuda")
         self.pipe = pipe
@@ -1148,6 +1310,12 @@ class H3Runtime:
                 extra += DENOISE_RETRY_STREAM_GB
                 self._reload_transformer(den_headroom, extra_stream_gb=extra)
             den_row["placement"] = self.tr_placement
+            if "decode" in self.vae_placement:
+                den_row["vae_decode"] = self.vae_placement["decode"]
+                notes.append(f"VAE decode: {self.vae_placement['decode']}")
+            if "pinning" in self.vae_placement:
+                den_row["vae_pinning"] = self.vae_placement["pinning"]
+                notes.append(f"VAE pinning: {self.vae_placement['pinning']}")
         finally:
             den_stage.__exit__(None, None, None)
         peak_res = max(peak_res, torch.cuda.max_memory_reserved())

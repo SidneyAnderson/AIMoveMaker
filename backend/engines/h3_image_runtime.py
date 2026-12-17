@@ -37,7 +37,9 @@ from backend.engines.h3_runtime import (
     install_fast_nvfp4_dequant,
     install_lean_prompt_embeds,
     install_row_chunking,
+    install_resident_vae_calls,  # noqa: F401  (re-exported for the tests)
     load_modelopt_component,
+    place_vae_per_call,
     text_encoder_layers_needed,
     usable_vram_gb,
 )
@@ -184,40 +186,6 @@ def text_encode_headroom_gb(n_refs: int = 0) -> float:
 VAE_CALL_HEADROOM_GB = 1.5   # activations above the weights; 0.42 GB measured at 16 MP
 
 
-def vae_card_need_gb(vae) -> float:
-    return sum(p.numel() * p.element_size() for p in vae.parameters()) / 1024**3 + VAE_CALL_HEADROOM_GB
-
-
-def install_resident_vae_calls(vae, *, device, free_gb, remove_offload, apply_offload, record=None) -> None:
-    """Wrap vae.decode and vae.encode: when free_gb() covers the VAE plus its activations, drop the offload hooks, run
-    the call with the VAE on `device`, then move it back to RAM and restore the hooks. Otherwise run it streamed."""
-    need = vae_card_need_gb(vae)
-
-    def wrap(name):
-        streamed = getattr(vae, name)
-
-        def call(*args, **kwargs):
-            if free_gb() < need:
-                if record is not None:
-                    record(name, "streamed")
-                return streamed(*args, **kwargs)
-            remove_offload(vae)
-            try:
-                vae.to(device)
-                if record is not None:
-                    record(name, "resident")
-                return streamed(*args, **kwargs)
-            finally:
-                vae.to("cpu")
-                apply_offload(vae)
-
-        setattr(vae, name, call)
-
-    for name in ("decode", "encode"):
-        if callable(getattr(vae, name, None)):
-            wrap(name)
-
-
 class H3ImageRuntime:
     def __init__(self, ckpts: H3ImageCheckpoints):
         self.ckpts = ckpts
@@ -229,7 +197,6 @@ class H3ImageRuntime:
     def load(self) -> float:
         import torch
         from diffusers import ModularPipeline
-        from diffusers.hooks import apply_group_offloading
 
         t0 = time.time()
         pipe = ModularPipeline.from_pretrained(self.ckpts.image_dir)
@@ -242,24 +209,10 @@ class H3ImageRuntime:
         # it moves onto the card when there is room (see install_resident_vae_calls), else it streams from pinned RAM.
         vae = getattr(pipe, "vae", None)
         if isinstance(vae, torch.nn.Module):
-            from diffusers.hooks import HookRegistry
-
-            def offload(m):
-                apply_group_offloading(m, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                                       offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=False)
-
-            def remove_offload(m):
-                registry = HookRegistry.check_if_exists_or_initialize(m)
-                for hook in ("group_offloading", "layer_execution_tracker", "lazy_prefetch_group_offloading"):
-                    registry.remove_hook(hook, recurse=True)
-
-            offload(vae)
             def record(name, how):
-                self.placements[f"vae_{name}"] = "gpu" if how == "resident" else "streamed from pinned RAM"
+                self.placements[f"vae_{name}"] = {"resident": "gpu", "streamed": "streamed from pinned RAM"}.get(how, how)
 
-            install_resident_vae_calls(
-                vae, device=torch.device("cuda"), free_gb=lambda: torch.cuda.mem_get_info()[0] / 1024**3,
-                remove_offload=remove_offload, apply_offload=offload, record=record)
+            place_vae_per_call(vae, headroom_gb=VAE_CALL_HEADROOM_GB, record=record)
         self.pipe = pipe
         self.loaded_text_encoder = False
         self.transformer_resident = False

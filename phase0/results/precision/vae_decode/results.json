@@ -3,7 +3,26 @@
  "gpu": "RTX 5090 32 GB",
  "vae_gb_bf16": 1.53,
  "script": "phase0/h3_image_vae_decode_bench.py",
- "tiles": "256 px tiles, 64 px overlap (vendor default)",
+ "tiles": {
+  "script": "phase0/h3_vae_tile_bench.py",
+  "files": [
+   "tiles_image.json",
+   "tiles_video.json"
+  ],
+  "result": "tiles above 256 px decode 3 to 30 times faster but print a grid pattern over the whole picture with both VAEs; the tile size stays at 256",
+  "image_5472x3072_decode_s": {
+   "pinned_256": 35.2,
+   "pinned_1024": 2.3,
+   "resident_256": 6.7,
+   "resident_1024": 1.0
+  },
+  "video_1344x768x121_decode_s": {
+   "pinned_256": 51.6,
+   "pinned_512": 19.9,
+   "resident_256": 14.0,
+   "resident_512": 12.7
+  }
+ },
  "runs": [
   {
    "mode": "resident",
@@ -45,5 +64,91 @@
   "result": "tr-bf16__te-bf16__harbour_pe_vaegpu.json",
   "vae_decode": "gpu",
   "pixels_vs_harbour_pe_parallel": "identical at 5472x3072"
+ },
+ "video": {
+  "vae": "AutoencoderKLMiniMaxH3",
+  "vae_gb_bf16": 5.57,
+  "script": "phase0/h3_video_vae_decode_bench.py",
+  "decode_alone_1344x768": [
+   {
+    "mode": "resident",
+    "frames": 121,
+    "decode_s": 12.1,
+    "peak_alloc_gb": 7.14
+   },
+   {
+    "mode": "pinned",
+    "frames": 121,
+    "decode_s": 40.5,
+    "peak_alloc_gb": 1.56
+   },
+   {
+    "mode": "resident",
+    "frames": 25,
+    "decode_s": 2.4,
+    "peak_alloc_gb": 6.32
+   },
+   {
+    "mode": "pinned",
+    "frames": 25,
+    "decode_s": 8.2,
+    "peak_alloc_gb": 0.74
+   },
+   {
+    "mode": "stream",
+    "frames": 25,
+    "decode_s": 25.3,
+    "peak_alloc_gb": 0.74
+   }
+  ],
+  "fl2va_turbo4_shot": {
+   "size": [
+    1344,
+    768
+   ],
+   "frames": 121,
+   "steps": 5,
+   "seed": 1213,
+   "main": {
+    "render_s": 294.1,
+    "load_s": 4.3
+   },
+   "branch": {
+    "render_s": 198.3,
+    "load_s": 17.1,
+    "vae_decode": "streamed from pinned RAM"
+   },
+   "frames_identical": true,
+   "peak_reserved_gb": 24.47,
+   "note": "the transformer stays loaded through the decode, so the card had too little room for the resident VAE; pinning the 5.57 GB VAE adds about 13 s to load, once per worker load",
+   "background_pinning": {
+    "note": "same shot, run back to back; pinning into one buffer registered with cudaHostRegister on a background thread",
+    "runs": [
+     {
+      "tag": "background pin",
+      "load_s": 5.1,
+      "render_s": 193.2,
+      "pinning": "0.6 s in the background, decode waited 0.0 s"
+     },
+     {
+      "tag": "pin at load (previous commit)",
+      "load_s": 24.1,
+      "render_s": 198.2
+     },
+     {
+      "tag": "background pin",
+      "load_s": 13.8,
+      "render_s": 191.6,
+      "pinning": "3.0 s in the background, decode waited 0.0 s"
+     }
+    ],
+    "per_tensor_pin_memory_in_background": {
+     "load_s": 42.9,
+     "pinning_s": 31.3,
+     "note": "one cudaHostAlloc per tensor held the load up; replaced"
+    },
+    "frames_identical": true
+   }
+  }
  }
 }
