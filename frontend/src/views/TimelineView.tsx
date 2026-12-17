@@ -22,15 +22,23 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useSortable } from '@dnd-kit/sortable'
-import { Play, SkipBack, SkipForward, StepBack, StepForward, Download, Plus, X, Film, Music, Layers, GripVertical } from 'lucide-react'
+import {
+  Play, Pause, SkipBack, SkipForward, StepBack, StepForward, Download, Plus, X, Film, Music, Layers, GripVertical,
+  ZoomIn, ZoomOut, Maximize2, Lock, Unlock, Volume2, VolumeX, Scissors,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import api from '@/api/client'
-import { createJob } from '@/api/jobs'
 import { getProject, listMembers } from '@/api/projects'
 import { getAssetDownloadUrl } from '@/api/assets'
 import ShotPanel, { LineageBadges } from '@/components/timeline/ShotPanel'
 import ShotEditor from '@/components/timeline/ShotEditor'
 import ExportsPanel from '@/components/timeline/ExportsPanel'
+import ClipInspector from '@/components/timeline/ClipInspector'
+import TimelinePreview, { useMediaDurations } from '@/components/timeline/TimelinePreview'
+import {
+  FPS, MIN_MS, SNAP_PX, formatTimecode, frameToMs, moveClip, msToFrame, onFrame, overlapsAny, placementPatch, roomOf,
+  snapTargets, trimHead, trimTail, type ClipKind, type EditClip, type Placement,
+} from '@/components/timeline/timelineEdit'
 import { getShotStatus } from '@/api/projectFiles'
 import { ShotStateBadge } from '@/views/ProjectFilesView'
 import JobProgress from '@/components/jobs/JobProgress'
@@ -59,17 +67,23 @@ async function listAudioClips(projectId: string) {
   const res = await api.get(`/projects/${projectId}/audioclips/`)
   return res.data
 }
+/** The server's message for a refused request (api_errors detail.message), or a fallback. */
+function apiMessage(err: any, fallback: string): string {
+  const d = err?.response?.data?.detail
+  return (typeof d === 'object' ? d?.message : d) || fallback
+}
 
 // ---------- constants ----------
-const FRAME_PX = 5 // pixels per frame on ruler
-const TIMELINE_FPS = 24 // H3 renders at 24 fps; clip positions, the timecode and the ruler all use it
 // Export sizes the render endpoint accepts (v1.4 A10.3), smallest first.
 // 1344x768 is the H3 project canvas (v1.6 C6): export at it to keep the shots' own pixels (no resize).
 const EXPORT_SIZES = ['1024x576', '1280x720', '1344x768', '1920x1080', '2560x1440', '3840x2160']
 const EXPORT_SIZE_LABELS: Record<string, string> = {
   '1280x720': '720p', '1344x768': 'H3 native', '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K',
 }
-const TRACK_H = 40 // track row height
+const TRACK_H = 44 // track row height
+const HEADER_W = 176 // track header width
+const ZOOMS = [0.25, 0.5, 1, 2, 3, 5, 8, 12, 20] // pixels per frame
+const LABEL_STEPS_S = [1, 2, 5, 10, 15, 30, 60, 120, 300]
 
 const TRACK_TYPE_COLORS: Record<string, string> = {
   video: 'bg-blue-600/60 border-blue-400/40',
@@ -85,155 +99,88 @@ const TRACK_TYPE_ICONS: Record<string, typeof Film> = {
   caption: Layers,
 }
 
-// Module-level cache and shared AudioContext for performance (advanced caching)
-const peakCache = new Map<string, number[]>();
-let sharedAudioContext: AudioContext | null = null;
+// Waveform peaks per audio asset, with the file's length, so a trimmed clip draws only the part it plays.
+const peakCache = new Map<string, Promise<{ peaks: number[]; durationMs: number } | null>>()
+let sharedAudioContext: AudioContext | null = null
 
 function getAudioContext(): AudioContext {
   if (!sharedAudioContext) {
-    sharedAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+    sharedAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
   }
-  return sharedAudioContext;
+  return sharedAudioContext
 }
 
-// Real waveform component for audio clips (advanced: cached peaks, reused context, smoother rendering)
-function AudioWaveform({ projectId, assetId, clipId, width, height }: { projectId: string | null | undefined; assetId?: string; clipId: string; width: number; height: number }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [peaks, setPeaks] = useState<number[] | null>(null)
-  const [isLoading, setIsLoading] = useState(false)
-
-  useEffect(() => {
-    if (!projectId || !assetId || !canvasRef.current) return
-
-    const cacheKey = assetId
-
-    // Caching: use cached peaks if available
-    if (peakCache.has(cacheKey)) {
-      const cached = peakCache.get(cacheKey)!
-      setPeaks(cached)
-      return
-    }
-
-    const url = getAssetDownloadUrl(projectId, assetId)
-    setIsLoading(true)
-
-    const draw = (peakData: number[]) => {
-      const canvas = canvasRef.current
-      if (!canvas) return
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })
-      if (!ctx) return
-
-      canvas.width = width
-      canvas.height = height
-      ctx.clearRect(0, 0, width, height)
-
-      // Better peak rendering: filled smooth waveform (top + bottom mirror)
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'
-      ctx.beginPath()
-
-      const barWidth = width / peakData.length
-      const midY = height / 2
-
-      // Top envelope
-      ctx.moveTo(0, midY)
-      for (let i = 0; i < peakData.length; i++) {
-        const x = i * barWidth
-        const h = peakData[i] * (height * 0.45)
-        ctx.lineTo(x, midY - h)
-      }
-      // Bottom envelope (reverse)
-      for (let i = peakData.length - 1; i >= 0; i--) {
-        const x = i * barWidth
-        const h = peakData[i] * (height * 0.45)
-        ctx.lineTo(x, midY + h)
-      }
-      ctx.closePath()
-      ctx.fill()
-
-      // Subtle center line
-      ctx.strokeStyle = 'rgba(255,255,255,0.3)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(0, midY)
-      ctx.lineTo(width, midY)
-      ctx.stroke()
-    }
-
-    // Fetch + decode (performance: reuse AudioContext)
-    fetch(url)
-      .then(res => res.arrayBuffer())
-      .then(arrayBuffer => {
-        const audioCtx = getAudioContext()
-        return audioCtx.decodeAudioData(arrayBuffer)
-      })
-      .then(audioBuffer => {
-        const channelData = audioBuffer.getChannelData(0)
-        const samplesPerPeak = Math.max(1, Math.floor(channelData.length / Math.max(80, Math.floor(width * 1.5))))
-        const generatedPeaks: number[] = []
-
-        for (let i = 0; i < channelData.length; i += samplesPerPeak) {
+function loadPeaks(projectId: string, assetId: string) {
+  let p = peakCache.get(assetId)
+  if (!p) {
+    p = fetch(getAssetDownloadUrl(projectId, assetId))
+      .then((res) => res.arrayBuffer())
+      .then((buf) => getAudioContext().decodeAudioData(buf))
+      .then((audio) => {
+        const data = audio.getChannelData(0)
+        const count = Math.min(8000, Math.max(200, Math.round(audio.duration * 50)))
+        const per = Math.max(1, Math.floor(data.length / count))
+        const peaks: number[] = []
+        for (let i = 0; i < data.length; i += per) {
           let max = 0
-          for (let j = 0; j < samplesPerPeak && i + j < channelData.length; j++) {
-            max = Math.max(max, Math.abs(channelData[i + j]))
-          }
-          generatedPeaks.push(max)
+          for (let j = 0; j < per && i + j < data.length; j++) max = Math.max(max, Math.abs(data[i + j]))
+          peaks.push(max)
         }
-
-        // Cache the peaks
-        peakCache.set(cacheKey, generatedPeaks)
-        setPeaks(generatedPeaks)
-        draw(generatedPeaks)
-        setIsLoading(false)
+        return { peaks, durationMs: audio.duration * 1000 }
       })
-      .catch(() => {
-        const fallback = Array.from({ length: Math.max(50, Math.floor(width / 2.5)) }, (_, i) => 0.25 + Math.sin(i * 0.9) * 0.4 + Math.random() * 0.1)
-        peakCache.set(cacheKey, fallback)
-        setPeaks(fallback)
-        draw(fallback)
-        setIsLoading(false)
-      })
-  }, [projectId, assetId, width, height])
+      .catch(() => null) // no waveform rather than a made-up one
+    peakCache.set(assetId, p)
+  }
+  return p
+}
 
+/** The waveform of the part of the file the clip plays (from its in-point, for its length). */
+function AudioWaveform({ projectId, assetId, inMs, lengthMs, width, height }: {
+  projectId: string; assetId?: string; inMs: number; lengthMs: number; width: number; height: number
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [data, setData] = useState<{ peaks: number[]; durationMs: number } | null>(null)
+  useEffect(() => {
+    let live = true
+    if (assetId) loadPeaks(projectId, assetId).then((d) => { if (live) setData(d) })
+    return () => { live = false }
+  }, [projectId, assetId])
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !data || width < 2) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const w = Math.min(Math.round(width), 16000)
+    canvas.width = w
+    canvas.height = height
+    ctx.clearRect(0, 0, w, height)
+    const { peaks, durationMs } = data
+    const from = (inMs / durationMs) * peaks.length
+    const span = (lengthMs / durationMs) * peaks.length
+    const mid = height / 2
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'
+    for (let x = 0; x < w; x++) {
+      const i0 = Math.floor(from + (x / w) * span)
+      const i1 = Math.max(i0 + 1, Math.floor(from + ((x + 1) / w) * span))
+      let peak = 0
+      for (let i = i0; i < i1 && i < peaks.length; i++) peak = Math.max(peak, peaks[i] || 0)
+      const h = peak * mid * 0.95
+      if (h > 0) ctx.fillRect(x, mid - h, 1, h * 2)
+    }
+  }, [data, inMs, lengthMs, width, height])
+  return <canvas ref={canvasRef} className="absolute left-0 right-0 bottom-0 pointer-events-none" style={{ height, width }} />
+}
+
+/** Dark wedges over the start and end of a clip for its fades. */
+function FadeWedges({ widthPx, fadeInPx, fadeOutPx }: { widthPx: number; fadeInPx: number; fadeOutPx: number }) {
+  if (fadeInPx <= 0 && fadeOutPx <= 0) return null
   return (
-    <div className="absolute bottom-0 left-0 right-0 h-3" style={{ width }}>
-      <canvas
-        ref={canvasRef}
-        className="w-full h-full opacity-90"
-      />
-      {isLoading && (
-        <div className="absolute inset-0 flex items-center justify-center text-[8px] text-white/60">loading…</div>
-      )}
-    </div>
+    <svg className="absolute inset-0 pointer-events-none" width={widthPx} height="100%"
+         viewBox={`0 0 ${Math.max(1, widthPx)} 100`} preserveAspectRatio="none">
+      {fadeInPx > 0 && <polygon points={`0,0 ${fadeInPx},0 0,100`} fill="rgba(0,0,0,0.45)" />}
+      {fadeOutPx > 0 && <polygon points={`${widthPx},0 ${widthPx - fadeOutPx},0 ${widthPx},100`} fill="rgba(0,0,0,0.45)" />}
+    </svg>
   )
-}
-
-function formatTimecode(frames: number, fps: number = 24): string {
-  const totalSeconds = Math.floor(frames / fps)
-  const h = Math.floor(totalSeconds / 3600)
-  const m = Math.floor((totalSeconds % 3600) / 60)
-  const s = totalSeconds % 60
-  const f = frames % fps
-  return `${h.toString().padStart(2,'0')}:${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}:${f.toString().padStart(2,'0')}`
-}
-
-// Simple snap helper for drag/trim
-function findNearestSnap(targetFrame: number, clips: any[], excludeClipId?: string, grid = 5): number {
-  let nearest = Math.round(targetFrame / grid) * grid
-  let minDist = Math.abs(targetFrame - nearest)
-
-  clips.forEach((c: any) => {
-    if (c.id === excludeClipId) return
-    const start = c.start_frame ?? 0
-    const end = c.end_frame ?? 0
-    ;[start, end].forEach(edge => {
-      const dist = Math.abs(targetFrame - edge)
-      if (dist < minDist && dist < 20) { // snap threshold
-        minDist = dist
-        nearest = edge
-      }
-    })
-  })
-  return nearest
 }
 
 /**
@@ -243,6 +190,18 @@ function findNearestSnap(targetFrame: number, clips: any[], excludeClipId?: stri
  */
 function Sortable({ id, children }: { id: string; children: (s: ReturnType<typeof useSortable>) => ReactNode }) {
   return <>{children(useSortable({ id }))}</>
+}
+
+interface DragState {
+  mode: 'move' | 'head' | 'tail'
+  kind: ClipKind
+  clip: EditClip
+  x0: number
+  y0: number
+  moved: boolean
+  editable: boolean
+  placement?: Placement
+  blocked?: boolean // the move would overlap another clip on the track
 }
 
 export default function TimelineView() {
@@ -259,24 +218,21 @@ export default function TimelineView() {
   const shotStateById = new Map((shotStatus?.shots || []).map((s) => [s.clip_id, s]))
   // Drag sensors are hooks, so they are created once here. Creating them inside the JSX below (only when tracks had
   // loaded, and once per track) changed the number of hooks between renders and blanked the page on a direct load.
+  // A track drag starts from its grip after a few pixels, so the header's buttons still click.
   const trackSensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
-  const clipSensors = useSensors(useSensor(PointerSensor))
 
   const [showAddTrack, setShowAddTrack] = useState(false)
   const [newTrackName, setNewTrackName] = useState('')
   const [newTrackType, setNewTrackType] = useState<TrackType>('video')
 
-  // Selected audio clip for offset editing UI (advanced polish)
-  const [selectedAudioClip, setSelectedAudioClip] = useState<any>(null)
-  const [selectedVideoClipId, setSelectedVideoClipId] = useState<string | null>(null)
-
-  // Playhead & playback (Timeline depth improvement)
-  const [playheadFrame, setPlayheadFrame] = useState(0)
-  const [isPlaying, setIsPlaying] = useState(false)
-  const playbackIntervalRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Selection, playhead, playback and zoom
+  const [selected, setSelected] = useState<{ kind: ClipKind; id: string } | null>(null)
+  const [playheadMs, setPlayheadMs] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [pxPerFrame, setPxPerFrame] = useState(5)
 
   const currentUser = useAuthStore((s) => s.user)
   const currentUserId = currentUser?.id
@@ -290,7 +246,7 @@ export default function TimelineView() {
   const isTimelineLocked = !canEditTimeline && currentProjectState
 
   // Disable editing controls when locked
-  const renderDisabled = isTimelineLocked || !canEditTimeline
+  const renderDisabled = !!isTimelineLocked || !canEditTimeline
 
   useEffect(() => {
     if (projectId) {
@@ -328,16 +284,10 @@ export default function TimelineView() {
     enabled: !!projectId,
   })
 
-  const tracks: any[] = tracksQuery.data?.items || []
-  // The API stores clip positions in milliseconds; this view lays clips out in frames (24 fps, as its save path
-  // assumes). Without this every clip was drawn at frame 0 with the minimum width.
-  const withFrames = (c: any) => ({
-    ...c,
-    start_frame: c.start_frame ?? Math.round(((c.start_ms ?? 0) * TIMELINE_FPS) / 1000),
-    end_frame: c.end_frame ?? Math.round(((c.end_ms ?? 0) * TIMELINE_FPS) / 1000),
-  })
-  const videoClips: any[] = (videoClipsQuery.data?.items || []).map(withFrames)
-  const audioClips: any[] = (audioClipsQuery.data?.items || []).map(withFrames)
+  const tracks: any[] = [...(tracksQuery.data?.items || [])].sort((a: any, b: any) => a.order - b.order)
+  const trackById: Record<string, any> = Object.fromEntries(tracks.map((t: any) => [t.id, t]))
+  const videoClips: any[] = videoClipsQuery.data?.items || []
+  const audioClips: any[] = audioClipsQuery.data?.items || []
   // Phase 4 Note N5: caption cues render on caption tracks (read only here; edit text through the API).
   const captionTrackIds: string[] = tracks.filter((t: any) => t.type === 'caption').map((t: any) => t.id)
   const cuesQuery = useQuery({
@@ -345,12 +295,27 @@ export default function TimelineView() {
     queryFn: async () => (await Promise.all(captionTrackIds.map((id) => listCues(projectId!, id)))).flatMap((r) => r.items),
     enabled: !!projectId && captionTrackIds.length > 0,
   })
-  const captionCues: any[] = (cuesQuery.data || []).map((c: any) => ({
-    ...c, name: c.text, is_caption: true,
-    start_frame: Math.round((c.start_ms * 24) / 1000), end_frame: Math.round((c.end_ms * 24) / 1000),
-  }))
-  const allClips = [...videoClips, ...audioClips, ...captionCues]
-  const selectedVideoClip = videoClips.find((c: any) => c.id === selectedVideoClipId) || null
+  const captionCues: any[] = cuesQuery.data || []
+  const selectedVideoClip = selected?.kind === 'video' ? videoClips.find((c: any) => c.id === selected.id) || null : null
+  const selectedClip = selected
+    ? (selected.kind === 'video' ? videoClips : audioClips).find((c: any) => c.id === selected.id) || null
+    : null
+
+  // Each rendered file's length, so a tail is not pulled past the end of its file.
+  const durations = useMediaDurations(projectId, [
+    ...videoClips.filter((c: any) => c.output_asset_id).map((c: any) => ({ id: c.output_asset_id, kind: 'video' as const })),
+    ...audioClips.filter((c: any) => c.output_asset_id).map((c: any) => ({ id: c.output_asset_id, kind: 'audio' as const })),
+  ])
+  const fileMs = (c: any, kind: ClipKind): number | null => {
+    if (!c.output_asset_id) return null
+    if (durations[c.output_asset_id]) return durations[c.output_asset_id]
+    return kind === 'video' && c.frames ? frameToMs(c.frames) : null
+  }
+  const toEdit = (c: any, kind: ClipKind): EditClip => ({
+    id: c.id, kind, track_id: c.track_id, start_ms: c.start_ms, end_ms: c.end_ms,
+    in_ms: Number((kind === 'video' ? c.source_in_ms : c.trim_in_ms) || 0),
+    fade_in_ms: c.fade_in_ms || 0, fade_out_ms: c.fade_out_ms || 0, file_ms: fileMs(c, kind),
+  })
 
   // ---- mutations ----
   const addTrackMutation = useMutation({
@@ -372,6 +337,69 @@ export default function TimelineView() {
     },
     onError: () => toast.error('Failed to delete track'),
   })
+
+  const patchTrack = async (trackId: string, body: Record<string, boolean>) => {
+    try {
+      await api.patch(`/projects/${projectId}/tracks/${trackId}`, body)
+    } catch (err) {
+      toast.error(apiMessage(err, 'Could not change the track'))
+    }
+    queryClient.invalidateQueries({ queryKey: ['tracks', projectId] })
+  }
+
+  /** Save a clip edit. The list updates at once and goes back if the server refuses the change. */
+  const patchClip = async (kind: ClipKind, id: string, body: Record<string, number | string>) => {
+    if (!projectId || Object.keys(body).length === 0) return
+    const key = [kind === 'video' ? 'videoclips' : 'audioclips', projectId]
+    const before = queryClient.getQueryData(key)
+    queryClient.setQueryData(key, (old: any) =>
+      old ? { ...old, items: old.items.map((c: any) => (c.id === id ? { ...c, ...body } : c)) } : old)
+    try {
+      await api.patch(`/projects/${projectId}/${kind === 'video' ? 'videoclips' : 'audioclips'}/${id}`, body)
+    } catch (err) {
+      queryClient.setQueryData(key, before)
+      toast.error(apiMessage(err, 'Could not save the change'))
+    }
+    queryClient.invalidateQueries({ queryKey: key })
+    queryClient.invalidateQueries({ queryKey: ['shot-status', projectId] })
+  }
+
+  const selectedLocked = !!(selectedClip && trackById[selectedClip.track_id]?.locked)
+  const splitSelected = async () => {
+    if (!selected || !selectedClip || renderDisabled || selectedLocked) return
+    const at = onFrame(playheadMs)
+    if (!(selectedClip.start_ms + MIN_MS <= at && at <= selectedClip.end_ms - MIN_MS)) {
+      toast.error('Put the playhead inside the selected clip to split it')
+      return
+    }
+    try {
+      const res = await api.post(`/projects/${projectId}/timeline/split`, {
+        kind: selected.kind, clip_id: selected.id, at_ms: at,
+      })
+      await queryClient.invalidateQueries({ queryKey: [selected.kind === 'video' ? 'videoclips' : 'audioclips', projectId] })
+      setSelected({ kind: selected.kind, id: res.data.right_id })
+      toast.success(`Split at ${formatTimecode(at)}; both halves play the same file`)
+    } catch (err) {
+      toast.error(apiMessage(err, 'Could not split the clip'))
+    }
+  }
+
+  const deleteSelected = async () => {
+    if (!selected || !selectedClip || renderDisabled || selectedLocked) return
+    const what = selected.kind === 'video'
+      ? 'Delete this shot from the timeline? Its prompt and settings go with it. Rendered files stay in the asset library.'
+      : 'Delete this audio clip from the timeline? The audio file stays in the asset library.'
+    if (!confirm(what)) return
+    try {
+      await api.delete(`/projects/${projectId}/${selected.kind === 'video' ? 'videoclips' : 'audioclips'}/${selected.id}`)
+      setSelected(null)
+      queryClient.invalidateQueries({ queryKey: [selected.kind === 'video' ? 'videoclips' : 'audioclips', projectId] })
+      queryClient.invalidateQueries({ queryKey: ['shot-status', projectId] })
+      toast.success('Clip deleted')
+    } catch (err) {
+      toast.error(apiMessage(err, 'Could not delete the clip'))
+    }
+  }
 
   // Phase 5 (v1.4 A10): render the timeline with seam grades and transitions; preflight warnings are shown first.
   // Export size and upscaler (v1.5 B11-09). RelayVSR is offered only when it is installed and the export is larger
@@ -402,10 +430,7 @@ export default function TimelineView() {
       setExportJobId(res?.job?.id || null)
       toast.success('PNG sequence export queued')
     },
-    onError: (err: any) => {
-      const d = err?.response?.data?.detail
-      toast.error((typeof d === 'object' ? d?.message : d) || 'Failed to submit PNG sequence export')
-    },
+    onError: (err: any) => toast.error(apiMessage(err, 'Failed to submit PNG sequence export')),
   })
   const renderMutation = useMutation({
     mutationFn: async () => (await api.post(`/projects/${projectId}/render`, {
@@ -418,272 +443,291 @@ export default function TimelineView() {
       if (warnings.length) toast.warning(`${what} with ${warnings.length} warning(s): ${warnings.slice(0, 3).map((w: any) => w.message).join(' ')}`)
       else toast.success(what)
     },
-    onError: (err: any) => {
-      const d = err?.response?.data?.detail
-      toast.error((typeof d === 'object' ? d?.message : d) || 'Failed to submit render job')
-    },
+    onError: (err: any) => toast.error(apiMessage(err, 'Failed to submit render job')),
   })
 
-  // Determine total timeline length in frames for the ruler
-  let maxFrame = 300 // minimum 12.5 s at 24 fps
-  allClips.forEach((c: any) => {
-    if (c.end_frame && c.end_frame > maxFrame) maxFrame = c.end_frame
-  })
-  const rulerFrames = maxFrame + 60 // extra padding
-  const rulerWidthPx = rulerFrames * FRAME_PX
+  // ---- geometry ----
+  const contentEndMs = Math.max(0, ...videoClips.map((c: any) => c.end_ms), ...audioClips.map((c: any) => c.end_ms),
+    ...captionCues.map((c: any) => c.end_ms))
+  const totalMs = Math.max(contentEndMs, 15000) + 10000 // room to drag past the end
+  const msPerPx = 1000 / (FPS * pxPerFrame)
+  const laneW = Math.ceil(totalMs / msPerPx)
+  const xOf = (ms: number) => ms / msPerPx
+  const labelStepS = LABEL_STEPS_S.find((s) => (s * 1000) / msPerPx >= 64) || 600
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const rulerRef = useRef<HTMLDivElement>(null)
 
-  // Playhead scrubbing handlers
-  const updatePlayheadFromClientX = (clientX: number) => {
-    if (renderDisabled) return
-    const rulerEl = document.querySelector('.overflow-hidden[style*="width"]') as HTMLElement // rough selector
-    if (!rulerEl) return
-    const rect = rulerEl.getBoundingClientRect()
-    const x = clientX - rect.left
-    const frame = Math.max(0, Math.min(Math.floor(x / FRAME_PX), rulerFrames))
-    setPlayheadFrame(frame)
+  const msAtClientX = (clientX: number) => {
+    const left = rulerRef.current?.getBoundingClientRect().left ?? 0
+    return Math.max(0, Math.min(totalMs, onFrame((clientX - left) * msPerPx)))
   }
 
-  const handleRulerClick = (e: React.MouseEvent) => {
-    updatePlayheadFromClientX(e.clientX)
+  // Everything the window-level drag handlers read, current as of the last render (no stale closures).
+  const live = useRef({ msPerPx, playheadMs, trackById, editClips: [] as EditClip[] })
+  live.current = {
+    msPerPx, playheadMs, trackById,
+    editClips: [...videoClips.map((c: any) => toEdit(c, 'video')), ...audioClips.map((c: any) => toEdit(c, 'audio'))],
   }
 
-  const handleRulerMouseDown = (e: React.MouseEvent) => {
-    updatePlayheadFromClientX(e.clientX)
-    const handleMove = (moveEvent: MouseEvent) => updatePlayheadFromClientX(moveEvent.clientX)
-    const handleUp = () => {
-      window.removeEventListener('mousemove', handleMove)
-      window.removeEventListener('mouseup', handleUp)
+  // ---- scrubbing ----
+  const startScrub = (e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    setPlaying(false)
+    setPlayheadMs(msAtClientX(e.clientX))
+    const move = (ev: PointerEvent) => setPlayheadMs(msAtClientX(ev.clientX))
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
     }
-    window.addEventListener('mousemove', handleMove)
-    window.addEventListener('mouseup', handleUp)
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
   }
 
-  const handleRulerMouseMove = (e: React.MouseEvent) => {
-    if (e.buttons === 1) { // left button held
-      updatePlayheadFromClientX(e.clientX)
+  // ---- clip drag: move, trim the head, trim the tail ----
+  const dragRef = useRef<DragState | null>(null)
+  const [dragPreview, setDragPreview] = useState<{ id: string; placement: Placement; blocked: boolean } | null>(null)
+
+  const onDragMove = (ev: PointerEvent) => {
+    const d = dragRef.current
+    if (!d) return
+    const dx = ev.clientX - d.x0
+    const dy = ev.clientY - d.y0
+    if (!d.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return
+    d.moved = true
+    if (!d.editable) return
+    const L = live.current
+    const deltaMs = dx * L.msPerPx
+    const threshold = SNAP_PX * L.msPerPx
+    const targets = ev.altKey ? [] : snapTargets(L.editClips, d.clip.id, L.playheadMs) // Alt drags without snapping
+    const onTrack = (trackId: string) => L.editClips.filter((c) => c.track_id === trackId)
+    let p: Placement
+    let blocked = false
+    if (d.mode === 'move') {
+      let trackId = d.clip.track_id
+      const lane = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest('[data-lane-track]') as HTMLElement | null
+      const t = lane ? L.trackById[lane.dataset.laneTrack || ''] : null
+      if (t && t.type === d.kind && !t.locked) trackId = t.id
+      p = moveClip(d.clip, deltaMs, targets, threshold, trackId)
+      blocked = overlapsAny(d.clip.id, p.start_ms, p.end_ms, onTrack(trackId))
+    } else {
+      const room = roomOf(d.clip, onTrack(d.clip.track_id))
+      p = d.mode === 'head'
+        ? trimHead(d.clip, deltaMs, targets, threshold, room)
+        : trimTail(d.clip, deltaMs, targets, threshold, room)
     }
+    d.placement = p
+    d.blocked = blocked
+    setDragPreview({ id: d.clip.id, placement: p, blocked })
   }
 
-  // Allow scrubbing when mouse is over the entire timeline clip area (not just ruler)
-  const handleTimelineMouseMove = (e: React.MouseEvent) => {
-    if (e.buttons === 1 && !draggingWholeClip && !resizing) {
-      updatePlayheadFromClientX(e.clientX)
+  const onDragEnd = () => {
+    window.removeEventListener('pointermove', onDragMove)
+    window.removeEventListener('pointerup', onDragEnd)
+    const d = dragRef.current
+    dragRef.current = null
+    if (!d) return
+    setSelected({ kind: d.kind, id: d.clip.id })
+    if (d.moved && d.editable && d.placement) {
+      if (d.blocked) toast.error('Clips on one track cannot overlap. Drop it in a gap, or trim the other clip first.')
+      else patchClip(d.kind, d.clip.id, placementPatch(d.clip, d.placement))
     }
-    if (draggingWholeClip) {
-      handleWholeClipDragMove(e.clientX)
-    }
+    setDragPreview(null)
   }
 
-  const handleTimelineMouseDown = (e: React.MouseEvent) => {
-    if (!draggingWholeClip && !resizing) {
-      updatePlayheadFromClientX(e.clientX)
+  const beginDrag = (e: React.PointerEvent, clip: any, kind: ClipKind, mode: DragState['mode']) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    setPlaying(false)
+    const track = trackById[clip.track_id]
+    dragRef.current = {
+      mode, kind, clip: toEdit(clip, kind), x0: e.clientX, y0: e.clientY, moved: false,
+      editable: !renderDisabled && !track?.locked,
     }
+    window.addEventListener('pointermove', onDragMove)
+    window.addEventListener('pointerup', onDragEnd)
   }
 
-  // --- Trim (resize) + Drag state ---
-  const [resizing, setResizing] = useState<{ clipId: string; side: 'left' | 'right'; trackId: string; initialFrame: number; startX: number } | null>(null)
-  const [draggingWholeClip, setDraggingWholeClip] = useState<{ clipId: string; trackId: string; initialFrame: number; startX: number; clipStartFrame: number } | null>(null)
-  const [clipOverrides, setClipOverrides] = useState<Record<string, { start_frame?: number; end_frame?: number }>>({})
-
-  // dnd-kit active drag item for overlays (for clip and track reordering)
-  const [activeDragId, setActiveDragId] = useState<string | null>(null)
-  const [activeDragType, setActiveDragType] = useState<'track' | 'clip' | null>(null)
-  const [activeDragData, setActiveDragData] = useState<any>(null)
-
-  // For insertion feedback during clip reordering
-  const [clipOverId, setClipOverId] = useState<string | null>(null)
-
-  // Global mouse up for whole clip drag release + persistence (must be after state declarations)
+  // ---- keyboard: Space play, S split, Delete, arrows step a frame (Shift: a second), Home/End, Esc deselect ----
+  const keys = useRef({ splitSelected, deleteSelected, contentEndMs })
+  keys.current = { splitSelected, deleteSelected, contentEndMs }
   useEffect(() => {
-    const handleGlobalMouseUp = async () => {
-      if (draggingWholeClip) {
-        const clipId = draggingWholeClip.clipId
-        const final = clipOverrides[clipId]
-        if (final && final.start_frame !== undefined) {
-          const track = tracks.find((t: any) => t.id === draggingWholeClip.trackId)
-          const isVideo = track?.type === 'video'
-          const endpoint = isVideo
-            ? `/projects/${projectId}/videoclips/${clipId}`
-            : `/projects/${projectId}/audioclips/${clipId}`
-
-          const fps = 24
-          const updatePayload: any = {
-            start_ms: Math.round((final.start_frame / fps) * 1000),
-          }
-          if (final.end_frame !== undefined) {
-            updatePayload.end_ms = Math.round((final.end_frame / fps) * 1000)
-          }
-
-          try {
-            await api.patch(endpoint, updatePayload)
-            queryClient.invalidateQueries({ queryKey: ['timeline', projectId] })
-            queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
-            queryClient.invalidateQueries({ queryKey: ['audioclips', projectId] })
-
-            setClipOverrides(prev => {
-              const next = { ...prev }
-              delete next[clipId]
-              return next
-            })
-            toast.success('Clip moved')
-          } catch {
-            toast.error('Failed to save clip position')
-          }
-        }
-        setDraggingWholeClip(null)
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null
+      if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const step = e.shiftKey ? 1000 : frameToMs(1)
+      if (e.key === ' ') {
+        e.preventDefault()
+        setPlaying((p) => !p)
+      } else if (e.key === 's' || e.key === 'S') {
+        keys.current.splitSelected()
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault()
+        keys.current.deleteSelected()
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setPlaying(false)
+        setPlayheadMs((ms) => Math.max(0, onFrame(ms - step)))
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setPlaying(false)
+        setPlayheadMs((ms) => onFrame(ms + step))
+      } else if (e.key === 'Home') {
+        setPlaying(false)
+        setPlayheadMs(0)
+      } else if (e.key === 'End') {
+        setPlaying(false)
+        setPlayheadMs(keys.current.contentEndMs)
+      } else if (e.key === 'Escape') {
+        setSelected(null)
       }
     }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
-    window.addEventListener('mouseup', handleGlobalMouseUp)
-    return () => window.removeEventListener('mouseup', handleGlobalMouseUp)
-  }, [draggingWholeClip, clipOverrides, tracks, projectId, queryClient])
+  // Keep the playhead in view while playing.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || !playing) return
+    const x = xOf(playheadMs)
+    const visible = el.clientWidth - HEADER_W
+    if (x < el.scrollLeft || x > el.scrollLeft + visible - 40) el.scrollLeft = Math.max(0, x - 40)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playheadMs, playing])
 
-  const startTrim = (e: React.MouseEvent, clip: any, side: 'left' | 'right', trackId: string) => {
-    if (renderDisabled) return
-    e.stopPropagation()
-    const startX = e.clientX
-    const initialFrame = side === 'left' ? (clip.start_frame ?? 0) : (clip.end_frame ?? 0)
+  const zoomTo = (next: number) => {
+    const el = scrollRef.current
+    const anchorMs = playheadMs
+    const before = el ? xOf(anchorMs) - el.scrollLeft : 0
+    setPxPerFrame(next)
+    requestAnimationFrame(() => {
+      if (el) el.scrollLeft = Math.max(0, (anchorMs * FPS * next) / 1000 - before)
+    })
+  }
+  const zoomStep = (dir: 1 | -1) => {
+    const i = ZOOMS.findIndex((z) => z >= pxPerFrame)
+    const at = i < 0 ? ZOOMS.length - 1 : i
+    zoomTo(ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, at + dir))])
+  }
+  const zoomFit = () => {
+    const el = scrollRef.current
+    const frames = msToFrame(Math.max(contentEndMs, 5000))
+    if (!el || frames <= 0) return
+    setPxPerFrame(Math.min(20, Math.max(0.1, (el.clientWidth - HEADER_W - 24) / frames)))
+    requestAnimationFrame(() => { if (el) el.scrollLeft = 0 })
+  }
 
-    setResizing({ clipId: clip.id, side, trackId, initialFrame, startX })
-
-    const onMove = (moveEvent: MouseEvent) => {
-      const deltaPx = moveEvent.clientX - startX
-      let deltaFrames = Math.round(deltaPx / FRAME_PX)
-
-      // Simple snapping to integer frames
-      const newFrame = Math.max(0, initialFrame + deltaFrames)
-
-      // Use enhanced snap (grid + other clips)
-      const snappedFrame = findNearestSnap(newFrame, allClips, clip.id)
-
-      setClipOverrides(prev => {
-        const curr = prev[clip.id] || {}
-        const next = { ...curr }
-
-        if (side === 'left') {
-          const maxStart = (curr.end_frame ?? clip.end_frame ?? snappedFrame + 1) - 1
-          next.start_frame = Math.min(snappedFrame, maxStart)
-        } else {
-          const minEnd = (curr.start_frame ?? clip.start_frame ?? snappedFrame - 1) + 1
-          next.end_frame = Math.max(snappedFrame, minEnd)
-        }
-
-        // Enforce minimum duration (5 frames)
-        const minDur = 5
-        if (next.end_frame !== undefined && next.start_frame !== undefined) {
-          if (next.end_frame - next.start_frame < minDur) {
-            if (side === 'left') {
-              next.start_frame = next.end_frame - minDur
-            } else {
-              next.end_frame = next.start_frame + minDur
-            }
-          }
-        }
-
-        return { ...prev, [clip.id]: next }
-      })
+  /** A clip's placement as drawn: its saved one, or the one being dragged. */
+  const placed = (c: any, kind: ClipKind) => {
+    if (dragPreview && dragPreview.id === c.id) {
+      const p = dragPreview.placement
+      return { ...c, track_id: p.track_id, start_ms: p.start_ms, end_ms: p.end_ms, fade_in_ms: p.fade_in_ms,
+               fade_out_ms: p.fade_out_ms, [kind === 'video' ? 'source_in_ms' : 'trim_in_ms']: p.in_ms }
     }
-
-    const onUp = async () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-      setResizing(null)
-
-      const final = clipOverrides[clip.id]
-      if (!final) return
-
-      // Determine endpoint based on track type (video vs audio)
-      const track = tracks.find((t: any) => t.id === trackId)
-      const isVideo = track?.type === 'video'
-      const endpoint = isVideo
-        ? `/projects/${projectId}/videoclips/${clip.id}`
-        : `/projects/${projectId}/audioclips/${clip.id}`
-
-      try {
-        // Use actual project fps if available, fallback to 24
-        const fps = 24
-        const updatePayload: any = {}
-        if (final.start_frame !== undefined) {
-          updatePayload.start_ms = Math.round((final.start_frame / fps) * 1000)
-        }
-        if (final.end_frame !== undefined) {
-          updatePayload.end_ms = Math.round((final.end_frame / fps) * 1000)
-        }
-
-        await api.patch(endpoint, updatePayload)
-
-        // Refresh data
-        queryClient.invalidateQueries({ queryKey: ['timeline', projectId] })
-        queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
-        queryClient.invalidateQueries({ queryKey: ['audioclips', projectId] })
-
-        // Clear the override for this clip now that it's persisted
-        setClipOverrides(prev => {
-          const next = { ...prev }
-          delete next[clip.id]
-          return next
-        })
-
-        toast.success('Trim saved')
-      } catch (e) {
-        toast.error('Failed to save trim')
-        // Keep override so UI doesn't regress
-      }
-    }
-
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
+    return c
   }
-
-  // --- Whole clip drag (move) ---
-  const startWholeClipDrag = (e: React.MouseEvent, clip: any, trackId: string) => {
-    if (renderDisabled || clip.is_caption) return
-    e.stopPropagation()
-    const startX = e.clientX
-    const clipStartFrame = clip.start_frame ?? 0
-
-    setDraggingWholeClip({ clipId: clip.id, trackId, initialFrame: clipStartFrame, startX, clipStartFrame })
-  }
-
-  // Basic whole-clip drag movement (live preview via overrides)
-  const handleWholeClipDragMove = (clientX: number) => {
-    if (!draggingWholeClip) return
-    const deltaPx = clientX - draggingWholeClip.startX
-    const deltaFrames = Math.round(deltaPx / FRAME_PX)
-    const newStart = Math.max(0, draggingWholeClip.clipStartFrame + deltaFrames)
-
-    setClipOverrides(prev => ({
-      ...prev,
-      [draggingWholeClip.clipId]: {
-        start_frame: newStart,
-        end_frame: newStart + ((prev[draggingWholeClip.clipId]?.end_frame ?? 0) - (prev[draggingWholeClip.clipId]?.start_frame ?? draggingWholeClip.clipStartFrame))
-      }
-    }))
-  }
-
-  // Group clips by track
-  const clipsByTrack = (trackId: string) => allClips.filter((c: any) => c.track_id === trackId)
+  const drawnVideo = videoClips.map((c: any) => placed(c, 'video'))
+  const drawnAudio = audioClips.map((c: any) => placed(c, 'audio'))
 
   const isLoading = tracksQuery.isLoading || videoClipsQuery.isLoading || audioClipsQuery.isLoading
+  const [activeTrack, setActiveTrack] = useState<any>(null)
 
+  const renderClip = (clip: any, kind: ClipKind, track: any) => {
+    const left = xOf(clip.start_ms)
+    const width = Math.max(xOf(clip.end_ms - clip.start_ms), 4)
+    const isSelected = selected?.id === clip.id
+    const rendered = !!clip.output_asset_id
+    const inMs = Number((kind === 'video' ? clip.source_in_ms : clip.trim_in_ms) || 0)
+    const label = clip.name || (kind === 'video' ? clip.positive_prompt : clip.prompt) || (kind === 'video' ? 'shot' : clip.subtype || 'audio')
+    const editable = !renderDisabled && !track.locked
+    const shot = kind === 'video' ? shotStateById.get(clip.id) : undefined
+    return (
+      <div
+        key={clip.id}
+        className={`absolute top-1 bottom-1 rounded border overflow-hidden select-none group ${TRACK_TYPE_COLORS[kind]} ${
+          rendered ? '' : 'opacity-60 bg-[repeating-linear-gradient(45deg,transparent,transparent_6px,rgba(255,255,255,0.08)_6px,rgba(255,255,255,0.08)_12px)]'
+        } ${isSelected ? 'ring-2 ring-accent z-[5]' : ''} ${dragPreview && dragPreview.id === clip.id && dragPreview.blocked ? 'ring-2 ring-error' : ''} ${editable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
+        style={{ left, width }}
+        title={`${label}\n${formatTimecode(clip.start_ms)} to ${formatTimecode(clip.end_ms)}${inMs ? `, from ${(inMs / 1000).toFixed(2)} s into the file` : ''}${rendered ? '' : '\nNot rendered yet'}`}
+        onPointerDown={(e) => beginDrag(e, clip, kind, 'move')}
+      >
+        <FadeWedges widthPx={width} fadeInPx={xOf(clip.fade_in_ms || 0)} fadeOutPx={xOf(clip.fade_out_ms || 0)} />
+        {kind === 'audio' && rendered && projectId && (
+          <AudioWaveform projectId={projectId} assetId={clip.output_asset_id} inMs={inMs}
+                         lengthMs={clip.end_ms - clip.start_ms} width={width} height={TRACK_H - 22} />
+        )}
+        <div className="relative flex items-center gap-1 px-2 pt-0.5 text-[10px] text-white">
+          <span className="truncate">{label}</span>
+          {(clip.volume ?? 1) !== 1 && <span className="shrink-0 text-white/70">{Math.round((clip.volume ?? 1) * 100)}%</span>}
+          {kind === 'video' && <LineageBadges clip={clip} />}
+          {shot && shot.state !== 'fresh' && <ShotStateBadge shot={shot} />}
+        </div>
+        {editable && (
+          <>
+            <div
+              className={`absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 hover:bg-white/70 ${isSelected ? 'bg-white/40' : ''}`}
+              title="Trim the head (the picture under the cut stays put)"
+              onPointerDown={(e) => beginDrag(e, clip, kind, 'head')}
+            />
+            <div
+              className={`absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/0 hover:bg-white/70 ${isSelected ? 'bg-white/40' : ''}`}
+              title="Trim the tail"
+              onPointerDown={(e) => beginDrag(e, clip, kind, 'tail')}
+            />
+          </>
+        )}
+      </div>
+    )
+  }
+
+  const transportBtn = 'text-text-muted hover:text-text-primary disabled:opacity-40'
   return (
     <div className="h-full flex flex-col">
       {/* Preview Zone (35%) */}
       <div className="h-[35%] min-h-[20%] bg-black flex flex-col">
-        <div className="flex-1 flex items-center justify-center">
-          <div className="text-text-muted text-sm">Preview</div>
-        </div>
+        {projectId && (
+          <TimelinePreview
+            projectId={projectId}
+            tracks={tracks}
+            videoClips={drawnVideo}
+            audioClips={drawnAudio}
+            playheadMs={playheadMs}
+            playing={playing}
+            endMs={Math.max(contentEndMs, frameToMs(1))}
+            onTick={setPlayheadMs}
+            onStop={(ms) => { setPlaying(false); setPlayheadMs(ms) }}
+          />
+        )}
         {/* Playback Controls */}
-        <div className="flex items-center justify-center gap-4 py-2 bg-bg-surface border-t border-border">
-          <button className="text-text-muted hover:text-text-primary"><SkipBack className="w-4 h-4" /></button>
-          <button className="text-text-muted hover:text-text-primary"><StepBack className="w-4 h-4" /></button>
-          <button className="w-8 h-8 rounded-full bg-accent flex items-center justify-center hover:bg-accent-hover">
-            <Play className="w-4 h-4 text-accent-fg" />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 bg-bg-surface border-t border-border">
+          <button className={transportBtn} title="Go to start (Home)" onClick={() => { setPlaying(false); setPlayheadMs(0) }}>
+            <SkipBack className="w-4 h-4" />
           </button>
-          <button className="text-text-muted hover:text-text-primary"><StepForward className="w-4 h-4" /></button>
-          <button className="text-text-muted hover:text-text-primary"><SkipForward className="w-4 h-4" /></button>
-          <span className="text-xs text-text-muted font-mono ml-4">
-            {formatTimecode(playheadFrame, 24)}
+          <button className={transportBtn} title="Back one frame (Left; Shift: one second)"
+                  onClick={() => { setPlaying(false); setPlayheadMs((ms) => Math.max(0, onFrame(ms - frameToMs(1)))) }}>
+            <StepBack className="w-4 h-4" />
+          </button>
+          <button
+            className="w-8 h-8 rounded-full bg-accent flex items-center justify-center hover:bg-accent-hover"
+            title={playing ? 'Pause (Space)' : 'Play (Space)'}
+            onClick={() => {
+              if (!playing && playheadMs >= contentEndMs) setPlayheadMs(0)
+              setPlaying((p) => !p)
+            }}
+          >
+            {playing ? <Pause className="w-4 h-4 text-accent-fg" /> : <Play className="w-4 h-4 text-accent-fg" />}
+          </button>
+          <button className={transportBtn} title="Forward one frame (Right; Shift: one second)"
+                  onClick={() => { setPlaying(false); setPlayheadMs((ms) => onFrame(ms + frameToMs(1))) }}>
+            <StepForward className="w-4 h-4" />
+          </button>
+          <button className={transportBtn} title="Go to end (End)" onClick={() => { setPlaying(false); setPlayheadMs(contentEndMs) }}>
+            <SkipForward className="w-4 h-4" />
+          </button>
+          <span className="text-xs text-text-muted font-mono ml-4" title="Playhead / length">
+            {formatTimecode(playheadMs)} / {formatTimecode(contentEndMs)}
           </span>
           <span className="ml-auto flex items-center gap-1 text-xs">
             <select
@@ -714,7 +758,7 @@ export default function TimelineView() {
           </span>
           <button
             onClick={() => renderMutation.mutate()}
-            disabled={renderMutation.isPending || !!renderDisabled}
+            disabled={renderMutation.isPending || renderDisabled}
             className="mr-4 flex items-center gap-1 px-3 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
           >
             <Download className="w-3 h-3" /> {renderMutation.isPending ? 'Submitting...' : 'Render'}
@@ -737,6 +781,7 @@ export default function TimelineView() {
                   track: c.track_id,
                   start_ms: c.start_ms,
                   end_ms: c.end_ms,
+                  source_in_ms: c.source_in_ms || 0,
                   asset_id: c.source_asset_id || c.output_asset_id,
                 })),
                 audio_clips: audioClips.map((c: any) => ({
@@ -744,6 +789,7 @@ export default function TimelineView() {
                   track: c.track_id,
                   start_ms: c.start_ms,
                   end_ms: c.end_ms,
+                  trim_in_ms: c.trim_in_ms || 0,
                   asset_id: c.output_asset_id,
                 })),
                 exported_at: new Date().toISOString(),
@@ -766,7 +812,7 @@ export default function TimelineView() {
           <button
             onClick={() => pngMutation.mutate()}
             className="flex items-center gap-1 px-3 py-1 border border-border rounded-btn text-xs hover:bg-bg-subtle"
-            disabled={pngMutation.isPending || renderMutation.isPending || !!renderDisabled}
+            disabled={pngMutation.isPending || renderMutation.isPending || renderDisabled}
           >
             PNG Sequence
           </button>
@@ -779,7 +825,7 @@ export default function TimelineView() {
           <div className="flex items-center gap-3">
             <button
               onClick={() => setAddingShot((v) => !v)}
-              disabled={!!renderDisabled}
+              disabled={renderDisabled}
               className="flex items-center gap-1 px-3 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
             >
               <Plus className="w-3 h-3" /> Add Shot
@@ -803,7 +849,7 @@ export default function TimelineView() {
                 projectId={projectId}
                 tracks={tracks}
                 clips={videoClips}
-                onSaved={(clip: any) => { setAddingShot(false); if (clip?.id) setSelectedVideoClipId(clip.id) }}
+                onSaved={(clip: any) => { setAddingShot(false); if (clip?.id) setSelected({ kind: 'video', id: clip.id }) }}
                 onCancel={() => setAddingShot(false)}
               />
             </div>
@@ -811,429 +857,254 @@ export default function TimelineView() {
         </div>
       )}
 
-      {/* Audio Offset Editing UI (advanced polish for item 4) */}
-      {selectedAudioClip && (
-        <div className="flex items-center gap-3 px-4 py-1.5 bg-bg-base border-b border-border text-xs">
-          <span className="text-text-muted">Audio Offset (ms)</span>
-          <input
-            type="number"
-            defaultValue={selectedAudioClip.start_ms ?? 0}
-            className="w-24 px-2 py-0.5 bg-bg-surface border border-border rounded text-text-primary font-mono"
-            onBlur={async (e) => {
-              const newStart = parseInt(e.target.value) || 0
-              try {
-                await api.patch(`/projects/${projectId}/audioclips/${selectedAudioClip.id}`, { start_ms: newStart })
-                queryClient.invalidateQueries({ queryKey: ['audioclips', projectId] })
-                setSelectedAudioClip({ ...selectedAudioClip, start_ms: newStart })
-                toast.success('Audio offset updated')
-              } catch {
-                toast.error('Failed to update offset')
-              }
-            }}
-          />
-          <button
-            onClick={() => setSelectedAudioClip(null)}
-            className="ml-auto text-text-muted hover:text-text-primary text-xs"
-          >
-            Close
-          </button>
-          <span className="text-[10px] text-text-muted">Adjusts clip start position on timeline</span>
-        </div>
-      )}
+      {/* The selected clip's place, volume and fades, Split and Delete, then the shot's render controls. The area
+          scrolls on its own, so selecting a clip moves the tracks by at most a third of the window. */}
+      {selected && selectedClip && (
+      <div className="max-h-[34%] flex-shrink-0 overflow-auto border-b border-border">
+        <ClipInspector
+          key={selectedClip.id}
+          kind={selected.kind}
+          clip={selectedClip}
+          tracks={tracks.filter((t: any) => t.type === selected.kind)}
+          playheadMs={playheadMs}
+          fileMs={fileMs(selectedClip, selected.kind)}
+          disabled={renderDisabled || !!trackById[selectedClip.track_id]?.locked}
+          onPatch={(body) => {
+            const trackId = String(body.track_id ?? selectedClip.track_id)
+            const start = Number(body.start_ms ?? selectedClip.start_ms)
+            const end = Number(body.end_ms ?? selectedClip.end_ms)
+            const others = (selected.kind === 'video' ? videoClips : audioClips).filter((c: any) => c.track_id === trackId)
+            if (overlapsAny(selectedClip.id, start, end, others)) {
+              toast.error('Clips on one track cannot overlap. Move it to a gap, or trim the other clip first.')
+              return
+            }
+            patchClip(selected.kind, selectedClip.id, body)
+          }}
+          onSplit={splitSelected}
+          onDelete={deleteSelected}
+          onClose={() => setSelected(null)}
+        />
 
       {selectedVideoClip && projectId && (
-        <ShotPanel projectId={projectId} clip={selectedVideoClip} onClose={() => setSelectedVideoClipId(null)} />
+        <ShotPanel projectId={projectId} clip={selectedVideoClip} onClose={() => setSelected(null)} />
+      )}
+      </div>
       )}
 
       {/* Timeline Zone (65%) */}
       <div className="flex-1 min-h-[40%] bg-bg-surface border-t border-border flex flex-col overflow-hidden">
-        {/* Time Ruler */}
-        <div className="h-6 border-b border-border bg-bg-elevated flex flex-shrink-0">
-          {/* Track header spacer */}
-          <div className="w-[160px] flex-shrink-0 flex items-center justify-between px-2 border-r border-border">
-            <span className="text-[10px] text-text-muted">Tracks</span>
-            <button
-              onClick={() => setShowAddTrack(true)}
-              className="text-text-muted hover:text-accent"
-              title="Add Track"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-          </div>
-          {/* Ruler with Playhead */}
-          <div 
-            className="flex-1 overflow-hidden relative cursor-pointer"
-            onClick={handleRulerClick}
-            onMouseMove={handleRulerMouseMove}
-            onMouseDown={handleRulerMouseDown}
+        {/* Editing toolbar */}
+        <div className="flex items-center gap-2 px-3 py-1 border-b border-border bg-bg-elevated text-[11px] text-text-muted flex-shrink-0">
+          <button onClick={() => zoomStep(-1)} className="hover:text-text-primary" title="Zoom out"><ZoomOut className="w-3.5 h-3.5" /></button>
+          <button onClick={() => zoomStep(1)} className="hover:text-text-primary" title="Zoom in"><ZoomIn className="w-3.5 h-3.5" /></button>
+          <button onClick={zoomFit} className="hover:text-text-primary" title="Fit the timeline to the window"><Maximize2 className="w-3.5 h-3.5" /></button>
+          <button
+            onClick={splitSelected}
+            disabled={!selectedClip || renderDisabled}
+            className="ml-2 flex items-center gap-1 hover:text-text-primary disabled:opacity-40"
+            title="Split the selected clip at the playhead (S)"
           >
-            <div className="flex items-center h-full" style={{ width: rulerWidthPx }}>
-              {Array.from({ length: Math.ceil(rulerFrames / TIMELINE_FPS) }, (_, i) => (
-                <div
-                  key={i}
-                  className="flex-shrink-0 text-[10px] text-text-muted border-l border-border pl-1 h-full flex items-center"
-                  style={{ width: TIMELINE_FPS * FRAME_PX }}
-                >
-                  {i}s
-                </div>
-              ))}
-            </div>
-
-            {/* Playhead */}
-            <div 
-              className="absolute top-0 bottom-0 w-px bg-accent z-10 pointer-events-none"
-              style={{ left: playheadFrame * FRAME_PX }}
-            >
-              <div className="absolute -top-1 -left-1.5 w-3 h-3 bg-accent rounded-full border border-white" />
-            </div>
-          </div>
+            <Scissors className="w-3.5 h-3.5" /> Split
+          </button>
+          <span className="ml-auto truncate">
+            {renderDisabled
+              ? 'Read only in this phase'
+              : 'Drag to move (also onto another track of its kind), drag an edge to trim, Alt to drag without snapping. Space play, S split, Delete, arrows step a frame.'}
+          </span>
         </div>
 
-        {/* Add track inline form */}
-        {showAddTrack && (
-          <div className="flex items-center gap-2 px-3 py-2 border-b border-border bg-bg-elevated flex-shrink-0">
-            <input
-              value={newTrackName}
-              onChange={(e) => setNewTrackName(e.target.value)}
-              placeholder="Track name"
-              className="px-2 py-1 bg-bg-base border border-border rounded-btn text-xs text-text-primary w-40"
-            />
-            <select
-              value={newTrackType}
-              onChange={(e) => setNewTrackType(e.target.value as TrackType)}
-              className="px-2 py-1 bg-bg-base border border-border rounded-btn text-xs text-text-primary"
-            >
-              <option value="video">Video</option>
-              <option value="audio">Audio</option>
-              <option value="effect">Effect</option>
-              <option value="caption">Caption</option>
-            </select>
-            <button
-              onClick={() => addTrackMutation.mutate()}
-              disabled={addTrackMutation.isPending}
-              className="px-2 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
-            >
-              Add
-            </button>
-            <button onClick={() => setShowAddTrack(false)} className="text-text-muted hover:text-text-primary">
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        {/* Track rows */}
-        <div 
-          className="flex-1 overflow-auto"
-          onMouseMove={handleTimelineMouseMove}
-          onMouseDown={handleTimelineMouseDown}
-        >
-          {isLoading ? (
-            <div className="text-center py-8 text-text-muted text-sm">Loading timeline...</div>
-          ) : tracks.length === 0 ? (
-            <div className="text-center py-16 text-text-muted text-sm">
-              <p>No tracks yet. Add a video or audio track to begin.</p>
-              <button
-                onClick={() => setShowAddTrack(true)}
-                className="mt-3 px-3 py-1.5 border border-dashed border-border rounded-btn text-xs hover:border-border-strong"
-              >
-                + Add Track
-              </button>
-            </div>
-          ) : (
-            <DndContext
-              sensors={trackSensors}
-              collisionDetection={closestCenter}
-              onDragStart={(event) => {
-                setActiveDragId(event.active.id as string)
-                setActiveDragType('track')
-                const track = tracks.find((t: any) => t.id === event.active.id)
-                setActiveDragData(track)
-              }}
-              onDragEnd={(event: DragEndEvent) => {
-                setActiveDragId(null)
-                setActiveDragType(null)
-                setActiveDragData(null)
-
-                const { active, over } = event
-                if (!over || active.id === over.id) return
-
-                const oldIndex = tracks.findIndex((t: any) => t.id === active.id)
-                const newIndex = tracks.findIndex((t: any) => t.id === over.id)
-                if (oldIndex < 0 || newIndex < 0) return
-
-                const reordered = arrayMove(tracks, oldIndex, newIndex)
-
-                // Persist new order to backend
-                Promise.all(
-                  reordered.map((t: any, idx: number) =>
-                    api.patch(`/projects/${projectId}/tracks/${t.id}`, { order: idx })
-                  )
-                )
-                  .then(() => {
-                    queryClient.invalidateQueries({ queryKey: ['tracks', projectId] })
-                    toast.success('Tracks reordered')
-                  })
-                  .catch(() => toast.error('Failed to save track order'))
-              }}
-              onDragCancel={() => {
-                setActiveDragId(null)
-                setActiveDragType(null)
-                setActiveDragData(null)
-              }}
-            >
-              <SortableContext items={tracks.map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
-                {tracks.map((track: any) => (
-                  <Sortable key={track.id} id={track.id}>
-                  {({ attributes, listeners, setNodeRef, transform, transition }) => {
-                  const clips = clipsByTrack(track.id)
-                  const Icon = TRACK_TYPE_ICONS[track.type] || Layers
-
-                  const style = {
-                    transform: CSS.Transform.toString(transform),
-                    transition,
-                  }
-
-                  return (
-                    <div
-                      ref={setNodeRef}
-                      style={style}
-                      key={track.id}
-                      className="flex border-b border-border"
-                      {...attributes}
-                    >
-                      {/* Track header - drag handle on the whole header */}
-                      <div
-                        className={`w-[160px] flex-shrink-0 flex items-center gap-2 px-3 border-r border-border bg-bg-elevated group cursor-grab active:cursor-grabbing transition-colors ${
-                          activeDragType === 'clip' && activeDragData?.track_id === track.id 
-                            ? 'bg-accent/10 border-accent/50' 
-                            : ''
-                        }`}
-                        {...listeners}
-                      >
-                        <Icon className="w-3 h-3 text-text-muted flex-shrink-0" />
-                        <span className="text-xs text-text-primary truncate flex-1">{track.name}</span>
-                        <span className="text-[10px] text-text-muted">{track.type}</span>
-                        {track.type === 'caption' && (['srt', 'vtt'] as const).map((fmt) => (
-                          <button
-                            key={fmt}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              exportCaptions(projectId!, track.id, fmt).catch(() => toast.error('Export failed'))
-                            }}
-                            className="text-[9px] uppercase text-text-muted hover:text-accent"
-                            title={`Export ${fmt.toUpperCase()}`}
-                          >
-                            {fmt}
-                          </button>
-                        ))}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            if (confirm(`Delete track "${track.name}"?`)) deleteTrackMutation.mutate(track.id)
-                          }}
-                          className="text-text-muted hover:text-error opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                  {/* Clip area */}
-                  <div className="flex-1 relative bg-bg-base overflow-hidden">
-                    <div className="relative h-full" style={{ width: rulerWidthPx }}>
-                      <DndContext
-                        sensors={clipSensors}
-                        collisionDetection={closestCenter}
-                        onDragStart={(event) => {
-                          setActiveDragId(event.active.id as string)
-                          setActiveDragType('clip')
-                          const clip = clips.find((c: any) => c.id === event.active.id)
-                          setActiveDragData(clip)
-                          setClipOverId(null)
-                        }}
-                        onDragOver={(event) => {
-                          if (event.over?.id) {
-                            setClipOverId(event.over.id as string)
-                          }
-                        }}
-                        onDragEnd={(event) => {
-                          setActiveDragId(null)
-                          setActiveDragType(null)
-                          setActiveDragData(null)
-                          setClipOverId(null)
-
-                          // Handle clip reordering within the same track
-                          const { active, over } = event
-                          if (!over || active.id === over.id) return
-
-                          const activeClip = clips.find((c: any) => c.id === active.id)
-                          const overClip = clips.find((c: any) => c.id === over.id)
-                          if (!activeClip || !overClip || activeClip.track_id !== overClip.track_id) return
-
-                          const oldIndex = clips.findIndex((c: any) => c.id === active.id)
-                          const newIndex = clips.findIndex((c: any) => c.id === over.id)
-
-                          const reorderedClips = arrayMove(clips, oldIndex, newIndex)
-
-                          // Edge-case polish: Re-assign clean sequential orders (0,1,2...) for all clips on this track
-                          // This prevents duplicate order conflicts in the future
-                          const allClipsOnTrack = [...reorderedClips]  // already the full list for this track in new order
-                          const updates = allClipsOnTrack.map((c: any, idx: number) => ({
-                            id: c.id,
-                            order: idx
-                          }))
-
-                          Promise.all(
-                            updates.map(u =>
-                              api.patch(`/projects/${projectId}/videoclips/${u.id}`, { order: u.order })
-                            )
-                          )
-                            .then(() => {
-                              queryClient.invalidateQueries({ queryKey: ['videoclips', projectId] })
-                              queryClient.invalidateQueries({ queryKey: ['audioclips', projectId] })
-                              toast.success('Clips reordered')
-                            })
-                            .catch(() => toast.error('Failed to reorder clips'))
-                        }}
-                        onDragCancel={() => {
-                          setActiveDragId(null)
-                          setActiveDragType(null)
-                          setActiveDragData(null)
-                          setClipOverId(null)
-                        }}
-                      >
-                        <SortableContext items={clips.map((c: any) => c.id)} strategy={verticalListSortingStrategy}>
-                          {clips.map((clip: any) => (
-                            <Sortable key={clip.id} id={clip.id}>
-                            {({ attributes: clipAttributes, listeners: clipListeners, setNodeRef: setClipNodeRef,
-                                isDragging: isClipDragging }) => {
-                            const ov = clipOverrides[clip.id] || {}
-                            const start = ov.start_frame ?? clip.start_frame ?? 0
-                            const end = ov.end_frame ?? clip.end_frame ?? 0
-
-                            const left = start * FRAME_PX
-                            const width = Math.max((end - start) * FRAME_PX, 20)
-                            const colorClass = TRACK_TYPE_COLORS[track.type] || 'bg-bg-subtle border-border'
-
-                            const isResizingThis = resizing?.clipId === clip.id
-
-                            // Overlap conflict visual during clip reordering on this track
-                            const isReorderActive = activeDragType === 'clip' && activeDragData && activeDragData.track_id === track.id
-                            const draggedStart = isReorderActive ? (activeDragData.start_frame ?? 0) : 0
-                            const draggedEnd = isReorderActive ? (activeDragData.end_frame ?? 0) : 0
-                            const overlapsDragged = isReorderActive && clip.id !== activeDragId &&
-                              Math.max(start, draggedStart) < Math.min(end, draggedEnd)
-
-                            return (
-                              <div
-                                ref={setClipNodeRef}
-                                key={clip.id}
-                                className={`absolute top-1 bottom-1 rounded ${colorClass} border flex items-center px-1.5 overflow-hidden group ${renderDisabled ? 'cursor-not-allowed opacity-70' : 'cursor-move'} ${isResizingThis ? 'ring-1 ring-accent' : ''} ${clipOverId === clip.id && !isClipDragging ? 'ring-[3px] ring-accent ring-offset-2' : ''} ${overlapsDragged ? 'ring-2 ring-orange-500' : ''}`}
-                                style={{ 
-                                  left, 
-                                  width,
-                                  opacity: isClipDragging ? 0.3 : (draggingWholeClip?.clipId === clip.id ? 0.6 : 1) 
-                                }}
-                                title={clip.name || clip.id}
-                                onMouseDown={(e) => startWholeClipDrag(e, clip, track.id)}
-                                onClick={() => {
-                                  if (track.type === 'audio') setSelectedAudioClip(clip)
-                                  if (track.type === 'video') setSelectedVideoClipId(clip.id)
-                                }}
-                              >
-                                {/* Drag handle for clip reordering (dnd-kit) - separate from timing drag */}
-                                <div
-                                  {...clipAttributes}
-                                  {...clipListeners}
-                                  className="cursor-grab active:cursor-grabbing px-1 mr-1 text-white/60 hover:text-white flex-shrink-0 rounded hover:bg-white/25 transition-colors opacity-0 group-hover:opacity-100"
-                                  title="Shift+drag to reorder on track (separate from timing drag)"
-                                  onMouseDown={(e) => {
-                                    if (!e.shiftKey) {
-                                      e.stopPropagation();
-                                      return;
-                                    }
-                                    e.stopPropagation();
-                                  }}
-                                >
-                                  <GripVertical className="w-3 h-3" />
-                                </div>
-                                <span className="text-[10px] text-white truncate flex-1">
-                                  {clip.name || (track.type === 'audio' ? 'audio' : 'clip')}
-                                </span>
-                                {track.type === 'video' && <LineageBadges clip={clip} />}
-                                {track.type === 'video' && shotStateById.get(clip.id) &&
-                                  shotStateById.get(clip.id)!.state !== 'fresh' && (
-                                  <ShotStateBadge shot={shotStateById.get(clip.id)!} />
-                                )}
-
-                                {/* Real waveform visualization for audio clips */}
-                                {track.type === 'audio' && (
-                                  <AudioWaveform
-                                    projectId={projectId}
-                                    assetId={clip.output_asset_id}
-                                    clipId={clip.id}
-                                    width={width}
-                                    height={12}
-                                  />
-                                )}
-
-                                {/* Trim handles */}
-                                {!renderDisabled && (
-                                  <>
-                                    <div
-                                      className="absolute left-0 top-0 bottom-0 w-2 bg-white/60 hover:bg-white cursor-ew-resize z-20"
-                                      onMouseDown={(e) => startTrim(e, clip, 'left', track.id)}
-                                    />
-                                    <div
-                                      className="absolute right-0 top-0 bottom-0 w-2 bg-white/60 hover:bg-white cursor-ew-resize z-20"
-                                      onMouseDown={(e) => startTrim(e, clip, 'right', track.id)}
-                                    />
-                                  </>
-                                )}
-                              </div>
-                            )
-                            }}
-                            </Sortable>
-                          ))}
-                        </SortableContext>
-                      </DndContext>
-
-                      {/* Playhead overlay on this track row */}
-                      <div
-                        className="absolute top-0 bottom-0 w-px bg-accent z-30 pointer-events-none"
-                        style={{ left: playheadFrame * FRAME_PX }}
-                      />
-                    </div>
+        <div ref={scrollRef} className="flex-1 overflow-auto relative">
+          <div className="relative" style={{ width: HEADER_W + laneW, minHeight: '100%' }}>
+            {/* Time ruler (stays on top while the tracks scroll) */}
+            <div className="sticky top-0 z-30 flex h-6 border-b border-border bg-bg-elevated">
+              <div className="sticky left-0 z-40 flex-shrink-0 flex items-center justify-between px-2 border-r border-border bg-bg-elevated"
+                   style={{ width: HEADER_W }}>
+                <span className="text-[10px] text-text-muted">Tracks</span>
+                <button onClick={() => setShowAddTrack(true)} className="text-text-muted hover:text-accent" title="Add Track">
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+              <div ref={rulerRef} className="relative cursor-pointer" style={{ width: laneW }} onPointerDown={startScrub}>
+                {Array.from({ length: Math.floor(totalMs / 1000 / labelStepS) + 1 }, (_, i) => (
+                  <div key={i} className="absolute top-0 bottom-0 border-l border-border pl-1 text-[10px] text-text-muted"
+                       style={{ left: xOf(i * labelStepS * 1000) }}>
+                    {formatTimecode(i * labelStepS * 1000).slice(3, 8)}
                   </div>
-                </div>
-              )
-                  }}
-                  </Sortable>
                 ))}
-              </SortableContext>
+                <div className="absolute -top-0 w-3 h-3 -ml-1.5 bg-accent rounded-full border border-white pointer-events-none"
+                     style={{ left: xOf(playheadMs) }} />
+              </div>
+            </div>
 
-              <DragOverlay>
-                {activeDragType === 'track' && activeDragData && (
-                  <div
-                    className="flex w-[160px] items-center gap-2 border border-border bg-bg-elevated px-3 py-1 text-xs opacity-90 shadow-lg"
-                    style={{ height: TRACK_H }}
-                  >
-                    <span className="truncate">{activeDragData.name}</span>
-                    <span className="text-[10px] text-text-muted">{activeDragData.type}</span>
-                  </div>
-                )}
+            {/* Add track inline form */}
+            {showAddTrack && (
+              <div className="sticky left-0 flex items-center gap-2 px-3 py-2 border-b border-border bg-bg-elevated" style={{ width: 'max-content' }}>
+                <input
+                  value={newTrackName}
+                  onChange={(e) => setNewTrackName(e.target.value)}
+                  placeholder="Track name"
+                  className="px-2 py-1 bg-bg-base border border-border rounded-btn text-xs text-text-primary w-40"
+                />
+                <select
+                  value={newTrackType}
+                  onChange={(e) => setNewTrackType(e.target.value as TrackType)}
+                  className="px-2 py-1 bg-bg-base border border-border rounded-btn text-xs text-text-primary"
+                >
+                  <option value="video">Video</option>
+                  <option value="audio">Audio</option>
+                  <option value="effect">Effect</option>
+                  <option value="caption">Caption</option>
+                </select>
+                <button
+                  onClick={() => addTrackMutation.mutate()}
+                  disabled={addTrackMutation.isPending}
+                  className="px-2 py-1 bg-accent text-accent-fg rounded-btn text-xs hover:bg-accent-hover disabled:opacity-50"
+                >
+                  Add
+                </button>
+                <button onClick={() => setShowAddTrack(false)} className="text-text-muted hover:text-text-primary">
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
 
-                {activeDragType === 'clip' && activeDragData && (
-                  <div
-                    className={`flex items-center gap-1 rounded border px-2 py-1 text-[10px] text-white shadow-lg ${TRACK_TYPE_COLORS[activeDragData.track_id ? 'video' : 'audio'] || 'bg-bg-subtle border-border'}`}
-                    style={{ width: 160, height: 28 }}
-                  >
-                    <GripVertical className="w-3 h-3 opacity-70" />
-                    <span className="truncate">{activeDragData.name || 'clip'}</span>
-                  </div>
-                )}
-              </DragOverlay>
-            </DndContext>
-          )}
+            {isLoading ? (
+              <div className="sticky left-0 py-8 text-text-muted text-sm" style={{ width: HEADER_W + 400 }}>Loading timeline...</div>
+            ) : tracks.length === 0 ? (
+              <div className="sticky left-0 py-16 text-text-muted text-sm text-center" style={{ width: 'min(100%, 600px)' }}>
+                <p>No tracks yet. Add a video or audio track to begin.</p>
+                <button
+                  onClick={() => setShowAddTrack(true)}
+                  className="mt-3 px-3 py-1.5 border border-dashed border-border rounded-btn text-xs hover:border-border-strong"
+                >
+                  + Add Track
+                </button>
+              </div>
+            ) : (
+              <DndContext
+                sensors={trackSensors}
+                collisionDetection={closestCenter}
+                onDragStart={(event) => setActiveTrack(tracks.find((t: any) => t.id === event.active.id) || null)}
+                onDragEnd={(event: DragEndEvent) => {
+                  setActiveTrack(null)
+                  const { active, over } = event
+                  if (!over || active.id === over.id) return
+                  const oldIndex = tracks.findIndex((t: any) => t.id === active.id)
+                  const newIndex = tracks.findIndex((t: any) => t.id === over.id)
+                  if (oldIndex < 0 || newIndex < 0) return
+                  const reordered = arrayMove(tracks, oldIndex, newIndex)
+                  Promise.all(reordered.map((t: any, idx: number) => api.patch(`/projects/${projectId}/tracks/${t.id}`, { order: idx })))
+                    .then(() => {
+                      queryClient.invalidateQueries({ queryKey: ['tracks', projectId] })
+                      toast.success('Tracks reordered')
+                    })
+                    .catch(() => toast.error('Failed to save track order'))
+                }}
+                onDragCancel={() => setActiveTrack(null)}
+              >
+                <SortableContext items={tracks.map((t: any) => t.id)} strategy={verticalListSortingStrategy}>
+                  {tracks.map((track: any) => (
+                    <Sortable key={track.id} id={track.id}>
+                      {({ attributes, listeners, setNodeRef, transform, transition }) => {
+                        const Icon = TRACK_TYPE_ICONS[track.type] || Layers
+                        const kind: ClipKind | null = track.type === 'video' || track.type === 'audio' ? track.type : null
+                        const clips = kind === 'video' ? drawnVideo : kind === 'audio' ? drawnAudio : []
+                        return (
+                          <div
+                            ref={setNodeRef}
+                            style={{ transform: CSS.Transform.toString(transform), transition, height: TRACK_H }}
+                            className="flex border-b border-border"
+                          >
+                            {/* Track header */}
+                            <div
+                              className="sticky left-0 z-20 flex-shrink-0 flex items-center gap-1.5 px-2 border-r border-border bg-bg-elevated group"
+                              style={{ width: HEADER_W }}
+                            >
+                              <span {...attributes} {...listeners} className="cursor-grab active:cursor-grabbing text-text-muted hover:text-text-primary" title="Drag to reorder tracks">
+                                <GripVertical className="w-3 h-3" />
+                              </span>
+                              <Icon className="w-3 h-3 text-text-muted flex-shrink-0" />
+                              <span className={`text-xs truncate flex-1 ${track.muted || !track.visible ? 'text-text-muted line-through' : 'text-text-primary'}`}
+                                    title={`${track.name} (${track.type})`}>{track.name}</span>
+                              {track.type === 'caption' && (['srt', 'vtt'] as const).map((fmt) => (
+                                <button
+                                  key={fmt}
+                                  onClick={() => exportCaptions(projectId!, track.id, fmt).catch(() => toast.error('Export failed'))}
+                                  className="text-[9px] uppercase text-text-muted hover:text-accent"
+                                  title={`Export ${fmt.toUpperCase()}`}
+                                >
+                                  {fmt}
+                                </button>
+                              ))}
+                              {kind && (
+                                <button
+                                  onClick={() => patchTrack(track.id, { muted: !track.muted })}
+                                  disabled={renderDisabled}
+                                  className={`hover:text-text-primary disabled:opacity-40 ${track.muted ? 'text-warning' : 'text-text-muted'}`}
+                                  title={track.muted ? 'Muted: left out of the preview and the export. Click to unmute.' : 'Mute (leave out of the preview and the export)'}
+                                >
+                                  {track.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                                </button>
+                              )}
+                              <button
+                                onClick={() => patchTrack(track.id, { locked: !track.locked })}
+                                disabled={renderDisabled}
+                                className={`hover:text-text-primary disabled:opacity-40 ${track.locked ? 'text-warning' : 'text-text-muted'}`}
+                                title={track.locked ? 'Locked: its clips cannot be moved or trimmed. Click to unlock.' : 'Lock the track against edits'}
+                              >
+                                {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                              </button>
+                              <button
+                                onClick={() => { if (confirm(`Delete track "${track.name}"?`)) deleteTrackMutation.mutate(track.id) }}
+                                className="text-text-muted hover:text-error opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                                title="Delete track"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+
+                            {/* Lane: click to move the playhead; clips sit at their times */}
+                            <div
+                              data-lane-track={track.id}
+                              className={`relative bg-bg-base ${track.locked ? 'bg-[repeating-linear-gradient(135deg,transparent,transparent_8px,rgba(127,127,127,0.06)_8px,rgba(127,127,127,0.06)_16px)]' : ''}`}
+                              style={{ width: laneW }}
+                              onPointerDown={(e) => { setSelected(null); startScrub(e) }}
+                            >
+                              {kind && clips.filter((c: any) => c.track_id === track.id).map((c: any) => renderClip(c, kind, track))}
+                              {track.type === 'caption' && captionCues.filter((c: any) => c.track_id === track.id).map((c: any) => (
+                                <div key={c.id}
+                                     className={`absolute top-1 bottom-1 rounded border px-1.5 text-[10px] text-white truncate ${TRACK_TYPE_COLORS.caption}`}
+                                     style={{ left: xOf(c.start_ms), width: Math.max(xOf(c.end_ms - c.start_ms), 4) }}
+                                     title={c.text}>
+                                  {c.text}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      }}
+                    </Sortable>
+                  ))}
+                </SortableContext>
+
+                <DragOverlay>
+                  {activeTrack && (
+                    <div
+                      className="flex items-center gap-2 border border-border bg-bg-elevated px-3 py-1 text-xs opacity-90 shadow-lg"
+                      style={{ height: TRACK_H, width: HEADER_W }}
+                    >
+                      <span className="truncate">{activeTrack.name}</span>
+                      <span className="text-[10px] text-text-muted">{activeTrack.type}</span>
+                    </div>
+                  )}
+                </DragOverlay>
+              </DndContext>
+            )}
+
+            {/* Playhead across every track */}
+            <div className="absolute top-0 bottom-0 w-px bg-accent z-10 pointer-events-none"
+                 style={{ left: HEADER_W + xOf(playheadMs) }} />
+          </div>
         </div>
       </div>
     </div>

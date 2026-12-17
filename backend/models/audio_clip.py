@@ -44,6 +44,8 @@ class AudioClip(Base):
     api_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
     params: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=False)
     volume: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    # Where playback starts inside the audio file (was params.trim_in_ms until December 13, 2026).
+    trim_in_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     fade_in_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     fade_out_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     pan: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

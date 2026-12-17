@@ -143,6 +143,11 @@ class RenderClip:
     transition_in: dict | None = None  # the seam transition at this clip's start
     transition_out: dict | None = None  # the transition at this clip's end (the next clip's transition_in)
     cadence: bool = False
+    source_in_ms: int = 0       # where playback starts inside the file (head trim, split)
+    volume: float = 1.0         # the shot's own sound
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    gap_before_ms: int = 0      # black and silence before this clip, so the cut keeps timeline time
 
 
 @dataclass
@@ -193,12 +198,45 @@ def audio_clip_filter(a: "RenderAudio") -> str:
 def clip_play_seconds(c: RenderClip, file_duration_s: float) -> float:
     """How long a clip plays in the export: its timeline slot (end_ms - start_ms). H3 frame counts round up to valid
     lengths (4n+1), so a rendered file can run a few frames past its slot; the extra frames are trimmed so the next
-    shot, the VO and the callouts stay on their marks. A file shorter than its slot plays to its end."""
+    shot, the VO and the callouts stay on their marks. A file shorter than its slot plays to its end. The in-point
+    (source_in_ms) is skipped first."""
     slot_s = (int(c.end_ms) - int(c.start_ms)) / 1000 if c.end_ms is not None and c.start_ms is not None else 0
-    dur = float(file_duration_s or 0)
+    dur = max(0.0, float(file_duration_s or 0) - max(0, int(c.source_in_ms or 0)) / 1000)
     if slot_s <= 0:
         return dur
     return min(dur, slot_s) if dur > 0 else slot_s
+
+
+def place_on_timeline(clips: list[RenderClip]) -> list[RenderClip]:
+    """Timeline editing: a clip that starts after the previous one ends gets that gap as black and silence, so the
+    picture stays on the timeline clock the audio clips are placed by. Overlapping clips still play one after the
+    other (one video track is rendered)."""
+    cursor = 0
+    for c in clips:
+        c.gap_before_ms = max(0, int(c.start_ms) - cursor)
+        cursor = max(cursor, int(c.end_ms))
+    return clips
+
+
+def shot_audio_filter(c: RenderClip, play_s: float) -> str:
+    """The shot's own sound: 48 kHz stereo, then its volume and fades on the clip's clock."""
+    parts = ["aresample=48000", "aformat=channel_layouts=stereo"]
+    if c.fade_in_ms and c.fade_in_ms > 0:
+        parts.append(f"afade=t=in:st=0:d={c.fade_in_ms / 1000:.3f}")
+    if c.fade_out_ms and c.fade_out_ms > 0 and play_s > 0:
+        parts.append(f"afade=t=out:st={max(0.0, play_s - c.fade_out_ms / 1000):.3f}:d={c.fade_out_ms / 1000:.3f}")
+    if float(c.volume if c.volume is not None else 1.0) != 1.0:
+        parts.append(f"volume={float(c.volume):.3f}")
+    return ",".join(parts)
+
+
+def gap_piece(path: str, seconds: float, size, fps) -> str:
+    w, h = size
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={fps}",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", f"{seconds:.3f}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-c:a", "aac", "-ar", "48000", path],
+                   check=True, capture_output=True)
+    return path
 
 
 def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str, size=(1920, 1080), fps=24,
@@ -213,8 +251,10 @@ def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str,
         for i, c in enumerate(clips):
             if clip_progress:
                 clip_progress(i, len(clips))
+            if c.gap_before_ms > 0:
+                pieces.append(gap_piece(str(Path(tmp) / f"g{i:03d}.mp4"), c.gap_before_ms / 1000, size, fps))
             p = media.probe(c.path)
-            play_s = clip_play_seconds(c, p.duration_s)  # trimmed to its timeline slot
+            play_s = clip_play_seconds(c, p.duration_s)  # in-point skipped, trimmed to its timeline slot
             chain = [f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
                      f"fps={fps}"]
             if c.cadence:
@@ -225,11 +265,12 @@ def render_timeline(clips: list[RenderClip], audio: list[RenderAudio], out: str,
                 if part:
                     chain.append(part)
             piece = str(Path(tmp) / f"p{i:03d}.mp4")
-            args = ["ffmpeg", "-y", "-v", "error", "-i", c.path]
+            seek = ["-ss", f"{c.source_in_ms / 1000:.3f}"] if c.source_in_ms and c.source_in_ms > 0 else []
+            args = ["ffmpeg", "-y", "-v", "error", *seek, "-i", c.path]
             if not p.has_audio:
                 args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-shortest"]
             args += ["-vf", ",".join(chain), "-map", "0:v", "-map", "0:a" if p.has_audio else "1:a",
-                     "-af", "aresample=48000,aformat=channel_layouts=stereo",
+                     "-af", shot_audio_filter(c, play_s),
                      "-t", f"{play_s:.3f}",
                      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-c:a", "aac", "-ar", "48000", piece]
             subprocess.run(args, check=True, capture_output=True)

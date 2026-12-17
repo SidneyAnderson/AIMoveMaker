@@ -17,6 +17,7 @@ class AssetResponse(BaseModel):
     duration_ms: int | None = None
     file_size_bytes: int
     needs_rerender: bool = False
+    label: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

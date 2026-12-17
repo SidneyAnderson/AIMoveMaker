@@ -44,6 +44,7 @@ async def validate_clip(db: AsyncSession, project: Project, data: dict) -> list:
             parse_core_operation(data["core_operation"])
         except RoutingError as exc:
             routing_error_to_http(exc)
+    await validate_force_audio(db, project, data)
     if not project.core_video_model or not project.workflow_profile_id:
         return []  # unassigned project: editing allowed, generation refused later (v1.5 B2-04)
 
@@ -79,6 +80,26 @@ async def validate_clip(db: AsyncSession, project: Project, data: dict) -> list:
                             f"At most {H3_MAX_USER_LORAS} LoRAs can be stacked on an H3 shot.",
                             {"limit": "lora_stack", "max": H3_MAX_USER_LORAS, "value": len(stage12)})
     return warnings
+
+
+FORCE_AUDIO_MODES = ("off", "mux_only", "latent_lock")
+
+
+async def validate_force_audio(db: AsyncSession, project: Project, data: dict) -> None:
+    """GEN-H3-06: the shot panel's forced-audio row. The mode is one of FORCE_AUDIO_MODES and the file is one of
+    this project's audio assets."""
+    from backend.models.asset import Asset
+
+    mode = data.get("force_audio_mode")
+    if mode is not None and mode not in FORCE_AUDIO_MODES:
+        raise_api_error(422, "invalid_force_audio_mode", f"Forced audio mode must be one of {list(FORCE_AUDIO_MODES)}.",
+                        {"value": mode})
+    asset_id = data.get("force_audio_asset_id")
+    if asset_id:
+        asset = await db.get(Asset, asset_id)
+        if asset is None or asset.project_id != project.id or asset.type != "audio":
+            raise_api_error(422, "force_audio_not_audio", "The forced audio must be an audio file in this project.",
+                            {"asset_id": asset_id})
 
 
 LORA_SLOTS = ("stage12", "upscale", "vocal")

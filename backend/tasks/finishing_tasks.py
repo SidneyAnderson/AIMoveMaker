@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from backend.celery_app import celery_app
 from backend.config import get_settings
-from backend.finishing import RenderAudio, RenderClip, render_timeline
+from backend.finishing import RenderAudio, RenderClip, place_on_timeline, render_timeline
 
 
 def _now():
@@ -45,7 +45,11 @@ def build_render_plan(session: Session, project_id: str) -> tuple[list[RenderCli
         rows = [r for r in rows if r.output_asset_id]
         for r in rows:
             clips.append(RenderClip(path=session.get(Asset, r.output_asset_id).storage_path, start_ms=r.start_ms,
-                                    end_ms=r.end_ms, grades=[], cadence=bool(r.cadence_limit_enabled)))
+                                    end_ms=r.end_ms, grades=[], cadence=bool(r.cadence_limit_enabled),
+                                    source_in_ms=int(r.source_in_ms or 0),
+                                    volume=float(r.volume if r.volume is not None else 1.0),
+                                    fade_in_ms=int(r.fade_in_ms or 0), fade_out_ms=int(r.fade_out_ms or 0)))
+        place_on_timeline(clips)
         for i, r in enumerate(rows):
             grade = r.seam_grade if (r.seam_grade or {}).get("enabled", bool(r.seam_grade)) else None
             if i == 0:
@@ -79,7 +83,7 @@ def build_render_plan(session: Session, project_id: str) -> tuple[list[RenderCli
                                  start_ms=a.start_ms, volume=float(a.volume if a.volume is not None else 1.0),
                                  end_ms=a.end_ms if a.end_ms and a.end_ms > a.start_ms else None,
                                  fade_in_ms=int(a.fade_in_ms or 0), fade_out_ms=int(a.fade_out_ms or 0),
-                                 trim_in_ms=int(p.get("trim_in_ms") or 0), kind=kind,
+                                 trim_in_ms=int(a.trim_in_ms or 0), kind=kind,
                                  duck_windows=vo_windows if kind == "music" and duck_db else None,
                                  duck_db=duck_db if kind == "music" else 0.0))
     return clips, audio, notes

@@ -117,9 +117,14 @@ class VideoClipCreate(BaseModel):
 
 
 class VideoClipUpdate(BaseModel):
+    track_id: str | None = None
     start_ms: int | None = None
     end_ms: int | None = None
     order: int | None = None
+    source_in_ms: int | None = None
+    volume: float | None = None
+    fade_in_ms: int | None = None
+    fade_out_ms: int | None = None
     source_asset_id: str | None = None
     mode: str | None = None
     model_id: str | None = None
@@ -174,6 +179,10 @@ class VideoClipResponse(BaseModel):
     start_ms: int
     end_ms: int
     order: int
+    source_in_ms: int = 0
+    volume: float = 1.0
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
     source_asset_id: str | None = None
     output_asset_id: str | None = None
     job_id: str | None = None
@@ -259,6 +268,7 @@ class AudioClipCreate(BaseModel):
     api_provider: str | None = None
     params: dict | None = None
     volume: float = 1.0
+    trim_in_ms: int = 0
     fade_in_ms: int = 0
     fade_out_ms: int = 0
     pan: float = 0.0
@@ -268,9 +278,11 @@ class AudioClipCreate(BaseModel):
 
 
 class AudioClipUpdate(BaseModel):
+    track_id: str | None = None
     start_ms: int | None = None
     end_ms: int | None = None
     order: int | None = None
+    trim_in_ms: int | None = None
     subtype: str | None = None
     prompt: str | None = None
     model_id: str | None = None
@@ -302,6 +314,7 @@ class AudioClipResponse(BaseModel):
     api_provider: str | None = None
     params: dict | None = None
     volume: float
+    trim_in_ms: int = 0
     fade_in_ms: int
     fade_out_ms: int
     pan: float

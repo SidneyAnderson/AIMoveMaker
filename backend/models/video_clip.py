@@ -63,6 +63,12 @@ class VideoClip(Base):
         String(36), ForeignKey("assets.id"), nullable=True
     )
     # Edit part of shot: in/out range in ms within the source shot (A19.1).
+    # Timeline editing (December 13, 2026): where playback starts inside the rendered file, and the shot's own
+    # sound in the mix. A head trim or a split moves source_in_ms; the file is never cut.
+    source_in_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    volume: Mapped[float] = mapped_column(Float, default=1.0, server_default="1.0", nullable=False)
+    fade_in_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    fade_out_ms: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     edit_in_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     edit_out_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     model_id: Mapped[str | None] = mapped_column(

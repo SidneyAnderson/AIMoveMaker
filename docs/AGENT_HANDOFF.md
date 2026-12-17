@@ -371,6 +371,14 @@ f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #
   confirmed on December 11 that this is fine.
 - ~~The `.docx` copies of the v1.5 and v1.6 addenda predate the December 8 text~~ Regenerated December 11 with
   pandoc 3.9 from the `.md` files, using the old `.docx` as the style reference.
+- ~~Inline timeline editor~~ Built December 17 (owner request of December 13): drag clips in time and onto another
+  track of their kind, trim heads and tails (a head trim moves the in-point, so the picture stays put), split at the
+  playhead, volume and fades per clip, track mute and lock, zoom and a preview that plays the cut like the export.
+  Edits never overlap clips on one track. `frontend/src/components/timeline/timelineEdit.ts` holds the rules; the
+  server checks the same ones (`timeline_service._check_placement`, `split_clip`). The same PR fixed a WebSocket
+  reconnect loop in `useWebSocket` that opened sockets until Chrome refused more. The shot panel gained a Sound row
+  (H3 native, lay my audio on top, sync the shot to my audio); syncing (`latent_lock`) has not been tried on the
+  card, so no one knows yet how well the picture follows the audio.
 - Image edit research (December 11, `PRD/results/Image_Edit_Options_2026-12-11.md`): Ideogram 4.6 dev is not
   adopted; Krea 2 stays the Route A target, still blocked on Diffusers PR #14370; H3-Image is a candidate identity
   route once measured.

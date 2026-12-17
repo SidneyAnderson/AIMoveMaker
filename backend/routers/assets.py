@@ -78,7 +78,15 @@ async def upload_asset(
         storage_path=file_path,
         file_size_bytes=len(content),
         mime_type=content_type,
+        label=os.path.basename(file.filename or "")[:255] or None,
     )
+    if asset_type == "audio":  # the shot panel's forced-audio row checks the length against the shot and H3's limits
+        try:
+            from backend.engines import media
+
+            asset.duration_ms = round(media.audio_duration(file_path) * 1000) or None
+        except Exception:  # noqa: BLE001 - an unreadable file still uploads; the browser reads its length instead
+            pass
     if asset_type == "image":  # record the size, as generated stills do (the face pass checks boxes against it)
         try:
             import io
