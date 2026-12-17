@@ -190,11 +190,11 @@ def plan_file_reads(tensors, index: dict | None = None):
 
 READ_CHUNK = 64 << 20
 READ_THREADS = 8   # December 15, 2026, cold shard on the owner's PC: one buffered stream 0.93 GB/s, eight 3.97 GB/s
-# Streamed layers stay buffered. December 17, 2026, the cold 16 MP harbour still: buffered, the page cache held most
-# of the 43 GB streamed tail and the 519.5 GB of denoise-step reads ran at 10.99 GB/s (render 163 s); with O_DIRECT
-# every step went back to the disk at 3.88 GB/s (render 207 s), with identical pixels. The page cache filled to
-# 45 GB either way (the text encoder and resident layers go through it). See phase0/results/precision/
-# stream_direct_ab.json.
+# Streamed layers stay buffered. December 17, 2026, the cold 16 MP harbour still: buffered, the 519.5 GB of
+# denoise-step reads ran at 10.99 GB/s (render 163 s); with O_DIRECT at 3.88 GB/s (render 207 s), identical pixels.
+# Both figures count every streamed layer twice (see _tail_layers): 259 GB of the 519.5 are second reads of the layer
+# that has just run, page-cache hits when buffered and disk reads under O_DIRECT. The distinct data runs at about
+# 5 to 8 GB/s. See phase0/results/precision/stream_direct_ab.json and stream_order_pin_ab.json.
 
 
 # Both H3 VAEs decode in 256-pixel tiles (the video VAE also in time chunks) and wait between calls behind leaf-level
@@ -390,9 +390,11 @@ def read_spans(reads, buf_np, fds: dict, pool=None) -> None:
 
 
 def stream_read_note(streamer) -> str | None:
-    """'<GB> GB read in <s> s, <GB/s>' for a streamer whose layers came from their shards; None otherwise. A cold
-    16 MP still reads its streamed transformer blocks at about 11 GB/s once the page cache holds them; far less
-    means the cache was squeezed out (host memory pressure). Call it before streamer.release()."""
+    """'<GB> GB read in <s> s, <GB/s>' for a streamer whose layers came from their shards; None otherwise. The bytes
+    count every streamed layer twice (see _tail_layers), and the second read is a page-cache hit. Cold 16 MP stills
+    on December 17, 2026 reported the transformer at 11 to 16 GB/s (519.5 GB) and the text encoder at 2.3 to
+    5.4 GB/s (54.5 GB); a transformer rate far below 11 GB/s means host memory pressure squeezed the page cache.
+    Call it before streamer.release()."""
     files = getattr(streamer, "files", None)
     if files is None or not files.read_bytes:
         return None
@@ -607,7 +609,18 @@ def _module_gb(module) -> float:
 
 
 def _tail_layers(model, excess_gb: float) -> list:
-    """The last layers of the model's largest ModuleList that together hold about `excess_gb`."""
+    """The last layers of the model's largest ModuleList that together hold about `excess_gb`, listed last-first.
+
+    FileStager reads ahead the next layer of this list, which in this order is the layer that has just run, so every
+    read-ahead misses and each streamed layer is read twice (a 16 MP H3-Image still reads 519.5 GB for 6 denoise steps
+    over a 43.2 GB tail, and 54.5 GB for one text-encoder pass over 27.2 GB). The order is kept on purpose. Listing the
+    layers in running order (December 17, 2026, cold 16 MP harbour still, four runs against two) halved the reads with
+    identical pixels but made the still no faster: 128 to 144 s against 118 to 140 s, the denoise 65 to 80 s against
+    57 to 70 s. The second read of each layer is a page-cache hit, and touching each page twice seems to keep more of
+    the tail in a page cache that has about 45 GB for it under WSL's 52 GB (not proven). Pinning 19.2 GB of the tail
+    in RAM within the C16-02 budget cut the denoise to 53 to 62 s, but filling the pinned buffer added 19 to 48 s to
+    the load (140 and 185 s in all). Measure before changing this: phase0/results/precision/stream_order_pin_ab.json.
+    """
     import torch
 
     lists = [m for m in model.modules() if isinstance(m, torch.nn.ModuleList) and len(m) > 4]
@@ -721,9 +734,10 @@ class BlockStreamer:
 class FileStager:
     """Streamed layers read straight from their safetensors shards (December 14, 2026). Two pinned staging buffers,
     each the size of the largest layer: while one layer computes, a reader thread fills the other buffer with the next
-    layer (positioned reads of whole spans), then its weights are copied to the GPU. The order wraps, so the first
-    streamed layer of the next denoise step is read while the last one runs. A reader waits on the CUDA event of the
-    previous copy out of its buffer before overwriting it."""
+    layer of its list (positioned reads of whole spans), then its weights are copied to the GPU. A wrong guess is
+    waited out and discarded. The layers come from _tail_layers last-first, so in practice every guess is wrong and each
+    layer is read twice, the second time from the page cache; that order is kept on purpose (see _tail_layers). A
+    reader waits on the CUDA event of the previous copy out of its buffer before overwriting it."""
 
     def __init__(self, layers):
         import torch

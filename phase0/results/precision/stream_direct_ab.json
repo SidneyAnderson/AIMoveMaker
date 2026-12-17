@@ -109,5 +109,6 @@
     "swap_used_gb": 2.6
    }
   ]
- }
+ },
+ "correction": "December 17, later the same day: both reads figures count every streamed layer twice. _tail_layers lists the tail last-first, so the read-ahead fetches the layer that has just run and each layer is read again (519.5 GB for 6 steps over a 43.2 GB tail). Buffered, the second read is a page-cache hit; under O_DIRECT it goes back to the disk, which is part of why direct was slower. The decision stands. See stream_order_pin_ab.json."
 }
