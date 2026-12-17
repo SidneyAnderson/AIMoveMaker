@@ -18,6 +18,7 @@ from backend.celery_app import celery_app
 from backend.config import get_settings
 from backend.gpu_mutex import GpuMutexTimeout, gpu_mutex
 from backend.pipelines.adapters import RoutingError, ShotRequest, get_adapter, parse_core_operation
+from backend.services.job_progress import JobCancelled
 from backend.tasks.generation_tasks import _publish_progress, _update_job_status
 
 
@@ -88,6 +89,7 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
     clip = session.get(VideoClip, req.clip_id) if req.clip_id else None
     job.status, job.started_at, job.progress_pct = "running", _now(), 0
     captured = None
+    state_before = clip.render_state if clip is not None else None
     if clip is not None:
         clip.render_state = "rendering"
         from backend.services.incremental_render import capture_before_render
@@ -99,8 +101,10 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
 
     progress_cm = job_progress(job_id)
     reporter = progress_cm.__enter__()
-    reporter.stage_update("starting", pct=0)
+    stage_log, result = None, None
     try:
+        reporter.stage_update("starting", pct=0)
+
         def progress(pct: int, note: str) -> None:
             # Stage label (loading H3, upscaling ...) plus the percent; the denoise steps report through the reporter.
             reporter.stage_update(note, pct=pct, reset_steps=False)
@@ -125,6 +129,7 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
             code = "insufficient_vram" if "out of memory" in str(exc).lower() else "runtime_load_failed"
             return _fail(session, job, clip, code, f"{type(exc).__name__}: {exc}")
 
+        reporter.check_cancelled(force=True)  # cancelled during the last steps: keep nothing
         assets = []
         for f in result.files:
             asset = Asset(project_id=req.project_id, job_id=job_id, type=f.kind, subtype=f.subtype, storage_path=f.path,
@@ -172,8 +177,34 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
         reporter.finish("done")
         return {"status": "done", "outputs": [a.id for _, a in assets]}
 
+    except JobCancelled:
+        return _cancelled(session, job_id, clip, state_before, stage_log, result, reporter)
     finally:
         progress_cm.__exit__(None, None, None)
+
+
+def _cancelled(session: Session, job_id: str, clip, state_before, stage_log, result, reporter) -> dict:
+    """The user cancelled the shot while it rendered. The row stays `cancelled` (the API set it), the shot goes back
+    to the state it had before this render, and files a finished render left are removed: nothing is attached."""
+    from backend.models.job import Job
+
+    session.rollback()
+    job = session.get(Job, job_id)
+    if job is not None and stage_log is not None:
+        job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}
+    if clip is not None:
+        session.refresh(clip)
+        if clip.render_state == "rendering":
+            clip.render_state = state_before or "unrendered"
+    session.commit()
+    for f in getattr(result, "files", None) or []:
+        try:
+            os.remove(f.path)
+        except OSError:
+            pass
+    reporter.finish("cancelled")
+    logger.info(f"H3 job {job_id} was cancelled; it stopped at its next progress report")
+    return {"status": "cancelled"}
 
 @celery_app.task(name="h3.run_core_operation", queue="gpu_h3", bind=True, max_retries=0)
 def run_core_operation(self, job_id: str, family: str, operation: str, request: dict) -> dict:

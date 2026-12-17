@@ -422,3 +422,61 @@ async def test_h3_job_records_stage_steps_eta_and_heartbeat(client, db_session, 
     assert any(h["progress_stage"] == "denoising" and h["current_step"] for h in history)
     pcts = [h["progress_pct"] for h in history]
     assert pcts == sorted(pcts)  # the bar never goes backwards
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_a_rendering_shot(client, db_session, test_engine, h3_profile, tmp_path, monkeypatch,
+                                             dispatched, refs_passthrough):
+    """December 17, 2026: cancel only stopped queued jobs; a shot that was rendering ran to the end and was then
+    marked done. Now it stops at its next denoise step, the job stays cancelled, the shot goes back to unrendered,
+    nothing is attached and the runtime is unloaded."""
+    from sqlalchemy import create_engine as _ce
+
+    from backend.services import job_progress as jp
+    from backend.tasks import generation_tasks as gt
+
+    sync_url = str(test_engine.url).replace("+aiosqlite", "")
+    monkeypatch.setattr(jp, "_sync_engine", lambda: _ce(sync_url))
+    monkeypatch.setattr(jp, "CANCEL_CHECK_S", 0.0)
+    steps_run, unloaded = [], []
+    env = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    clip = await _clip(client, env, core_operation="generate_shot", positive_prompt="a lighthouse at dusk")
+    resp = await client.post("/api/jobs/", json={"project_id": env.pid, "type": "video_generation",
+                                                 "source_entity_type": "videoclip", "source_entity_id": clip["id"]})
+    assert resp.status_code == 201, resp.text
+    job_id = resp.json()["id"]
+
+    class CancelledMidRender(fake_runtime([])):
+        def render(self, prompt, *, frames, width, height, steps, **kw):
+            jp.report_phase("denoising", base=10, span=80, units=steps)
+            for k in range(1, steps + 1):
+                if k == 2:  # the user presses Cancel during the second step (what DELETE /api/jobs/{id} writes)
+                    with Session(_ce(sync_url)) as s:
+                        s.get(Job, job_id).status = "cancelled"
+                        s.commit()
+                jp.report_step(k, steps)
+                steps_run.append(k)
+            return super().render(prompt, frames=frames, width=width, height=height, steps=steps, **kw)
+
+        def unload(self):
+            unloaded.append(1)
+
+    sent = dispatched[-1]
+    with _sync(test_engine) as s:
+        assert execute_job(s, *sent["args"], runtime_factory=CancelledMidRender) == {"status": "cancelled"}
+    assert steps_run == [1]
+    job = await _job(db_session, job_id)
+    assert job.status == "cancelled" and job.progress_stage == "cancelled"
+    assert (job.route_trace or {}).get("stages") is not None
+    row = await db_session.get(VideoClip, clip["id"])
+    await db_session.refresh(row)
+    assert row.render_state == "unrendered" and row.output_asset_id is None
+    assert (await db_session.execute(select(Asset).where(Asset.job_id == job_id))).scalars().all() == []
+    assert unloaded == [1]
+
+    # A task that ends after the cancel cannot mark the row done or failed.
+    monkeypatch.setattr(gt.SETTINGS, "DATABASE_URL", str(test_engine.url))
+    gt._update_job_status(job_id, "done", progress_pct=100)
+    gt._update_job_status(job_id, "failed", error_msg="late")
+    job = await _job(db_session, job_id)
+    assert job.status == "cancelled" and job.error_msg is None

@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     H3_DRIFT_LIMIT: int = 3
     # B5-06: keep the loaded partition between shots of the same project and variant.
     H3_WARM_WORKER: bool = True
+    # A GPU worker frees its loaded models (warm H3 runtime, H3-Image and other image models) after this many seconds
+    # with no job, so an idle app does not keep the card from other programs. 0 keeps them until the app restarts.
+    GPU_IDLE_RELEASE_S: int = 300
     # Stage-2 (PREVIEW-05): the H3 3D latent upscaler is not ported (PREVIEW-08, TBD). Stage-2 upscales to this size
     # with RelayVSR when it is installed (v1.5 B11), otherwise with the labeled ffmpeg lanczos fallback.
     # restore_refine uses H3_RESTORE_UPSCALE_FACTOR when no target height is given.
