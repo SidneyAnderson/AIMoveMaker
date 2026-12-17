@@ -102,6 +102,28 @@ def unavailable_reason(settings=None) -> str | None:
 PE_MEASURED_GB = 22.7
 
 
+# FlashInfer compiles its FP4 kernels on the first start of each .venvs/pe (the venv path is part of its build file).
+# Left to itself ninja runs one job per CPU thread plus two: 16 cicc processes filled the owner's 50 GB of RAM and
+# 47 GB of swap (December 16, 2026). Unswapped, one cicc held 5.0 to 5.5 GB, so nine filled the RAM again. Allow one
+# job per 8 GB of available memory.
+BUILD_GB_PER_JOB = 8.0
+
+
+def build_jobs(s=None, meminfo: str = "/proc/meminfo") -> int:
+    """Parallel compile jobs for FlashInfer's first-start build: H3_IMAGE_PE_BUILD_JOBS when set above 0,
+    else one per 8 GB of MemAvailable, between 1 and the CPU count."""
+    fixed = int(getattr(s, "H3_IMAGE_PE_BUILD_JOBS", 0) or 0)
+    if fixed > 0:
+        return fixed
+    cpus = os.cpu_count() or 1
+    try:
+        with open(meminfo, encoding="ascii") as fh:
+            kb = next(int(line.split()[1]) for line in fh if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return min(4, cpus)
+    return max(1, min(cpus, int(kb / (1024 * 1024) / BUILD_GB_PER_JOB)))
+
+
 def gpu_free_gb() -> tuple[float, float] | None:
     """(free, total) GiB on GPU 0 from nvidia-smi, or None when it cannot be read."""
     for exe in ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"):
@@ -263,6 +285,7 @@ def expand_prompt(prompt: str, *, seed: int | None = None, settings=None, log_pa
     cuda_home = str(getattr(s, "H3_IMAGE_PE_CUDA_HOME", ""))
     env = dict(os.environ, CUDA_HOME=cuda_home,
                PATH=os.pathsep.join([f"{cuda_home}/bin", str(python.parent), os.environ.get("PATH", "")]))
+    env.setdefault("MAX_JOBS", str(build_jobs(s)))
     log = Path(log_path) if log_path else Path(os.environ.get("TMPDIR", "/tmp")) / f"h3_image_pe_{os.getpid()}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     timing: dict = {}

@@ -301,3 +301,15 @@ def test_a_job_cancelled_during_expansion_renders_nothing(monkeypatch):
     with pytest.raises(gt.JobCancelledDuringExpansion):
         _run(monkeypatch, params, SimpleNamespace(params={}), status="cancelled",
              error=pe.PromptExpansionFailed("the job was cancelled while the expander started"))
+
+
+def test_build_jobs_follow_available_memory(tmp_path, monkeypatch):
+    """December 16, 2026: an uncapped first-start kernel build ran 16 compilers and filled 50 GB of RAM and 47 GB of swap."""
+    monkeypatch.setattr(pe.os, "cpu_count", lambda: 24)
+    mem = tmp_path / "meminfo"
+    mem.write_text("MemTotal:       53455872 kB\nMemAvailable:   51380224 kB\n", encoding="ascii")
+    assert pe.build_jobs(SimpleNamespace(), str(mem)) == 6          # 49 GB free, 8 GB a job
+    mem.write_text("MemAvailable:   2097152 kB\n", encoding="ascii")
+    assert pe.build_jobs(SimpleNamespace(), str(mem)) == 1          # never zero
+    assert pe.build_jobs(SimpleNamespace(H3_IMAGE_PE_BUILD_JOBS=3), str(mem)) == 3
+    assert pe.build_jobs(SimpleNamespace(), str(tmp_path / "missing")) == 4

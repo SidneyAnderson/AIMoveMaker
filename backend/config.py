@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     H3_IMAGE_PE_PORT: int = 30011
     H3_IMAGE_PE_MEM_FRACTION: float = 0.90
     H3_IMAGE_PE_MIN_FREE_GB: float = 23.2      # measured use 22.7 GB (December 14, 2026) plus a margin
+    H3_IMAGE_PE_BUILD_JOBS: int = 0           # FlashInfer first-start compile jobs; 0: one per 8 GB of free RAM
     H3_IMAGE_PE_START_TIMEOUT_S: int = 1800   # the first start compiles kernels (about 18 minutes on the owner's PC)
     H3_IMAGE_PE_REQUEST_TIMEOUT_S: int = 1200
 
