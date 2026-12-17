@@ -374,3 +374,76 @@ def test_the_video_vae_needs_more_room_than_the_image_vae():
              headroom=h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB, module=h3_runtime)
     vae.decode("z")
     assert placed == [("decode", "streamed")] and log == ["decode on cpu"]
+
+
+def _streamer(gb):
+    return SimpleNamespace(files=SimpleNamespace(read_bytes=int(gb * 1024**3), read_s=gb / 10), release=lambda: None)
+
+
+def _render_with_fakes(monkeypatch, *, te_stream=None, tr_stream=None, placements=None):
+    """H3ImageRuntime.render with the model manager, progress hooks and pipeline replaced by fakes. Returns the
+    stage rows the job would save as route_trace["stages"], and the runtime."""
+    from contextlib import contextmanager
+
+    import torch
+
+    from backend import model_manager
+    from backend.services import job_progress
+
+    rows = []
+
+    @contextmanager
+    def stage(name, sizes_gb=None, *, check_gpu=True, release_after=True):
+        row = {"stage": name}
+        try:
+            yield row
+        finally:
+            rows.append(row)
+
+    monkeypatch.setattr(model_manager, "get_model_manager",
+                        lambda: SimpleNamespace(log=SimpleNamespace(stages=rows), stage=stage))
+    monkeypatch.setattr(job_progress, "report_stage", lambda *a, **k: None)
+    monkeypatch.setattr(job_progress, "hook_current_steps", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda *a, **k: None)
+
+    rt = rt_mod.H3ImageRuntime.__new__(rt_mod.H3ImageRuntime)
+    rt.pipe = SimpleNamespace(text_encoder=None)
+    rt.placements = dict(placements or {})
+    rt._te_stream = rt._tr_stream = None
+    rt._release_transformer = lambda: None
+
+    def ensure_te(headroom_gb):
+        rt._te_stream = te_stream
+        rt.placements["text_encoder"] = "split" if te_stream else "gpu"
+
+    def load_tr(headroom_gb):
+        rt._tr_stream = tr_stream
+        rt.placements["transformer"] = "split" if tr_stream else "gpu"
+
+    calls = []
+
+    def sub_pipeline(keep, workflow):
+        calls.append(workflow)
+        blocks = SimpleNamespace(sub_blocks={})
+        if len(calls) == 1:
+            return (lambda **kw: {}), blocks
+        return (lambda **kw: ["image"]), blocks
+
+    rt._ensure_text_encoder, rt._load_transformer, rt._sub_pipeline = ensure_te, load_tr, sub_pipeline
+    rt.render("a harbour", width=1344, height=768, seed=1213)
+    return {r["stage"]: r for r in rows}, rt
+
+
+def test_the_job_saves_each_streamed_read_with_its_stage(monkeypatch):
+    rows, rt = _render_with_fakes(monkeypatch, te_stream=_streamer(26.8), tr_stream=_streamer(43.2))
+    assert rows["h3_image_text_encode"]["reads"] == "26.8 GB read in 2.7 s, 10.00 GB/s"
+    assert rows["h3_image_denoise_decode"]["reads"] == "43.2 GB read in 4.3 s, 10.00 GB/s"
+    assert rt.placements["transformer_reads"] == rows["h3_image_denoise_decode"]["reads"]
+
+
+def test_a_render_that_streams_nothing_drops_the_last_renders_reads(monkeypatch):
+    stale = {"text_encoder_reads": "1.0 GB read in 1.0 s, 1.00 GB/s", "transformer_reads": "1.0 GB read in 1.0 s"}
+    rows, rt = _render_with_fakes(monkeypatch, placements=stale)
+    assert "reads" not in rows["h3_image_text_encode"] and "reads" not in rows["h3_image_denoise_decode"]
+    assert "text_encoder_reads" not in rt.placements and "transformer_reads" not in rt.placements
