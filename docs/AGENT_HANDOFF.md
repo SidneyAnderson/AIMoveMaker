@@ -330,9 +330,11 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    December 17: O_DIRECT for the streamed layers was tried and rejected. On a cold 16 MP still the page cache holds
    most of the 43 GB streamed tail, so the denoise steps read it at 11 GB/s buffered against 3.9 GB/s direct (render
    163 s against 207 s, identical pixels; `phase0/results/precision/stream_direct_ab.json`). That still took 181 s
-   from start to finish with the VAE fixes. Each render now notes its stream read rate in its placements
-   (`text_encoder_reads`, `transformer_reads`); a rate far below 11 GB/s means host memory pressure squeezed the
-   page cache, as in the slow December 16 run, which was not reproduced.
+   from start to finish with the VAE fixes. Each still's job saves its stream read rate as `reads` on the
+   `h3_image_text_encode` and `h3_image_denoise_decode` rows of `route_trace.stages`; a rate far below 11 GB/s means
+   host memory pressure squeezed the page cache, as in the slow December 16 run, which was not reproduced. The same
+   still through the app after the deploy took 190 s from submit to done (text encoder 54 s, transformer load 34 s,
+   denoise and decode 79 s) and kept its 5472x3072 full render.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 

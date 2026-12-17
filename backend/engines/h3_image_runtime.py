@@ -325,6 +325,8 @@ class H3ImageRuntime:
         area = int(min_generation_area or VENDOR_MIN_GENERATION_AREA)
         refs = list(references or [])
         self._release_transformer()  # C16: the text encoder and the transformer are never resident together
+        for key in ("text_encoder_reads", "transformer_reads"):  # this render's reads only, not a cached runtime's
+            self.placements.pop(key, None)
         report_stage("encoding prompt", pct=6)
         torch.cuda.synchronize()
         first_stage = len(mm.log.stages)  # each mm.stage resets torch's peak counters and records its own peak
@@ -348,6 +350,8 @@ class H3ImageRuntime:
                 self.loaded_text_encoder = False
                 gc.collect()
                 torch.cuda.empty_cache()
+                if self.placements.get("text_encoder_reads"):  # saved with the job's stages (route_trace)
+                    enc_row["reads"] = self.placements["text_encoder_reads"]
         report_stage("loading H3-Image transformer", pct=8)
         headroom = denoise_headroom_gb(width, height, len(refs), area)
         with mm.stage("h3_image_load_transformer", None) as tr_row:
@@ -357,13 +361,15 @@ class H3ImageRuntime:
         rest_kwargs = {k: enc[k] for k in carry if k in enc}
         for k in ("height", "width", "min_generation_area"):
             rest_kwargs.setdefault(k, inputs[k])
-        with mm.stage("h3_image_denoise_decode", None, release_after=False):
+        with mm.stage("h3_image_denoise_decode", None, release_after=False) as den_row:
             rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS, workflow)
             hook_current_steps(rest)
             images = rest(**rest_kwargs, generator=torch.Generator("cpu").manual_seed(int(seed)), output="images")
             torch.cuda.synchronize()
             del rest
-        self._note_reads("transformer_reads", getattr(self, "_tr_stream", None))
+            self._note_reads("transformer_reads", getattr(self, "_tr_stream", None))
+            if self.placements.get("transformer_reads"):  # saved with the job's stages (route_trace)
+                den_row["reads"] = self.placements["transformer_reads"]
         rows = mm.log.stages[first_stage:]
         gib = 1024**3 / 1e9  # stage rows are in GiB; Phase 0 reports GB
         peak_res = max((r.get("vram_peak_reserved_gb") or 0 for r in rows), default=0.0) * gib
