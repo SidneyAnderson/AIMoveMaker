@@ -1,0 +1,49 @@
+{
+ "date": "2026-12-16",
+ "gpu": "RTX 5090 32 GB",
+ "vae_gb_bf16": 1.53,
+ "script": "phase0/h3_image_vae_decode_bench.py",
+ "tiles": "256 px tiles, 64 px overlap (vendor default)",
+ "runs": [
+  {
+   "mode": "resident",
+   "size": [
+    5472,
+    3072
+   ],
+   "decode_s": 7.3,
+   "peak_alloc_gb": 1.95
+  },
+  {
+   "mode": "pinned",
+   "size": [
+    5472,
+    3072
+   ],
+   "decode_s": 34.0,
+   "peak_alloc_gb": 0.41
+  },
+  {
+   "mode": "stream",
+   "size": [
+    2736,
+    1536
+   ],
+   "decode_s": 63.5,
+   "peak_alloc_gb": 0.11,
+   "note": "a quarter of the area; the full size is about four times as many tiles"
+  }
+ ],
+ "py_spy_stream": {
+  "samples": 1315,
+  "GroupOffloadingHook.pre_forward": 0.785,
+  "ModuleGroup.onload_": 0.774,
+  "ModuleGroup._pinned_memory_tensors": 0.652,
+  "summary": "the streamed decode spends most of its time re-pinning and copying the VAE weights for every tile"
+ },
+ "in_runtime": {
+  "result": "tr-bf16__te-bf16__harbour_pe_vaegpu.json",
+  "vae_decode": "gpu",
+  "pixels_vs_harbour_pe_parallel": "identical at 5472x3072"
+ }
+}
