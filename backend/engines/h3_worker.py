@@ -190,7 +190,7 @@ class H3Worker:
         self._progress(3, f"loading H3 {ckpts.partition}")
         try:
             self.metrics["load_s"] = round(rt.load(), 1)
-        except Exception:
+        except BaseException:  # also a cancel (JobCancelled) during the load
             rt.unload()  # a failed load must not leave half a model on the card
             raise
         self.metrics["warm"] = False
@@ -207,7 +207,7 @@ class H3Worker:
         try:
             out = rt.render(prompt, frames=frames, width=width, height=height, steps=steps, seed=seed,
                             first_frame=first, last_frame=last, references=refs)
-        except Exception:
+        except BaseException:  # also a cancel (JobCancelled), which can stop it between a block's load and offload
             if _WARM["rt"] is rt:
                 unload_warm()  # do not keep a runtime whose render failed (it may hold stale buffers)
             else:

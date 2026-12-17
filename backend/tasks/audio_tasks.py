@@ -77,14 +77,22 @@ def _run(session: Session, job_id: str, body: Callable[..., dict], publish) -> d
     from backend.models.job import Job
 
     job = session.get(Job, job_id)
+    if job.status == "cancelled":
+        return {"status": "cancelled"}  # cancelled while it waited in the queue: do not start it
     job.status, job.started_at, job.progress_pct = "running", _now(), 0
     session.commit()
-    from backend.services.job_progress import job_progress
+    from backend.services.job_progress import JobCancelled, job_progress
 
     with job_progress(job_id) as reporter:
-        reporter.stage_update("starting", pct=0)
         try:
+            reporter.stage_update("starting", pct=0)
             trace = body(job)
+        except JobCancelled:
+            # The row already says cancelled (the user did it): leave it so and keep nothing.
+            session.rollback()
+            reporter.finish("cancelled")
+            logger.info(f"Audio job {job_id} was cancelled; it stopped at its next progress report")
+            return {"status": "cancelled"}
         except RoutingError as exc:
             reporter.finish("failed")
             return _fail(session, job, exc.error_code, exc.message)

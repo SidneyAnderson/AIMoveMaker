@@ -178,3 +178,61 @@ def test_migration_adds_progress_columns(tmp_path):
     with sqlite3.connect(db_path) as conn:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
     assert not ({"progress_stage", "last_progress_at"} & cols)
+
+
+def _cancellable(sink, flag, clock=None):
+    writes, published = sink
+    return jp.JobProgressReporter("job-1", heartbeat_s=0, db_writer=writes.append, publisher=published.append,
+                                  clock=clock or Clock(), is_cancelled=lambda: flag["cancelled"])
+
+
+def test_a_cancelled_job_stops_at_its_next_stage_or_step(sink):
+    """December 17, 2026: cancel only stopped queued jobs; a running render went on to the end."""
+    clock, flag = Clock(), {"cancelled": False}
+    rep = _cancellable(sink, flag, clock)
+    rep.phase("denoising", base=10, span=80, units=6)
+    rep.step(1)
+    flag["cancelled"] = True
+    clock.advance(jp.CANCEL_CHECK_S)
+    with pytest.raises(jp.JobCancelled):
+        rep.step(2)
+    clock.advance(jp.CANCEL_CHECK_S)
+    with pytest.raises(jp.JobCancelled):
+        rep.stage_update("decoding")
+    rep.finish("cancelled")  # finishing never checks
+    assert rep.history[-1]["status"] == "cancelled"
+
+
+def test_the_status_is_read_at_most_once_a_second():
+    clock, reads = Clock(), []
+    rep = jp.JobProgressReporter("job-1", heartbeat_s=0, db_writer=lambda v: None, publisher=lambda p: None,
+                                 clock=clock, is_cancelled=lambda: reads.append(1) or False)
+    for k in range(1, 7):
+        rep.step(k, 6)
+    assert len(reads) == 1
+    clock.advance(jp.CANCEL_CHECK_S)
+    rep.step(6, 6)
+    assert len(reads) == 2
+
+
+def test_a_failed_status_read_is_not_a_cancel(sink):
+    def broken():
+        raise RuntimeError("database is locked")
+
+    writes, published = sink
+    rep = jp.JobProgressReporter("job-1", heartbeat_s=0, db_writer=writes.append, publisher=published.append,
+                                 clock=Clock(), is_cancelled=broken)
+    rep.stage_update("encoding prompt", pct=6)
+    assert rep.stage == "encoding prompt"
+
+
+def test_a_cancel_is_not_swallowed_by_a_broad_except():
+    """The render path has `except Exception` fallbacks (expander, LoRA cleanup); a cancel must pass through them."""
+    def render():
+        try:
+            raise jp.JobCancelled("job-1")
+        except Exception:  # noqa: BLE001
+            return "fell back"
+
+    with pytest.raises(jp.JobCancelled):
+        render()

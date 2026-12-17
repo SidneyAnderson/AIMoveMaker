@@ -62,3 +62,14 @@ except Exception as exc:  # noqa: BLE001 - progress reporting must never stop th
     from loguru import logger as _logger
 
     _logger.warning(f"Could not install job progress heartbeats: {exc}")
+
+# Free the GPU after GPU_IDLE_RELEASE_S with no task in this worker (an idle app must not hold the card).
+try:
+    from backend.config import get_settings as _get_settings
+    from backend.gpu_idle import install_idle_release
+
+    install_idle_release(celery_app, _get_settings().GPU_IDLE_RELEASE_S)
+except Exception as exc:  # noqa: BLE001 - must never stop the worker from starting
+    from loguru import logger as _logger
+
+    _logger.warning(f"Could not install the idle GPU release: {exc}")

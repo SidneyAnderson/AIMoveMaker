@@ -338,10 +338,15 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    dropped and the order is kept on purpose (`phase0/results/precision/stream_order_pin_ab.json`; measure before
    changing it). Each still's job saves its stream read rate as `reads` on the `h3_image_text_encode` and
    `h3_image_denoise_decode` rows of `route_trace.stages`; a transformer rate far below 11 GB/s means host memory
-   pressure squeezed the page cache, as in the slow December 16 run, which was not reproduced. The app's `gpu_h3`
-   worker keeps the H3-Image model on the card (24.75 GB) after a still until the app restarts; a Phase 0 run on the
-   card needs that freed first. The same still through the app after the deploy took 190 s, then 156 s, from submit to
-   done, and kept its 5472x3072 full render.
+   pressure squeezed the page cache, as in the slow December 16 run, which was not reproduced. A GPU worker now
+   frees its loaded models (the warm H3 runtime, H3-Image and the other image models) after `GPU_IDLE_RELEASE_S`
+   with no job (default 300 s; `backend/gpu_idle.py`); before that the H3-Image model held 24.75 GB until the app
+   restarted. Cancel now stops a running job too: the progress reporter reads the job's status at each stage and
+   denoise step (at most once a second) and raises `JobCancelled`, a BaseException so the render path's broad
+   `except Exception` fallbacks pass it on; the task leaves the row `cancelled`, attaches nothing, does not retry,
+   and a shot goes back to its state before the render. `_update_job_status` never overwrites `cancelled`. The
+   same still through the app after the deploy took 190 s, then 156 s, from submit to done, and kept its 5472x3072
+   full render.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 

@@ -19,6 +19,7 @@ from loguru import logger
 from backend.celery_app import celery_app
 from backend.config import get_settings
 from backend.errors import ERROR_CATALOG, get_error_details
+from backend.services.job_progress import JobCancelled
 
 
 PRIORITY_MAP = {"high": 9, "medium": 6, "normal": 5, "low": 2}
@@ -140,7 +141,8 @@ def _update_batch_counters(job_id: str, terminal_status: str) -> None:
 
 
 def _update_job_status(job_id: str, status: str, **extra_fields):
-    """Update job status in database (synchronous, for use in Celery worker)."""
+    """Update job status in database (synchronous, for use in Celery worker). A row the user set to `cancelled`
+    stays cancelled: a task that ends after the cancel cannot mark it running, done or failed."""
     try:
         from sqlalchemy import create_engine, update
         from sqlalchemy.orm import Session
@@ -158,10 +160,14 @@ def _update_job_status(job_id: str, status: str, **extra_fields):
                 values["completed_at"] = datetime.now(timezone.utc)
             values.update(extra_fields)
 
-            session.execute(
-                update(Job).where(Job.id == job_id).values(**values)
-            )
+            stmt = update(Job).where(Job.id == job_id)
+            if status != "cancelled":
+                stmt = stmt.where(Job.status != "cancelled")
+            changed = session.execute(stmt.values(**values)).rowcount
             session.commit()
+            if not changed:
+                logger.info(f"Job {job_id} was not set to {status}: it was cancelled (or is gone)")
+                return
 
             if status in ("done", "failed", "cancelled"):
                 try:
@@ -533,8 +539,14 @@ def image_generation_task(self, job_id: str, params: dict):
     from backend.services.job_progress import job_progress
 
     with job_progress(job_id) as reporter:
-        reporter.stage_update("starting", pct=0)
-        return _image_generation_body(self, job_id, params, reporter)
+        try:
+            reporter.stage_update("starting", pct=0)
+            return _image_generation_body(self, job_id, params, reporter)
+        except JobCancelled:
+            # The row already says cancelled (the user did it): leave it so, keep nothing, do not retry.
+            logger.info(f"Image job {job_id} was cancelled; it stopped at its next progress report")
+            reporter.finish("cancelled")
+            return {"job_id": job_id, "status": "cancelled"}
 
 
 def _image_job_label(params: dict) -> str:
@@ -546,7 +558,7 @@ def _image_job_label(params: dict) -> str:
     return {"t2i": "still", "i2i": "image to image", "inpaint": "inpaint", "outpaint": "outpaint"}.get(mode, mode)
 
 
-class JobCancelledDuringExpansion(Exception):
+class JobCancelledDuringExpansion(JobCancelled):
     """The user cancelled an H3-Image job while its prompt was being expanded: stop instead of rendering."""
 
 

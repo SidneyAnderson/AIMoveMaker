@@ -27,6 +27,18 @@ from loguru import logger
 
 HEARTBEAT_S = 15.0
 DEFAULT_STALE_S = 120
+CANCEL_CHECK_S = 1.0   # a running job reads its own status at most this often, at its progress reports
+
+
+class JobCancelled(BaseException):
+    """The user cancelled this job while it ran (DELETE /api/jobs/{id} set its row to `cancelled`). Raised at the
+    job's next progress report (a stage change or a denoise step), so the render stops there instead of running to
+    the end. A BaseException, like asyncio.CancelledError, so the broad `except Exception` fallbacks on the render
+    path do not swallow it; each task catches it, leaves the row `cancelled` and does not retry."""
+
+    def __init__(self, job_id: str):
+        super().__init__(f"job {job_id} was cancelled")
+        self.job_id = job_id
 
 _current: contextvars.ContextVar["JobProgressReporter | None"] = contextvars.ContextVar("mm_job_progress", default=None)
 _engine_lock = threading.Lock()
@@ -99,8 +111,11 @@ class JobProgressReporter:
     """Reports progress for one job. Thread-safe: step callbacks and the heartbeat thread share it."""
 
     def __init__(self, job_id: str, *, heartbeat_s: float = HEARTBEAT_S, db_writer: Callable[[dict], None] | None = None,
-                 publisher: Callable[[dict], None] | None = None, clock: Callable[[], float] = time.monotonic):
+                 publisher: Callable[[dict], None] | None = None, clock: Callable[[], float] = time.monotonic,
+                 is_cancelled: Callable[[], bool] | None = None):
         self.job_id = job_id
+        self._is_cancelled = is_cancelled or self._read_cancelled
+        self._last_cancel_check: float | None = None
         self.heartbeat_s = heartbeat_s
         self._db_writer = db_writer or self._write_db
         self._publisher = publisher or self._publish_redis
@@ -148,11 +163,38 @@ class JobProgressReporter:
         """Touch last_progress_at without changing the numbers."""
         self._db_writer({"last_progress_at": _now()})
 
+    # --- cancellation -------------------------------------------------------------------------------------------
+    def check_cancelled(self, *, force: bool = False) -> None:
+        """Raise JobCancelled when the job's row says `cancelled`. Reads the row at most every CANCEL_CHECK_S unless
+        `force`. A failed read is not a cancellation."""
+        now = self._clock()
+        if not force and self._last_cancel_check is not None and now - self._last_cancel_check < CANCEL_CHECK_S:
+            return
+        self._last_cancel_check = now
+        try:
+            cancelled = bool(self._is_cancelled())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"could not read the status of job {self.job_id}: {exc}")
+            return
+        if cancelled:
+            raise JobCancelled(self.job_id)
+
+    def _read_cancelled(self) -> bool:
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        from backend.models.job import Job
+
+        with Session(_sync_engine()) as session:
+            return session.execute(select(Job.status).where(Job.id == self.job_id)).scalar() == "cancelled"
+
     # --- reporting ----------------------------------------------------------------------------------------------
     def stage_update(self, stage: str, *, pct: int | None = None, reset_steps: bool = False) -> None:
         """Enter a stage (e.g. 'loading H3', 'encoding prompt', 'saving'). The percent never goes backwards.
 
-        A planned step phase (percent range and take offsets) stays in place unless reset_steps is True."""
+        A planned step phase (percent range and take offsets) stays in place unless reset_steps is True. Raises
+        JobCancelled first if the job was cancelled."""
+        self.check_cancelled()
         with self._lock:
             prefix = self.stage.split(": ")[0] + ": " if self._planned and self.stage and ": " in self.stage else ""
             self.stage = f"{prefix}{stage}" if not stage.startswith(prefix) else stage
@@ -170,7 +212,8 @@ class JobProgressReporter:
         """Start a stepped phase that maps step k of `units` onto [base, base + span] percent.
 
         `unit_offset` / `total_units` let several renders (Seed Hunter takes) share one step counter: the display
-        shows unit_offset + k of total_units."""
+        shows unit_offset + k of total_units. Raises JobCancelled first if the job was cancelled."""
+        self.check_cancelled()
         with self._lock:
             self.stage = stage
             self._base, self._span, self._units = float(base), float(span), units
@@ -187,7 +230,9 @@ class JobProgressReporter:
             self._commit(status="running")
 
     def step(self, k: int, total: int | None = None, *, stage: str | None = None) -> None:
-        """One step of the current phase finished (k is 1-based within the phase)."""
+        """One step of the current phase finished (k is 1-based within the phase). Raises JobCancelled first if the
+        job was cancelled."""
+        self.check_cancelled()
         with self._lock:
             if stage:
                 # Keep a planned phase's prefix ("take 2/3: ", "Safety gate: ") as stage_update does.
