@@ -31,6 +31,9 @@ STOCK_DENOISE_HEADROOM_GB = {"fl2va": 8.5, "ref2va": 9.5}  # MM_H3_ROW_CHUNK=0
 STOCK_DENOISE_HEADROOM_PER_REF_GB = 2.6
 DENOISE_OOM_RETRIES = 2
 DENOISE_RETRY_STREAM_GB = 6.0
+# The video VAE (5.57 GB in bf16) on the card for its decode: 7.14 GB peak for a 121-frame shot at 1344x768
+# (December 16, 2026), 1.57 GB above the weights. Planned at about twice that; longer shots need more.
+VIDEO_VAE_CALL_HEADROOM_GB = 3.0
 # Placement aims under the C6-07 pass line (VRAM_PASS_LINE_GB of torch-reserved memory), minus a small margin for
 # allocator fragmentation, not merely under the free memory of the card.
 LINE_MARGIN_GIB = 0.2
@@ -187,6 +190,67 @@ def plan_file_reads(tensors, index: dict | None = None):
 
 READ_CHUNK = 64 << 20
 READ_THREADS = 8   # December 15, 2026, cold shard on the owner's PC: one buffered stream 0.93 GB/s, eight 3.97 GB/s
+
+
+# Both H3 VAEs decode in 256-pixel tiles (the video VAE also in time chunks) and wait between calls in pinned RAM
+# behind leaf-level offload hooks, which is also how the modular pipeline finds its execution device. Streamed with
+# low_cpu_mem_usage=True they re-pinned and copied all their weights for every tile (December 16, 2026: a 16 MP still
+# spent about 250 s decoding on the CPU). Each decode or encode call now runs with the VAE on the card when there is
+# room, else streamed from pinned RAM.
+def vae_card_need_gb(vae, headroom_gb: float) -> float:
+    return sum(p.numel() * p.element_size() for p in vae.parameters()) / 1024**3 + headroom_gb
+
+
+def install_resident_vae_calls(vae, *, device, free_gb, remove_offload, apply_offload, record=None,
+                               headroom_gb: float = 1.5) -> None:
+    """Wrap vae.decode and vae.encode: when free_gb() covers the VAE plus its activations, drop the offload hooks, run
+    the call with the VAE on `device`, then move it back to RAM and restore the hooks. Otherwise run it streamed."""
+    need = vae_card_need_gb(vae, headroom_gb)
+
+    def wrap(name):
+        streamed = getattr(vae, name)
+
+        def call(*args, **kwargs):
+            if free_gb() < need:
+                if record is not None:
+                    record(name, "streamed")
+                return streamed(*args, **kwargs)
+            remove_offload(vae)
+            try:
+                vae.to(device)
+                if record is not None:
+                    record(name, "resident")
+                return streamed(*args, **kwargs)
+            finally:
+                vae.to("cpu")
+                apply_offload(vae)
+
+        setattr(vae, name, call)
+
+    for name in ("decode", "encode"):
+        if callable(getattr(vae, name, None)):
+            wrap(name)
+
+
+def place_vae_per_call(vae, *, headroom_gb: float, record=None) -> None:
+    """Pinned-RAM leaf offload between calls, the VAE on the card for each decode or encode call when it fits."""
+    import torch
+    from diffusers.hooks import HookRegistry, apply_group_offloading
+
+    def offload(m):
+        apply_group_offloading(m, onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
+                               offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=False)
+
+    def remove_offload(m):
+        registry = HookRegistry.check_if_exists_or_initialize(m)
+        for hook in ("group_offloading", "layer_execution_tracker", "lazy_prefetch_group_offloading"):
+            registry.remove_hook(hook, recurse=True)
+
+    offload(vae)
+    install_resident_vae_calls(vae, device=torch.device("cuda"),
+                               free_gb=lambda: torch.cuda.mem_get_info()[0] / 1024**3,
+                               remove_offload=remove_offload, apply_offload=offload, record=record,
+                               headroom_gb=headroom_gb)
 
 
 def _fd(path: str, fds: dict) -> int:
@@ -847,11 +911,13 @@ class H3Runtime:
         self.lora_names: list[str] = []
         self.loaded_text_encoder = False
 
+    def _record_vae(self, name: str, how: str) -> None:
+        self.vae_placement[name] = "gpu" if how == "resident" else "streamed from pinned RAM"
+
     # --- load -------------------------------------------------------------------------------------------------
     def load(self, workflow: str | None = None) -> float:
         import torch
         from diffusers import ModularPipeline
-        from diffusers.hooks import apply_group_offloading
 
         t0 = time.time()
         c = self.ckpts
@@ -864,14 +930,13 @@ class H3Runtime:
         pipe.load_components(names=names, dtype=torch.bfloat16)
         # v1.6 C16: neither the text encoder nor the transformer is loaded here. render() stages them: text encoder
         # (encode, free), then the transformer from its mmap'd checkpoint. They are never resident together.
-        offload = dict(onload_device=torch.device("cuda"), offload_device=torch.device("cpu"),
-                       offload_type="leaf_level", use_stream=True, low_cpu_mem_usage=True)
+        self.vae_placement: dict = {}
         for name in pipe.component_names:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
             if name == "vae":
-                apply_group_offloading(module, **offload)
+                place_vae_per_call(module, headroom_gb=VIDEO_VAE_CALL_HEADROOM_GB, record=self._record_vae)
             else:  # transformer partition, audio_vae
                 module.to("cuda")
         self.pipe = pipe
@@ -1148,6 +1213,9 @@ class H3Runtime:
                 extra += DENOISE_RETRY_STREAM_GB
                 self._reload_transformer(den_headroom, extra_stream_gb=extra)
             den_row["placement"] = self.tr_placement
+            if "decode" in self.vae_placement:
+                den_row["vae_decode"] = self.vae_placement["decode"]
+                notes.append(f"VAE decode: {self.vae_placement['decode']}")
         finally:
             den_stage.__exit__(None, None, None)
         peak_res = max(peak_res, torch.cuda.max_memory_reserved())

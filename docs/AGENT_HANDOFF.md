@@ -314,8 +314,10 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    300 s on the CPU: the VAE decodes in 256-pixel tiles (about 460 at 16 MP) and, streamed leaf by leaf with
    `low_cpu_mem_usage=True`, re-pinned and copied its weights for every tile. It now moves onto the card for each
    decode or encode call when there is room (7.3 s for the decode alone, 1.95 GB peak; `phase0/results/precision/
-   vae_decode/results.json`) and streams from pinned RAM otherwise (34 s). The H3 video VAE uses the old setting
-   and has not been measured. The expander's first start compiles FlashInfer's FP4 kernels once per `.venvs/pe`;
+   vae_decode/results.json`) and streams from pinned RAM otherwise (34 s). The H3 video VAE (5.57 GB) uses the
+   same placement: a 121-frame FL2VA turbo4 shot at 1344x768 rendered in 198 s instead of 294 s with identical
+   frames. It streamed from pinned RAM, since the loaded transformer leaves too little room for the resident VAE
+   (12.1 s resident against 40.5 s pinned, decode alone); pinning adds about 13 s to the pipeline load. The expander's first start compiles FlashInfer's FP4 kernels once per `.venvs/pe`;
    `H3_IMAGE_PE_BUILD_JOBS` caps that build (16 parallel compilers filled 50 GB of RAM and 47 GB of swap).
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.

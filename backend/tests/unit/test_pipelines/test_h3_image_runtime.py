@@ -298,3 +298,18 @@ def test_the_vae_goes_back_to_ram_with_its_hooks_after_a_failed_call():
     with pytest.raises(RuntimeError):
         vae.decode("z")
     assert log == ["hooks off", "to:cuda", "decode failed on cuda", "to:cpu", "hooks on"]
+
+
+def test_the_video_vae_needs_more_room_than_the_image_vae():
+    """The H3 video VAE (5.57 GB) peaked 1.57 GB above its weights for a 121-frame shot; it plans 3 GB of headroom."""
+    from backend.engines import h3_runtime
+
+    assert h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB >= 2 * 1.57 / 1.0737   # twice the measured GB, in GiB
+    log, placed = [], []
+    vae = _FakeVae(log)                                          # 1 GiB of weights
+    h3_runtime.install_resident_vae_calls(
+        vae, device="cuda", free_gb=lambda: 1.0 + h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB - 0.1,
+        remove_offload=lambda m: log.append("hooks off"), apply_offload=lambda m: log.append("hooks on"),
+        record=lambda name, how: placed.append((name, how)), headroom_gb=h3_runtime.VIDEO_VAE_CALL_HEADROOM_GB)
+    vae.decode("z")
+    assert placed == [("decode", "streamed")] and log == ["decode on cpu"]
