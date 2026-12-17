@@ -322,6 +322,12 @@ e. ~~**MiniMax-H3-Image measurement**~~ Done December 11 (PR #54, deployed Decem
    held up. Larger VAE tiles were tried and rejected: 384 px and up decode 3 to 30 times faster but print a grid
    pattern over the whole picture with both VAEs, so the vendor's 256 px tiles stay (`phase0/h3_vae_tile_bench.py`). The expander's first start compiles FlashInfer's FP4 kernels once per `.venvs/pe`;
    `H3_IMAGE_PE_BUILD_JOBS` caps that build (16 parallel compilers filled 50 GB of RAM and 47 GB of swap).
+   December 17: O_DIRECT for the streamed layers was tried and rejected. On a cold 16 MP still the page cache holds
+   most of the 43 GB streamed tail, so the denoise steps read it at 11 GB/s buffered against 3.9 GB/s direct (render
+   163 s against 207 s, identical pixels; `phase0/results/precision/stream_direct_ab.json`). That still took 181 s
+   from start to finish with the VAE fixes. Each render now notes its stream read rate in its placements
+   (`text_encoder_reads`, `transformer_reads`); a rate far below 11 GB/s means host memory pressure squeezed the
+   page cache, as in the slow December 16 run, which was not reproduced.
 f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #50) stays, but no live Hugging Face
    LoRA import is planned.
 

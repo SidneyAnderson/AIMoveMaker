@@ -190,6 +190,11 @@ def plan_file_reads(tensors, index: dict | None = None):
 
 READ_CHUNK = 64 << 20
 READ_THREADS = 8   # December 15, 2026, cold shard on the owner's PC: one buffered stream 0.93 GB/s, eight 3.97 GB/s
+# Streamed layers stay buffered. December 17, 2026, the cold 16 MP harbour still: buffered, the page cache held most
+# of the 43 GB streamed tail and the 519.5 GB of denoise-step reads ran at 10.99 GB/s (render 163 s); with O_DIRECT
+# every step went back to the disk at 3.88 GB/s (render 207 s), with identical pixels. The page cache filled to
+# 45 GB either way (the text encoder and resident layers go through it). See phase0/results/precision/
+# stream_direct_ab.json.
 
 
 # Both H3 VAEs decode in 256-pixel tiles (the video VAE also in time chunks) and wait between calls behind leaf-level
@@ -382,6 +387,18 @@ def read_spans(reads, buf_np, fds: dict, pool=None) -> None:
         return
     for future in [pool.submit(_pread_into, *job) for job in jobs]:
         future.result()
+
+
+def stream_read_note(streamer) -> str | None:
+    """'<GB> GB read in <s> s, <GB/s>' for a streamer whose layers came from their shards; None otherwise. A cold
+    16 MP still reads its streamed transformer blocks at about 11 GB/s once the page cache holds them; far less
+    means the cache was squeezed out (host memory pressure). Call it before streamer.release()."""
+    files = getattr(streamer, "files", None)
+    if files is None or not files.read_bytes:
+        return None
+    gb = files.read_bytes / 1024**3
+    rate = f", {gb / files.read_s:.2f} GB/s" if files.read_s else ""
+    return f"{gb:.1f} GB read in {files.read_s:.1f} s{rate}"
 
 
 def component_bf16_gb(model_dir: str, subfolder: str) -> float:

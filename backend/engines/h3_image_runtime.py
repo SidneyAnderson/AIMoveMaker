@@ -40,6 +40,7 @@ from backend.engines.h3_runtime import (
     install_resident_vae_calls,  # noqa: F401  (re-exported for the tests)
     load_modelopt_component,
     place_vae_per_call,
+    stream_read_note,
     text_encoder_layers_needed,
     usable_vram_gb,
 )
@@ -288,7 +289,13 @@ class H3ImageRuntime:
         """The text encoder's streamed layers: its pinned buffers, reader thread and shard handles."""
         streamer, self._te_stream = getattr(self, "_te_stream", None), None
         if streamer is not None:
+            self._note_reads("text_encoder_reads", streamer)
             streamer.release()
+
+    def _note_reads(self, key: str, streamer) -> None:
+        note = stream_read_note(streamer)
+        if note and isinstance(getattr(self, "placements", None), dict):
+            self.placements[key] = note
 
     def _sub_pipeline(self, keep, workflow: str):
         """The blocks of one workflow (`text2image` or `image_conditioned`), flattened, keeping the names `keep`
@@ -356,6 +363,7 @@ class H3ImageRuntime:
             images = rest(**rest_kwargs, generator=torch.Generator("cpu").manual_seed(int(seed)), output="images")
             torch.cuda.synchronize()
             del rest
+        self._note_reads("transformer_reads", getattr(self, "_tr_stream", None))
         rows = mm.log.stages[first_stage:]
         gib = 1024**3 / 1e9  # stage rows are in GiB; Phase 0 reports GB
         peak_res = max((r.get("vram_peak_reserved_gb") or 0 for r in rows), default=0.0) * gib
