@@ -22,8 +22,7 @@
   "pixels": "identical",
   "files": [
    "tr-bf16__te-bf16__harbour_pe_direct0.json (buffered)",
-   "tr-bf16__te-bf16__harbour_pe_direct1.json (direct)",
-   "stream_direct_ab.log"
+   "tr-bf16__te-bf16__harbour_pe_direct1.json (direct)"
   ]
  },
  "read_bench": {
