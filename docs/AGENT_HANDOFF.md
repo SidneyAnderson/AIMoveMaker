@@ -380,7 +380,8 @@ f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #
   (H3 native, lay my audio on top, sync the shot to my audio). Syncing (`latent_lock`) was tried on the card on
   December 17 with a Kokoro voice-over and a close-up portrait: the audio drives the mouth (the prompt words and
   the seed change little), with a moderate fit, not dubbing grade. Sid made sync with no words in the prompt the
-  baseline for voice-over shots.
+  baseline for voice-over shots, and after comparing all three bases the same evening made turbo8 the default
+  base for new movies and for voice-over shots (v1.6 C17-06): close to the quality look at under half its time.
 - December 17: the first quality-base video renders. One came out all black and was saved as done; the next ran at
   330 s per step instead of 39. Cause of the slowdown: under WSL `torch.cuda.mem_get_info` does not see VRAM held
   by Windows programs (JARVIS about 4.3 GB, the desktop compositor about 3.2 GB), so the planner over-committed

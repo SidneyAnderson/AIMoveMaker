@@ -104,8 +104,8 @@ export const CORE_VIDEO_MODEL_LABELS: Record<string, string> = { minimax_h3: 'Mi
 
 // v1.5 B5-03: the three base variants a movie picks at setup.
 export const H3_BASE_VARIANTS = [
-  { value: 'turbo4', label: '4-step turbo', hint: 'Fastest. Default.' },
-  { value: 'turbo8', label: '8-step turbo', hint: 'Faster than quality, more detail than 4-step.' },
+  { value: 'turbo8', label: '8-step turbo', hint: 'Default. Close to quality at under half its time.' },
+  { value: 'turbo4', label: '4-step turbo', hint: 'Fastest. A harder, glossier look.' },
   { value: 'quality', label: 'Quality (20 steps)', hint: 'No turbo. Slowest.' },
 ]
 

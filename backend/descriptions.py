@@ -145,8 +145,8 @@ def generic_description(*, kind: str, row) -> str:
 # ---------------------------------------------------------------------------
 
 _H3_VARIANT = {
-    "turbo4": "its fastest base: 4 denoising steps, the default for new movies",
-    "turbo8": "the 8-step turbo base: slower than 4-step with more detail",
+    "turbo4": "its fastest base: 4 denoising steps",
+    "turbo8": "the 8-step turbo base, the default for new movies: close to the quality base at under half its time",
     "quality": "the quality base: 20 steps, no turbo, the slowest",
 }
 _H3_FL2VA = ("MiniMax H3 video model, first/last-frame partition (FL2VA), {variant}. Renders a clip with its own audio "

@@ -93,7 +93,7 @@ async def test_job_routing_and_redaction(client, db_session, h3_profile, tmp_pat
     job = resp.json()
     assert job["celery_queue"] == "gpu_h3" and job["core_operation"] == "keep_consistent"
     assert job["route_trace"]["native"] is True and job["route_trace"]["partition"] == "ref2va"  # gate passed
-    assert job["route_trace"]["base_variant"] == "turbo4"
+    assert job["route_trace"]["base_variant"] == "turbo8"  # v1.6 C17-06 default
     sent = dispatched[-1]
     assert (sent["task"], sent["queue"], sent["args"][1], sent["args"][2]) == (
         "h3.run_core_operation", "gpu_h3", "minimax_h3", "keep_consistent")

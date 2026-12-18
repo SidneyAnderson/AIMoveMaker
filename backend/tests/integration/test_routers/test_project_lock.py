@@ -53,7 +53,7 @@ async def test_create_h3_project_defaults(client, db_session, h3_profile):
     body = resp.json()
     assert body["core_video_model"] == "minimax_h3"
     assert body["workflow_profile_key"] == "h3_default"
-    assert body["h3_base_variant"] == "turbo4"  # v1.5 B10
+    assert body["h3_base_variant"] == "turbo8"  # v1.5 B10; default turbo8 since v1.6 C17-06
     # v1.6 C6: the default canvas is the trained 1344x768. It is offered and not VRAM-verified.
     assert (body["fps"], body["resolution_w"], body["resolution_h"]) == (24, 1344, 768)
 
@@ -103,7 +103,7 @@ async def test_legacy_project_assign_once(client, db_session, h3_profile):
     body = {"core_video_model": "minimax_h3", "workflow_profile_id": h3_profile.id}
     resp = await client.post(f"/api/projects/{legacy.id}/assign-core-model", json=body)
     assert resp.status_code == 200 and resp.json()["core_video_model"] == "minimax_h3"
-    assert resp.json()["h3_base_variant"] == "turbo4"
+    assert resp.json()["h3_base_variant"] == "turbo8"
     resp = await client.post(f"/api/projects/{legacy.id}/assign-core-model", json=body)
     assert resp.status_code == 409 and _err(resp) == "core_model_immutable"
 
