@@ -209,7 +209,7 @@ async def test_burst_job_end_to_end(client, db_session, test_engine, h3_profile,
     # configs come from Hugging Face on the instance, without the bf16 transformer and text-encoder weights.
     pushed = [a[-2] for a in inst.rsync_args if "@" not in a[-2]]
     ckpts = [p for p in pushed if p.endswith("modelopt_nvfp4.pth")]
-    assert len(ckpts) == 2 and any("transformer-modelopt-nvfp4-turbo4" in p for p in ckpts)
+    assert len(ckpts) == 2 and any("transformer-modelopt-nvfp4-turbo8" in p for p in ckpts)  # default base
     assert not any("MiniMax-H3" in p and not p.endswith(".pth") for p in pushed)
     hf = next(c for c in inst.commands if "hf download" in c)
     assert hf.startswith("export PATH=/venv/main/bin:$PATH && ")  # non-interactive SSH needs the image's PATH

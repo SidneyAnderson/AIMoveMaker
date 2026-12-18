@@ -31,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.config import get_settings
-from backend.core_video import H3_MAX_USER_LORAS, H3_VARIANT_DEFAULT_STEPS
+from backend.core_video import H3_DEFAULT_BASE_VARIANT, H3_MAX_USER_LORAS, H3_VARIANT_DEFAULT_STEPS
 from backend.engines import media
 from backend.engines.h3_runtime import H3Checkpoints
 from backend.pipelines.adapters.base import (
@@ -211,7 +211,7 @@ class H3Worker:
         rt = self.runtime(self.checkpoints(trace.base_variant, trace.partition))
         rt.set_loras(self.loras(request))
         width, height = request.width or DEFAULT_SIZE[0], request.height or DEFAULT_SIZE[1]
-        steps = request.steps or trace.steps or H3_VARIANT_DEFAULT_STEPS.get(trace.base_variant or "turbo4", 4)
+        steps = request.steps or trace.steps or H3_VARIANT_DEFAULT_STEPS[trace.base_variant or H3_DEFAULT_BASE_VARIANT]
         try:
             out = rt.render(prompt, frames=frames, width=width, height=height, steps=steps, seed=seed,
                             first_frame=first, last_frame=last, references=refs)

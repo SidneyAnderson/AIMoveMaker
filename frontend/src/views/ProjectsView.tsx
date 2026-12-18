@@ -31,7 +31,7 @@ export default function ProjectsView() {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [profileId, setProfileId] = useState('')
-  const [variant, setVariant] = useState('turbo4')
+  const [variant, setVariant] = useState('turbo8')
   const [resolution, setResolution] = useState('')
 
   const { data, isLoading } = useQuery({
@@ -101,7 +101,7 @@ export default function ProjectsView() {
         title: `${project.title} (copy)`,
         core_video_model: CORE_VIDEO_MODEL,
         workflow_profile_id: project.workflow_profile_id || profileId,
-        h3_base_variant: project.h3_base_variant || 'turbo4',
+        h3_base_variant: project.h3_base_variant || 'turbo8',
       }),
     onSuccess: () => {
       refresh()

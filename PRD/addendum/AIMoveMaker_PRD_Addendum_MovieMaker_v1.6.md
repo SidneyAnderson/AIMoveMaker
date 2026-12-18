@@ -371,6 +371,8 @@ C17-04. Import of ComfyUI H3 sources (owner, December 7, 2026: the importer must
 
 C17-05. Default folders inside the clone (owner, December 8, 2026; pull request #41). A fresh install keeps models, the library and storage in folders inside the clone (`models/...`, `storage/...`). A relative path in `.env` resolves against the clone root; an absolute path is used as written, so an existing install keeps its own folders.
 
+C17-06. turbo8 is the default H3 base (owner, December 17, 2026: "Make turbo8 the baseline for voice-over shots and use it over turbo 4 in general"). New projects, clones without a base and any request without one use `turbo8` (8 steps, 7 transformer passes). This amends the `turbo4` default of v1.5 B2-02 and its table in B5-03; `turbo4` stays a choice for speed, and an existing project keeps the base it has. Measured the same day on the RTX 5090: Ref2VA shots synced to a 5.85 s voice-over (`latent_lock`, 141 frames at 1344x768, seeds 4242 and 90517) took 6.1 to 7.0 min on turbo8, about 6 on turbo4 and 13.8 to 14.4 on quality. The mouth moved almost as it did on the quality base (frame-by-frame similarity 0.89 and 0.97) and the picture came close to it, while turbo4 looked harder and glossier. The fit of the mouth to the voice was the same on all three bases. For voice-over shots the baseline is `latent_lock` with no spoken words in the prompt, on turbo8.
+
 Acceptance criteria:
 
 - GIVEN a shot naming three Characters with portraits and the default settings WHEN it is rendered THEN it routes Ref2VA with four pictures.
@@ -378,6 +380,7 @@ Acceptance criteria:
 - GIVEN a shot naming seven Characters and a group still WHEN it is rendered THEN it routes FL2VA from the group still AND every character is listed in `route_trace`.
 - GIVEN a ComfyUI int8 ConvRot H3 LoRA WHEN it is imported THEN it is converted, passes the safety gate and is registered, AND the original file is kept.
 - GIVEN a pruned ComfyUI H3 checkpoint WHEN it is imported THEN the import fails with `conversion_failed` and a reason.
+- GIVEN a new project created without a base variant WHEN it is saved THEN `h3_base_variant` is `turbo8` AND its shots render with 8 steps.
 
 # Section C18: Hugging Face Import (as built December 9, 2026)
 

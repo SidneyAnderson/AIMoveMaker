@@ -10,7 +10,7 @@ class ProjectCreate(BaseModel):
     # v1.4 A12.2: required. Optional here so the service can answer with error_code core_model_required.
     core_video_model: str | None = None
     workflow_profile_id: str | None = None
-    h3_base_variant: str | None = None  # v1.5 B2-02, default turbo4
+    h3_base_variant: str | None = None  # v1.5 B2-02; default turbo8 since v1.6 C17-06
     # Default to the profile's first verified resolution and fps when omitted.
     fps: int | None = None
     resolution_w: int | None = None

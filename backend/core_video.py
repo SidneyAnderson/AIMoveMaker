@@ -9,7 +9,10 @@ CORE_VIDEO_MODELS: tuple[str, ...] = ("minimax_h3",)
 
 # v1.5 B2-02 / B5-03: converted base checkpoint pair a project uses (turbo LoRA merged before quantizing).
 H3_BASE_VARIANTS: tuple[str, ...] = ("turbo4", "turbo8", "quality")
-H3_DEFAULT_BASE_VARIANT = "turbo4"
+# turbo8 is the default (owner, December 17, 2026, v1.6 C17-06): in same-seed Ref2VA voice-over renders its picture and
+# mouth motion came close to the quality base (mouth motion 0.89 and 0.97 alike) at under half the time (6 to 7 min
+# against 14 for 141 frames at 1344x768), while turbo4 looked harder and glossier. turbo4 stays a choice for speed.
+H3_DEFAULT_BASE_VARIANT = "turbo8"
 # num_inference_steps per base. MiniMaxH3Scheduler.set_timesteps(n) builds n sigma points including the terminal 0, so
 # a render makes n - 1 transformer passes. turbo4 runs 5 (4 passes): the owner picked it on December 13, 2026 after a
 # same-seed A/B against 4 (3 passes), where 3 passes doubled a bottle in FL2VA and let Ref2VA faces drift; it costs

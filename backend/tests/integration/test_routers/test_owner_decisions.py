@@ -24,7 +24,7 @@ async def test_continuation_chooses_turbo_or_quality(client, db_session, test_en
 
     turbo = (await client.post(url, json={})).json()
     job = (await db_session.execute(select(Job).where(Job.id == turbo["job"]["id"]))).scalar_one()
-    assert (job.route_trace["base_variant"], job.route_trace["steps"]) == ("turbo4", 5)  # 4 passes (Dec 13)
+    assert (job.route_trace["base_variant"], job.route_trace["steps"]) == ("turbo8", 8)  # the default base (v1.6 C17-06)
 
     quality = (await client.post(url, json={"quality_base": True})).json()
     assert dispatched[-1]["args"][3]["options"]["continue_quality_base"] is True
