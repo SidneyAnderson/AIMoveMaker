@@ -377,8 +377,18 @@ f. **LoRAs come from CivitAI** (Sid, December 11). The Hugging Face import (PR #
   Edits never overlap clips on one track. `frontend/src/components/timeline/timelineEdit.ts` holds the rules; the
   server checks the same ones (`timeline_service._check_placement`, `split_clip`). The same PR fixed a WebSocket
   reconnect loop in `useWebSocket` that opened sockets until Chrome refused more. The shot panel gained a Sound row
-  (H3 native, lay my audio on top, sync the shot to my audio); syncing (`latent_lock`) has not been tried on the
-  card, so no one knows yet how well the picture follows the audio.
+  (H3 native, lay my audio on top, sync the shot to my audio). Syncing (`latent_lock`) was tried on the card on
+  December 17 with a Kokoro voice-over and a close-up portrait: the audio drives the mouth (the prompt words and
+  the seed change little), with a moderate fit, not dubbing grade. Sid made sync with no words in the prompt the
+  baseline for voice-over shots.
+- December 17: the first quality-base video renders. One came out all black and was saved as done; the next ran at
+  330 s per step instead of 39. Cause of the slowdown: under WSL `torch.cuda.mem_get_info` does not see VRAM held
+  by Windows programs (JARVIS about 4.3 GB, the desktop compositor about 3.2 GB), so the planner over-committed
+  the card and Windows paged it. `model_manager.free_vram_bytes` now also reads NVML. The black render was not
+  reproduced: three diagnostic runs of the same shot (new planner, old planner, old planner with pinned streaming)
+  were finite at every block of every step and decoded cleanly, bit for bit alike. The render now fails with
+  `render_invalid` at the first NaN or inf (transformer prediction per step, VAE decode, audio), naming the stage,
+  so a recurrence says where it starts.
 - Image edit research (December 11, `PRD/results/Image_Edit_Options_2026-12-11.md`): Ideogram 4.6 dev is not
   adopted; Krea 2 stays the Route A target, still blocked on Diffusers PR #14370; H3-Image is a candidate identity
   route once measured.

@@ -105,6 +105,14 @@ def isolated_deployment_settings(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_real_card_reading(monkeypatch):
+    """The CI runner has the real GPU: keep NVML's whole-card free VRAM out of tests that fake torch's."""
+    from backend import model_manager
+
+    monkeypatch.setattr(model_manager, "card_free_bytes", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def dispatched(monkeypatch):
     """Record Celery dispatches instead of needing Redis. Tests that need the real path restore REAL_DISPATCH."""
     global REAL_DISPATCH

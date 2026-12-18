@@ -62,15 +62,46 @@ def available_ram_bytes() -> int:
     return _meminfo_available()
 
 
+def card_free_bytes() -> int | None:
+    """Free memory on GPU 0 as the driver sees it for the whole card (NVML, or nvidia-smi). None when unavailable.
+
+    Under WSL 2, torch.cuda.mem_get_info does not count what Windows programs hold. On December 17, 2026 it reported
+    28.9 GB free while JARVIS (4.3 GB) and the desktop compositor (3.2 GB) held about 8 GB, so a quality-base render
+    planned for more VRAM than there was; Windows then paged part of it to system memory and each denoise step took
+    about 330 s instead of 39 s. NVML reports the card total from inside WSL too."""
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+        try:
+            info = pynvml.nvmlDeviceGetMemoryInfo(pynvml.nvmlDeviceGetHandleByIndex(0))
+            return int(info.free)
+        finally:
+            pynvml.nvmlShutdown()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import subprocess
+
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10, check=False).stdout
+        return int(float(out.strip().splitlines()[0])) * 1024**2
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def free_vram_bytes() -> int:
+    """VRAM free for this process: the smaller of torch's view and the whole card's (see card_free_bytes)."""
     try:
         import torch
 
         if not torch.cuda.is_available():
             return 0
-        return int(torch.cuda.mem_get_info()[0])
+        free = int(torch.cuda.mem_get_info()[0])
     except Exception:  # noqa: BLE001
         return 0
+    card = card_free_bytes()
+    return min(free, card) if card is not None else free
 
 
 def budget_fraction() -> float:
