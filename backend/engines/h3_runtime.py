@@ -21,6 +21,45 @@ from pathlib import Path
 from typing import Any
 
 WORKFLOW_FOR_PARTITION = {"fl2va": "t2va", "ref2va": "ref2va"}
+
+
+class RenderNotFinite(RuntimeError):
+    """The model returned NaN or inf. Saving would write a black video (NaN casts to 0) and report it as done, which
+    is what a quality-base render did on December 17, 2026. The job fails instead, at the first bad step."""
+    error_code = "render_invalid"
+
+
+def _first_tensor(value):
+    if hasattr(value, "sample"):
+        value = value.sample
+    if isinstance(value, (tuple, list)) and value:
+        value = value[0]
+    return value
+
+
+def check_finite(value, where: str) -> None:
+    """Raise RenderNotFinite when `value` (a tensor, a tuple of them, or a decoder output) holds NaN or inf."""
+    import torch
+
+    items = value if isinstance(value, (tuple, list)) else (value,)
+    for i, t in enumerate(items):
+        t = _first_tensor(t) if not torch.is_tensor(t) else t
+        if torch.is_tensor(t) and t.is_floating_point() and not bool(torch.isfinite(t).all()):
+            bad = int((~torch.isfinite(t)).sum())
+            raise RenderNotFinite(f"render_invalid: {where}{f' (output {i})' if len(items) > 1 else ''} holds "
+                                  f"{bad:,} NaN or inf values of {t.numel():,}; nothing was saved")
+
+
+def guard_denoise_steps(transformer):
+    """Check the transformer's video and audio predictions after every denoise step. Returns the hook handle."""
+    step = {"n": 0}
+
+    def hook(module, args, out):
+        step["n"] += 1
+        check_finite(out[:2] if isinstance(out, (tuple, list)) else out,
+                     f"the H3 transformer prediction at denoise step {step['n']}")
+    return transformer.register_forward_hook(hook)
+
 # v1.6 C16-07: denoise activation headroom, from the December 6-7, 2026 MesaAI measurements at 1344x768x124 turbo4,
 # scaled by pixels x frames. Each 2048-pixel Ref2VA reference adds about 14k tokens to the packed sequence (4 references:
 # 95,249 tokens). With row chunking (C16-09) a 4-reference forward peaked 8.8 GiB over the placed weights (stock blocks:
@@ -223,7 +262,7 @@ def install_resident_vae_calls(vae, *, free_gb, remove_offload, apply_offload, t
     def wrap(name):
         streamed = getattr(vae, name)
 
-        def call(*args, **kwargs):
+        def run(*args, **kwargs):
             if ready is not None:
                 ready()
             if free_gb() < need:
@@ -241,6 +280,12 @@ def install_resident_vae_calls(vae, *, free_gb, remove_offload, apply_offload, t
                 if restore is not None:
                     restore()
                 apply_offload(vae)
+
+        def call(*args, **kwargs):
+            out = run(*args, **kwargs)
+            if name == "decode":
+                check_finite(out, "the video VAE decode")
+            return out
 
         setattr(vae, name, call)
 
@@ -349,7 +394,9 @@ def place_vae_per_call(vae, *, headroom_gb: float, record=None) -> None:
                 t.data = r
         return restore
 
-    install_resident_vae_calls(vae, free_gb=lambda: torch.cuda.mem_get_info()[0] / 1024**3,
+    from backend.model_manager import free_vram_bytes
+
+    install_resident_vae_calls(vae, free_gb=lambda: free_vram_bytes() / 1024**3,
                                remove_offload=remove_offload, apply_offload=offload, to_card=to_card,
                                record=record, headroom_gb=headroom_gb, ready=ready)
 
@@ -1315,6 +1362,7 @@ class H3Runtime:
             for attempt in range(DENOISE_OOM_RETRIES + 1):
                 rest, _ = self._sub_pipeline(lambda n: n not in ENCODE_BLOCKS)
                 hook_current_steps(rest)  # per-step progress bar: the H3 modular loop has no callback_on_step_end
+                guard = guard_denoise_steps(self.transformer)
                 oom = None
                 try:
                     res = rest(**rest_kwargs, num_inference_steps=steps,
@@ -1322,9 +1370,11 @@ class H3Runtime:
                                output=["videos", "audio", "sampling_rate"])
                     torch.cuda.synchronize()
                 except RuntimeError as exc:  # torch.OutOfMemoryError, or "CUDA driver error: out of memory"
-                    if "out of memory" not in str(exc).lower():
+                    if isinstance(exc, RenderNotFinite) or "out of memory" not in str(exc).lower():
                         raise
                     oom = str(exc)[:200]
+                finally:
+                    guard.remove()
                 del rest
                 if oom is None:
                     break
@@ -1355,6 +1405,8 @@ class H3Runtime:
         video = videos[0] if isinstance(videos, (list, tuple)) and videos and isinstance(
             videos[0], (list, tuple)) else videos
         audio = res.get("audio")
+        if audio is not None:
+            check_finite(audio, "the audio decode")
         return RenderOutput(frames=video, audio=audio[0].float().cpu() if audio is not None else None,
                             sample_rate=int(res["sampling_rate"]) if res.get("sampling_rate") else None,
                             seconds=time.time() - t0, peak_reserved_gb=round(peak_res / 1e9, 2),

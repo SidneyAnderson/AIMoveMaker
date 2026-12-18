@@ -10,6 +10,8 @@ transformers==5.24.1
 accelerate==1.16.0
 peft==0.22.0
 nvidia-modelopt==0.48.0
+# NVML: whole-card free VRAM under WSL 2 (model_manager.card_free_bytes); also a modelopt dependency
+nvidia-ml-py==13.615.71
 safetensors==0.8.0
 sentencepiece==0.2.3
 huggingface-hub==2.5.0

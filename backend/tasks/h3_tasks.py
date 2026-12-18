@@ -111,6 +111,7 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
             logger.info(f"H3 job {job_id}: {pct}% {note}")
 
         out_dir = Path(s.STORAGE_BASE_PATH) / "outputs" / req.project_id / "video" / job_id
+        from backend.engines.h3_runtime import RenderNotFinite
         from backend.model_manager import InsufficientMemory, get_model_manager
 
         stage_log = get_model_manager().start_job()  # v1.6 C16: RAM budget fixed at job start
@@ -120,7 +121,7 @@ def execute_job(session: Session, job_id: str, family: str, operation: str, requ
             result = get_adapter(family).run(parse_core_operation(operation), req, ctx)
         except RoutingError as exc:
             return _fail(session, job, clip, exc.error_code, exc.message)
-        except InsufficientMemory as exc:
+        except (InsufficientMemory, RenderNotFinite) as exc:
             job.route_trace = {**(job.route_trace or {}), "stages": list(stage_log.stages)}
             return _fail(session, job, clip, exc.error_code, str(exc))
         except Exception as exc:  # noqa: BLE001
