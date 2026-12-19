@@ -1008,8 +1008,8 @@ class ImagePipeline:
         model_path: str,
         positive_prompt: str,
         source_image_path: str,
-        expand_direction: str = "right",
-        expand_amount: int = 256,
+        expand_direction: str = "up",
+        expand_amount: int = 192,
         negative_prompt: str = "",
         steps: int = 30,
         cfg_scale: float = 7.0,
@@ -1022,85 +1022,29 @@ class ImagePipeline:
         progress_callback: Callable | None = None,
         **kwargs,
     ) -> ImageGenResult:
-        """Outpainting — extends image beyond original borders."""
-        import torch
-        from PIL import Image
-
-        self._load_pipeline(model_path, "inpaint", precision, use_xformers)
-        self._load_loras(lora_stack or [])
-        try:
-            return self._generate_outpaint_loaded(
-                positive_prompt, source_image_path, expand_direction, expand_amount, negative_prompt,
-                steps, cfg_scale, seed, seed_mode, output_dir, progress_callback)
-        finally:
-            self._unload_adapters()
-
-    def _generate_outpaint_loaded(
-        self, positive_prompt, source_image_path, expand_direction, expand_amount, negative_prompt,
-        steps, cfg_scale, seed, seed_mode, output_dir, progress_callback,
-    ) -> ImageGenResult:
-        import torch
+        """Outpaint as a zoom out (December 19, 2026): the still shrinks inside its own frame, so the result keeps a
+        whitelisted size, and `expand_amount` px of new picture is painted on the named side ("all": every side).
+        The new margin is one full-strength inpaint on the loaded model, with the job's LoRAs."""
         from PIL import Image
 
         source = Image.open(source_image_path).convert("RGB")
-        w, h = source.size
-
-        # Determine new canvas size and paste position
-        directions = {
-            "right": (w + expand_amount, h, 0, 0),
-            "left": (w + expand_amount, h, expand_amount, 0),
-            "down": (w, h + expand_amount, 0, 0),
-            "up": (w, h + expand_amount, 0, expand_amount),
-        }
-        new_w, new_h, paste_x, paste_y = directions.get(
-            expand_direction, (w + expand_amount, h, 0, 0)
-        )
-
-        # Create expanded canvas with source pasted and mask for new region
-        canvas = Image.new("RGB", (new_w, new_h), (0, 0, 0))
-        canvas.paste(source, (paste_x, paste_y))
-
-        mask = Image.new("L", (new_w, new_h), 255)  # White = inpaint region
-        mask_paste = Image.new("L", (w, h), 0)  # Black = keep
-        mask.paste(mask_paste, (paste_x, paste_y))
-
-        actual_seed = _resolve_seed(seed, seed_mode)
-        generator = torch.Generator(device="cuda").manual_seed(actual_seed)
-
-        gen_kwargs: dict[str, Any] = {
-            "prompt": positive_prompt,
-            "negative_prompt": negative_prompt or None,
-            "image": canvas,
-            "mask_image": mask,
-            "num_inference_steps": steps,
-            "guidance_scale": cfg_scale,
-            "generator": generator,
-            "width": new_w,
-            "height": new_h,
-        }
-
-        if progress_callback:
-            def callback_on_step_end(pipe, step_index, timestep, callback_kwargs):
-                progress_callback(step_index + 1, steps)
-                return callback_kwargs
-            gen_kwargs["callback_on_step_end"] = callback_on_step_end
-
-        result = self._pipe(**gen_kwargs)
-        image = result.images[0]
-
+        canvas, mask = outpaint_canvas(source, expand_direction, int(expand_amount))
         os.makedirs(output_dir, exist_ok=True)
-        filename = f"{uuid.uuid4()}.png"
-        output_path = os.path.join(output_dir, filename)
-        image.save(output_path)
-        file_size = os.path.getsize(output_path)
-
-        return ImageGenResult(
-            output_path=output_path,
-            width=new_w,
-            height=new_h,
-            seed_used=actual_seed,
-            file_size_bytes=file_size,
-        )
+        tag = uuid.uuid4().hex
+        canvas_path = os.path.join(output_dir, f"outpaint-canvas-{tag}.png")
+        mask_path = os.path.join(output_dir, f"outpaint-mask-{tag}.png")
+        canvas.save(canvas_path)
+        mask.save(mask_path)
+        try:
+            return self.generate_inpaint(
+                model_path=model_path, positive_prompt=positive_prompt, source_image_path=canvas_path,
+                mask_image_path=mask_path, negative_prompt=negative_prompt, denoise_strength=1.0, steps=steps,
+                cfg_scale=cfg_scale, seed=seed, seed_mode=seed_mode, lora_stack=lora_stack, output_dir=output_dir,
+                precision=precision, use_xformers=use_xformers, progress_callback=progress_callback, **kwargs)
+        finally:
+            for path in (canvas_path, mask_path):
+                if os.path.exists(path):
+                    os.remove(path)
 
     def _set_scheduler(self, scheduler_name: str):
         """Set the scheduler on the pipeline."""
@@ -1185,6 +1129,51 @@ def inpaint_size(size: tuple[int, int], multiple: int = 16) -> tuple[int, int]:
     """The render size for an inpaint: the still's own size, floored to the latent multiple."""
     w, h = size
     return max(multiple, w // multiple * multiple), max(multiple, h // multiple * multiple)
+
+
+OUTPAINT_DIRECTIONS = ("left", "right", "up", "down", "all")
+OUTPAINT_SEAM_PX = 24  # the new margin overlaps the shrunk still by this much, so the seam is repainted
+OUTPAINT_MIN_SCALE = 0.5
+
+
+def outpaint_layout(size: tuple[int, int], direction: str, amount: int) -> dict:
+    """Where the shrunk still goes inside its own frame. amount is the new margin in pixels on the named side; the
+    still is scaled to leave it and centred along the other axis ("all": a margin of amount on every side)."""
+    w, h = size
+    if direction not in OUTPAINT_DIRECTIONS:
+        raise ValueError(f"expand_direction must be one of {list(OUTPAINT_DIRECTIONS)}.")
+    amount = int(amount)
+    if direction in ("up", "down"):
+        scale = (h - amount) / h
+    elif direction in ("left", "right"):
+        scale = (w - amount) / w
+    else:
+        scale = min((h - 2 * amount) / h, (w - 2 * amount) / w)
+    if amount < 16 or scale < OUTPAINT_MIN_SCALE:
+        raise ValueError(f"expand_amount {amount} px is outside 16 px to half the still.")
+    sw, sh = int(round(w * scale)), int(round(h * scale))
+    x = {"left": w - sw, "right": 0}.get(direction, (w - sw) // 2)
+    y = {"up": h - sh, "down": 0}.get(direction, (h - sh) // 2)
+    return {"scale": scale, "x": x, "y": y, "width": sw, "height": sh}
+
+
+def outpaint_canvas(source, direction: str, amount: int):
+    """The canvas (the shrunk still over a blurred stretch of itself, so the margin starts in the scene's colours)
+    and the mask (255 = paint), which reaches OUTPAINT_SEAM_PX into the still wherever it meets new picture."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    w, h = source.size
+    lay = outpaint_layout(source.size, direction, amount)
+    canvas = source.filter(ImageFilter.GaussianBlur(40))
+    canvas.paste(source.resize((lay["width"], lay["height"]), resample), (lay["x"], lay["y"]))
+    seam = OUTPAINT_SEAM_PX
+    x0, y0 = lay["x"] + (seam if lay["x"] > 0 else 0), lay["y"] + (seam if lay["y"] > 0 else 0)
+    x1 = lay["x"] + lay["width"] - (seam if lay["x"] + lay["width"] < w else 0)
+    y1 = lay["y"] + lay["height"] - (seam if lay["y"] + lay["height"] < h else 0)
+    mask = Image.new("L", (w, h), 255)
+    ImageDraw.Draw(mask).rectangle((x0, y0, x1 - 1, y1 - 1), fill=0)
+    return canvas, mask
 
 
 def keep_unmasked(source, mask, edited, feather: int = 6):

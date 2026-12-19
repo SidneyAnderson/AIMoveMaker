@@ -183,6 +183,21 @@ EDIT_JOB_TYPES = {"inpaint", "outpaint"}
 EDIT_PARAM_KEYS = ("source_asset_id", "mask_asset_id", "positive_prompt", "negative_prompt", "denoise_strength",
                    "expand_direction", "expand_amount", "seed")
 EXPAND_DIRECTIONS = ("left", "right", "up", "down", "all")
+EXPAND_ALIASES = {"top": "up", "bottom": "down"}  # the canvas editor's words
+EXPAND_AMOUNT_RANGE = (16, 1024)  # the pipeline also refuses a margin that would shrink the still below half
+
+
+def keeper_lora_entry(lora: dict) -> dict:
+    """A character's keeper FLUX LoRA as a job lora_stack entry, at the character's own strength."""
+    weight = float(lora.get("strength") if lora.get("strength") is not None else 1.0)
+    return {"name": lora.get("name"), "storage_path": lora.get("storage_path") or "", "lora_id": lora.get("lora_id"),
+            "weight": weight, "clip_weight": weight, "trigger": lora.get("trigger") or ""}
+
+
+def with_triggers(prompt: str, lora_stack: list[dict]) -> str:
+    """The prompt led by every stack trigger it does not already contain, so the LoRA fires."""
+    missing = [t for t in (e.get("trigger") for e in lora_stack or []) if t and t not in (prompt or "")]
+    return ", ".join(missing + [prompt]) if missing and prompt else (", ".join(missing) or prompt)
 
 
 def _edit_params(job_type: str | None, params: dict | None) -> dict:
@@ -197,11 +212,16 @@ def _edit_params(job_type: str | None, params: dict | None) -> dict:
     if job_type == "inpaint" and not params.get("mask_asset_id"):
         raise_api_error(422, "mask_required", "An inpaint job needs params.mask_asset_id (white = area to redraw).")
     if job_type == "outpaint":
-        direction = params.get("expand_direction", "right")
+        direction = params.get("expand_direction", "up")
+        direction = EXPAND_ALIASES.get(direction, direction)
         if direction not in EXPAND_DIRECTIONS:
             raise_api_error(422, "invalid_expand_direction", f"expand_direction must be one of {list(EXPAND_DIRECTIONS)}.")
         params["expand_direction"] = direction
-        params["expand_amount"] = int(params.get("expand_amount") or 256)
+        amount = int(params.get("expand_amount") or 192)
+        lo, hi = EXPAND_AMOUNT_RANGE
+        if not lo <= amount <= hi:
+            raise_api_error(422, "invalid_expand_amount", f"expand_amount is {lo} to {hi} px of new picture.")
+        params["expand_amount"] = amount
     params["mode"] = job_type
     return params
 # Image jobs run in the gpu_h3 worker: it is the venv on the pinned diffusers 0.43.0 with peft (v1.4 IMG-13).
@@ -256,7 +276,8 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
     from backend.models.project import Project
     from backend.resolutions import resolve_requested_size
     from backend.services.character_service import characters_for_ids
-    from backend.still_routing import StackLimit, keeper_flux_lora, plan_flux_character_still, plan_plate_or_edit
+    from backend.still_routing import (FLUX_KEY, StackLimit, keeper_flux_lora, plan_flux_character_still,
+                                       plan_plate_or_edit)
 
     if data.get("source_entity_type") != "keyframe":
         return
@@ -276,7 +297,6 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
     is_edit_job = data.get("type") in EDIT_JOB_TYPES  # an inpaint / outpaint redraws a region on the keyframe model
     if any(keeper_flux_lora(c) for c in characters) and not is_edit_job:
         from backend.image_registry import _row, explicit_image_ok
-        from backend.still_routing import FLUX_KEY
 
         flux = await _row(db, FLUX_KEY)
         if not explicit_image_ok(flux):
@@ -344,11 +364,19 @@ async def _prepare_image_job(db: AsyncSession, data: dict, width: int | None, he
                                "height": resolved["generate_height"], "resize": resolved.get("resize")}
         keyframe.route_trace = data["route_trace"]
         if data.get("type") in IMAGE_JOB_TYPES:
+            stack = list(keyframe.lora_stack or [])
+            if is_edit_job and key == FLUX_KEY:
+                # An inpaint or outpaint of a character's FLUX still paints with that character's keeper LoRA, so a
+                # face or body it adds is the character (December 19, 2026). One result, not the keyframe's count.
+                have = {e.get("lora_id") for e in stack}
+                stack += [keeper_lora_entry(lora) for lora in (keeper_flux_lora(c) for c in characters)
+                          if lora and lora.get("lora_id") not in have]
+                data["route_trace"] = {**data["route_trace"], "character_loras": [e["name"] for e in stack]}
+                keyframe.route_trace = data["route_trace"]
             data["_exec"] = keyframe_exec_params(
                 keyframe, model, prompt=keyframe.positive_prompt or "", width=resolved["generate_width"],
-                height=resolved["generate_height"], route_trace=data["route_trace"],
-                lora_stack=list(keyframe.lora_stack or []),
-                mode=data["type"] if is_edit_job else "t2i")
+                height=resolved["generate_height"], route_trace=data["route_trace"], lora_stack=stack,
+                variation_count=1 if is_edit_job else None, mode=data["type"] if is_edit_job else "t2i")
 
 
 async def start_item_edit(db: AsyncSession, user_id: str, project_id: str, keyframe_id: str, body: dict) -> dict:
@@ -656,6 +684,8 @@ async def create_job(db: AsyncSession, user_id: str, data: dict) -> Job:
         await _prepare_image_job(db, data, width, height)
     exec_params = data.pop("_exec", None) or {}
     exec_params.update(edit)
+    if edit and exec_params.get("lora_stack") and exec_params.get("positive_prompt"):
+        exec_params["positive_prompt"] = with_triggers(exec_params["positive_prompt"], exec_params["lora_stack"])
     if data.get("type") in VIDEO_JOB_TYPES:
         return await _create_family_video_job(db, user_id, data)
     # VRAM profiling gate (per PRD §6.1.3)

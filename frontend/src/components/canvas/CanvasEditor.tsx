@@ -37,8 +37,8 @@ export default function CanvasEditor({
   const [isLoadingImage, setIsLoadingImage] = useState(true)
 
   // Outpaint controls (Phase 2)
-  const [expandDirection, setExpandDirection] = useState<'right' | 'left' | 'top' | 'bottom'>('right')
-  const [expandAmount, setExpandAmount] = useState(256)
+  const [expandDirection, setExpandDirection] = useState<'up' | 'down' | 'left' | 'right' | 'all'>('up')
+  const [expandAmount, setExpandAmount] = useState(192)
 
   // Adjustments (B/C/S) - live preview + apply (Phase 3 polish)
   const [adjBrightness, setAdjBrightness] = useState(1.0)
@@ -513,10 +513,11 @@ export default function CanvasEditor({
                     onChange={(e) => setExpandDirection(e.target.value as any)}
                     className="w-full bg-bg-base border border-border rounded-btn px-2 py-1 text-sm"
                   >
-                    <option value="right">Right</option>
+                    <option value="up">Top</option>
+                    <option value="down">Bottom</option>
                     <option value="left">Left</option>
-                    <option value="top">Top</option>
-                    <option value="bottom">Bottom</option>
+                    <option value="right">Right</option>
+                    <option value="all">All sides</option>
                   </select>
                 </div>
                 <div>
@@ -524,16 +525,17 @@ export default function CanvasEditor({
                   <input
                     type="number"
                     value={expandAmount}
-                    onChange={(e) => setExpandAmount(Math.max(64, parseInt(e.target.value) || 256))}
+                    onChange={(e) => setExpandAmount(Math.max(16, parseInt(e.target.value) || 192))}
                     className="w-full bg-bg-base border border-border rounded-btn px-2 py-1 text-sm"
-                    min={64}
+                    min={16}
                     step={32}
                   />
                 </div>
               </div>
 
               <div className="text-[10px] text-text-muted">
-                Expands the canvas in the chosen direction and generates new content guided by the prompt.
+                Zooms out: the still shrinks inside its frame and new picture fills the chosen side, guided by the
+                prompt. A character's LoRA paints any part of them it adds.
               </div>
             </div>
 
