@@ -162,3 +162,26 @@ async def test_picking_a_lora_character_drops_a_size_flux_cannot_render(client, 
     assert (sent["width"], sent["height"]) == (1344, 768)
     # A size the new model does render is kept.
     assert (await client.patch(url, json={"character_ids": [], "params": {"width": 1024, "height": 1024}})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_outpaint_of_a_character_still_paints_with_the_keeper_lora(client, db_session, h3_profile, tmp_path,
+                                                                        monkeypatch, dispatched):
+    """December 19, 2026: a zoom out that adds a character's head must paint it with their LoRA, once."""
+    s = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    kf_url = s["base"].rsplit("/", 1)[0]
+    kf_id = kf_url.rsplit("/", 1)[1]
+    assert (await client.patch(kf_url, json={"character_ids": [s["sid"]], "variation_count": 4})).status_code == 200
+    body = {"project_id": s["pid"], "source_entity_type": "keyframe", "source_entity_id": kf_id, "type": "outpaint"}
+    resp = await client.post("/api/jobs/", json={**body, "params": {
+        "source_asset_id": s["plate"], "positive_prompt": "her face and hair above the pour",
+        "expand_direction": "top", "expand_amount": 192}})
+    assert resp.status_code == 201, resp.text
+    sent = dispatched[-1]["args"][1]
+    assert (sent["mode"], sent["expand_direction"], sent["expand_amount"]) == ("outpaint", "up", 192)
+    assert sent["machine_key"] == "flux1_dev" and sent["variation_count"] == 1
+    assert [e["name"] for e in sent["lora_stack"]] == ["SID"] and sent["lora_stack"][0]["weight"] == 1.0
+    assert sent["positive_prompt"] == "SID, her face and hair above the pour"
+    tiny = await client.post("/api/jobs/", json={**body, "params": {"source_asset_id": s["plate"],
+                                                                     "expand_amount": 4}})
+    assert tiny.status_code == 422 and _err(tiny) == "invalid_expand_amount"
