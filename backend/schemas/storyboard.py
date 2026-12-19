@@ -84,12 +84,15 @@ class CharacterCompositeRequest(BaseModel):
     placed into person_box ([x, y, w, h], top of the head down) of the still. `prompt` describes the pose, framing,
     wardrobe and light of the solo render; the trigger is added. remove_existing segments the person already in the
     box and paints them out first (a clean plate, no LoRA). flip mirrors the solo render, for when FLUX turns the
-    person the wrong way. background describes what the clean plate should show behind the old person."""
+    person the wrong way. background describes what the clean plate should show behind the old person.
+    remove_boxes ([[x, y, w, h], ...], up to 4) cover parts of the old person outside person_box, such as a hand on
+    someone's chest; they are painted out with the old person and do not move the new one."""
     character_id: str
     person_box: list[float]
     prompt: str
     source_asset_id: str | None = None
     remove_existing: bool = True
+    remove_boxes: list[list[float]] | None = None
     flip: bool = False
     background: str | None = None
     blend_strength: float | None = None

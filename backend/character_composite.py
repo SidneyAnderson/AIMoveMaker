@@ -63,6 +63,33 @@ def validate_person_box(box, image_w: int | None, image_h: int | None) -> tuple[
     return x, y, w, h
 
 
+MAX_REMOVE_BOXES = 4
+
+
+def validate_remove_boxes(boxes, image_w: int | None, image_h: int | None) -> list[tuple[int, int, int, int]]:
+    """Extra boxes over parts of the old person that reach outside person_box (an arm on someone's chest, a hand on
+    a wheel). Each is checked like person_box; SAM cuts what is in it and the clean plate paints it out."""
+    if not boxes:
+        return []
+    if not isinstance(boxes, (list, tuple)) or len(boxes) > MAX_REMOVE_BOXES:
+        raise CompositeError("remove_boxes_invalid", f"remove_boxes is a list of up to {MAX_REMOVE_BOXES} "
+                             "[x, y, width, height] boxes.")
+    try:
+        return [validate_person_box(b, image_w, image_h) for b in boxes]
+    except CompositeError as exc:
+        raise CompositeError("remove_boxes_invalid", exc.message.replace("person box", "remove box"))
+
+
+def union(masks):
+    """Pixelwise maximum of L masks the same size; None when there are none."""
+    from PIL import ImageChops
+
+    out = None
+    for m in masks:
+        out = m if out is None else ImageChops.lighter(out, m)
+    return out
+
+
 def solo_size_for(width: float, height: float) -> tuple[int, int]:
     """The FLUX whitelist size (v1.6 C6) whose aspect is closest to the box, so the solo person fills it."""
     target = width / height

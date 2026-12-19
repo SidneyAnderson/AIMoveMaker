@@ -545,6 +545,7 @@ async def start_character_composite(db: AsyncSession, user_id: str, project_id: 
             size = (None, None)
     try:
         box = cc.validate_person_box(body.get("person_box"), *size)
+        remove_boxes = cc.validate_remove_boxes(body.get("remove_boxes"), *size)
     except cc.CompositeError as exc:
         raise_api_error(422, exc.error_code, exc.message)
     strength = float(body["blend_strength"]) if body.get("blend_strength") is not None else cc.BLEND_STRENGTH_DEFAULT
@@ -569,19 +570,23 @@ async def start_character_composite(db: AsyncSession, user_id: str, project_id: 
               "weight": weight, "clip_weight": weight, "trigger": trigger}]
     solo_size = cc.solo_size_for(box[2], box[3])
     remove_existing = bool(body.get("remove_existing", True))
+    if remove_boxes and not remove_existing:
+        raise_api_error(422, "remove_boxes_invalid", "remove_boxes paint out parts of the old person, so they need "
+                        "remove_existing.")
     flip = bool(body.get("flip", False))
     background = (body.get("background") or "").strip()
     plate_prompt = (f"{background.rstrip('.')}. Nobody standing there. Real photograph." if background
                     else cc.PLATE_PROMPT)
     composite = {"person_box": list(box), "solo_size": list(solo_size), "solo_prompt": cc.solo_prompt(trigger, prompt),
                  "blend_prompt": cc.blend_prompt(trigger, prompt), "blend_strength": strength,
-                 "colour_match": colour, "remove_existing": remove_existing, "flip": flip,
-                 "plate_prompt": plate_prompt, "band_px": cc.BAND_PX_DEFAULT, "sam_dir": sam.storage_path}
+                 "colour_match": colour, "remove_existing": remove_existing,
+                 "remove_boxes": [list(b) for b in remove_boxes], "flip": flip, "plate_prompt": plate_prompt, "band_px": cc.BAND_PX_DEFAULT, "sam_dir": sam.storage_path}
     trace = {
         "operation": "character_composite", "model": FLUX_KEY, "segmenter": SEGMENTER_KEY,
         "character": character.get("name"), "character_id": character.get("id"), "lora": lora.get("name"),
         "trigger": trigger, "person_box": list(box), "solo_size": list(solo_size), "blend_strength": strength,
-        "colour_match": colour, "remove_existing": remove_existing, "flip": flip, "steps": INPAINT_STEPS,
+        "colour_match": colour, "remove_existing": remove_existing, "remove_boxes": [list(b) for b in remove_boxes],
+        "flip": flip, "steps": INPAINT_STEPS,
         "guidance": INPAINT_GUIDANCE, "seed": seed, "source_asset_id": source.id, "prompt": prompt,
         "likeness_measured": False,
     }

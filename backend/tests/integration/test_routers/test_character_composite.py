@@ -126,6 +126,23 @@ async def test_composite_flip_and_background_reach_the_worker(client, db_session
 
 
 @pytest.mark.asyncio
+async def test_composite_remove_boxes_reach_the_worker_and_are_checked(client, db_session, h3_profile, tmp_path,
+                                                                     monkeypatch, dispatched):
+    s = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    ok = {"character_id": s["sid"], "person_box": [700, 30, 300, 700], "prompt": "waist-up"}
+    resp = await client.post(s["base"], json={**ok, "remove_boxes": [[450, 520, 260, 140]]})
+    assert resp.status_code == 202, resp.text
+    assert dispatched[-1]["args"][1]["composite"]["remove_boxes"] == [[450, 520, 260, 140]]
+    assert dispatched[-1]["args"][1]["route_trace"]["remove_boxes"] == [[450, 520, 260, 140]]
+    count = len(dispatched)
+    bad = await client.post(s["base"], json={**ok, "remove_boxes": [[450, 520, 5, 5]]})
+    assert bad.status_code == 422 and _err(bad) == "remove_boxes_invalid"
+    keep = await client.post(s["base"], json={**ok, "remove_existing": False, "remove_boxes": [[450, 520, 260, 140]]})
+    assert keep.status_code == 422 and _err(keep) == "remove_boxes_invalid"
+    assert len(dispatched) == count
+
+
+@pytest.mark.asyncio
 async def test_picking_a_lora_character_drops_a_size_flux_cannot_render(client, db_session, h3_profile, tmp_path,
                                                                         monkeypatch, dispatched):
     """December 19: an H3-Image keyframe (5472x3072) switched to FLUX by its character kept the size and the job

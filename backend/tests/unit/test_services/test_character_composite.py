@@ -196,6 +196,30 @@ def test_worker_cleans_the_plate_then_places_and_blends_only_the_edges(tmp_path,
     assert not os.path.exists(out_dir / "solo_out.png")  # the solo render is a working file, not a second output
 
 
+def test_worker_remove_boxes_paint_out_an_arm_outside_the_person_box(tmp_path, monkeypatch):
+    """The old person's arm reaches left of person_box; a remove box over it joins the clean plate's mask, and the
+    new person still lands centred on person_box."""
+    from backend.tasks import generation_tasks as gt
+
+    params, gen, _ = _worker_setup(tmp_path, monkeypatch, remove_boxes=[[400, 500, 200, 120]])
+    pipe = _Pipe()
+    out = Image.open(gt._run_character_composite(pipe, gen, params).output_path).convert("RGB")
+    assert [c[0] for c in pipe.calls] == ["t2i", "unload", "inpaint", "inpaint"]
+    assert out.getpixel((500, 560)) == (0, 0, 255)   # inside the remove box: painted by the clean plate
+    assert out.getpixel((300, 560)) == (30, 90, 30)  # outside every box: untouched
+    assert out.getpixel((850, 400))[0] > 180         # the new person is still placed in person_box
+
+
+def test_remove_boxes_are_validated_like_the_person_box():
+    assert cc.validate_remove_boxes(None, 1344, 768) == []
+    assert cc.validate_remove_boxes([[400, 500, 200, 400]], 1344, 768) == [(400, 500, 200, 268)]
+    with pytest.raises(cc.CompositeError) as e:
+        cc.validate_remove_boxes([[400, 500, 10, 10]], 1344, 768)
+    assert e.value.error_code == "remove_boxes_invalid" and "remove box" in e.value.message
+    with pytest.raises(cc.CompositeError):
+        cc.validate_remove_boxes([[0, 0, 40, 40]] * (cc.MAX_REMOVE_BOXES + 1), 1344, 768)
+
+
 def test_worker_flip_mirrors_the_solo_render(tmp_path, monkeypatch):
     """The solo figure has a magenta stripe down its left side; with flip it must land on the right of the box."""
     from backend.tasks import generation_tasks as gt
