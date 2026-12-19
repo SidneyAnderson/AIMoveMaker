@@ -50,6 +50,20 @@ def check_finite(value, where: str) -> None:
                                   f"{bad:,} NaN or inf values of {t.numel():,}; nothing was saved")
 
 
+def check_not_flat(image, where: str) -> None:
+    """Raise RenderNotFinite when a still (PIL image) is one flat colour. December 19, 2026: an H3-Image still came
+    back pure black with finite values and was saved as done; it ran right after a pinned buffer was freed while
+    still registered, so its weights were most likely copied from stale memory. No real still is a single colour."""
+    try:
+        extrema = image.getextrema()
+    except Exception:  # noqa: BLE001
+        return
+    bands = extrema if isinstance(extrema[0], tuple) else (extrema,)
+    if all(lo == hi for lo, hi in bands):
+        raise RenderNotFinite(f"render_invalid: {where} is one flat colour {tuple(lo for lo, _ in bands)}; "
+                              "nothing was saved")
+
+
 def guard_denoise_steps(transformer):
     """Check the transformer's video and audio predictions after every denoise step. Returns the hook handle."""
     step = {"n": 0}
@@ -320,10 +334,11 @@ def pin_in_background(work):
     return wait, state
 
 
-def pinned_copies(tensors) -> list:
+def pinned_copies(tensors, owner=None) -> list:
     """Copies of `tensors` in one RAM buffer pinned in place with a single cudaHostRegister, as BlockStreamer does.
     December 16, 2026: pinning the video VAE tensor by tensor (one cudaHostAlloc each, rounded up to a power of two)
-    beside a loading pipeline took 31 s and held the load up from 4 s to 43 s."""
+    beside a loading pipeline took 31 s and held the load up from 4 s to 43 s. `owner`: the module the copies belong
+    to; the buffer is kept on it so release_pinned() can unregister it before the RAM is freed."""
     import torch
 
     plan, total = [], 0
@@ -339,7 +354,42 @@ def pinned_copies(tensors) -> list:
         views.append(v)
     if not _host_register(buf):
         raise RuntimeError("cudaHostRegister failed")
+    if owner is not None:
+        owner.__dict__.setdefault("_aimm_pinned_bufs", []).append(buf)
     return views
+
+
+def release_pinned(module) -> None:
+    """Unregister the pinned RAM a module's weights sit in, before that RAM is freed. A buffer freed while still
+    registered leaves its address range registered with the driver; a later buffer at the same address then fails
+    cudaHostRegister with cudaErrorHostMemoryAlreadyRegistered (December 19, 2026: after two H3-Image stills, seven in
+    a row failed with "part or all of the requested memory range is already mapped"). Covers the VAE's background pin
+    (waited for first, so a pin still running cannot register after the release) and a FLUX transformer's streamer."""
+    import torch
+
+    if module is None:
+        return
+    wait = module.__dict__.pop("_aimm_pin_wait", None)
+    if wait is not None:
+        try:
+            wait()
+        except Exception:  # noqa: BLE001
+            pass
+    streamer = module.__dict__.pop("_aimm_streamer", None)
+    if streamer is not None:
+        streamer.release()
+    bufs = module.__dict__.pop("_aimm_pinned_bufs", None) or []
+    if not bufs:
+        return
+    try:
+        torch.cuda.synchronize()
+    except Exception:  # noqa: BLE001
+        pass
+    for buf in bufs:
+        try:
+            torch.cuda.cudart().cudaHostUnregister(buf.data_ptr())
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def place_vae_per_call(vae, *, headroom_gb: float, record=None) -> None:
@@ -362,7 +412,8 @@ def place_vae_per_call(vae, *, headroom_gb: float, record=None) -> None:
     tensors = list(vae.parameters()) + list(vae.buffers())
     offload(vae)
     t_load = time.time()
-    wait, pin_state = pin_in_background(lambda: pinned_copies([t.data for t in tensors]))
+    wait, pin_state = pin_in_background(lambda: pinned_copies([t.data for t in tensors], owner=vae))
+    vae._aimm_pin_wait = wait
     swapped = [False]
 
     def ready():
@@ -645,6 +696,7 @@ def _release_module(module) -> None:
 
     if module is None:
         return
+    release_pinned(module)
     for t in list(module.parameters()) + list(module.buffers()):
         t.data = torch.empty(0, dtype=t.dtype, device="cpu")
 
@@ -686,9 +738,26 @@ def _host_register(buf) -> bool:
 
     try:
         err = torch.cuda.cudart().cudaHostRegister(buf.data_ptr(), buf.numel() * buf.element_size(), 0)
-        return int(getattr(err, "value", err)) == 0
+        ok = int(getattr(err, "value", err)) == 0
     except Exception:  # noqa: BLE001
-        return False
+        ok = False
+    if not ok:
+        _clear_cuda_error()
+    return ok
+
+
+def _clear_cuda_error() -> None:
+    """A failed cudaHostRegister stays this thread's last CUDA error, and the next kernel launch check raises it, so
+    a pin that should only fall back to pageable RAM failed the whole job (December 19, 2026). One small kernel
+    launch reads and clears it."""
+    import torch
+
+    for _ in range(2):
+        try:
+            torch.empty(1, device="cuda").zero_()
+            return
+        except Exception:  # noqa: BLE001
+            continue
 
 
 class BlockStreamer:

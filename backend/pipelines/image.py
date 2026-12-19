@@ -163,6 +163,37 @@ def choose_placement(sizes: dict[str, float], free_gb: float, headroom_gb: float
     return "group_offload"
 
 
+# A split FLUX transformer keeps one streamed double block (about 0.63 GiB) on the card while it runs.
+FLUX_SPLIT_HEADROOM_GB = 3.0
+
+
+def flux_denoiser_fits(sizes: dict[str, float], free_gb: float) -> bool:
+    """The transformer and VAE fit the free VRAM whole, with the planning headroom for activations."""
+    from backend.model_manager import VRAM_HEADROOM_GB
+
+    return sum(sizes.values()) + VRAM_HEADROOM_GB <= free_gb
+
+
+def flux_split_excess_gb(sizes: dict[str, float], free_gb: float) -> float:
+    """GB of transformer blocks that stream from RAM so the rest of the denoiser fits the free VRAM."""
+    return max(0.0, sum(sizes.values()) + FLUX_SPLIT_HEADROOM_GB - free_gb)
+
+
+def _is_split(pipe) -> bool:
+    return getattr(getattr(pipe, "transformer", None), "_aimm_streamer", None) is not None
+
+
+def lora_weights_to_card(transformer) -> None:
+    """LoRA adapters attached after a split placement sit with their base layer: in RAM for a streamed block, where
+    the block streamer does not move them (it moves only the block's own weights). They are small; put them on the
+    card so a streamed block runs with its base weights and its adapters on the same device."""
+    if transformer is None or getattr(transformer, "_aimm_streamer", None) is None:
+        return
+    for name, p in transformer.named_parameters():
+        if "lora_" in name and p.device.type != "cuda":
+            p.data = p.data.to("cuda")
+
+
 def _adapter_name(lora: dict, index: int) -> str:
     job = str(lora.get("job_id") or uuid.uuid4().hex)
     raw = str(lora.get("name") or lora.get("lora_id") or index)
@@ -431,6 +462,9 @@ class ImagePipeline:
             image = pipe(prompt_embeds=pe.to("cuda"), pooled_prompt_embeds=pooled.to("cuda"), width=width,
                          height=height, num_inference_steps=steps, guidance_scale=guidance, generator=generator,
                          **kwargs).images[0]
+        from backend.engines.h3_runtime import check_not_flat
+
+        check_not_flat(image, "the FLUX still")
         os.makedirs(output_dir, exist_ok=True)
         output_path = os.path.join(output_dir, f"{uuid.uuid4()}.png")
         image.save(output_path)
@@ -448,7 +482,7 @@ class ImagePipeline:
         import torch
         from diffusers import FluxPipeline
 
-        from backend.model_manager import get_model_manager
+        from backend.model_manager import GIB, free_vram_bytes, get_model_manager
 
         mm = get_model_manager()
         sizes = component_sizes_gb(model_path)
@@ -463,40 +497,104 @@ class ImagePipeline:
                                            output_dir=output_dir, progress_callback=progress_callback)
         if mm.resident_key() == rkey:
             mm.release_all()
-        cached = getattr(self, "_flux_embeds", None)
-        if not cached or cached[0] != (model_path, prompt):
-            if mm.resident_key() == dkey:
-                mm.release_all()  # free the transformer before planning the encode stage
-            enc_sizes = {k: sizes[k] for k in ("text_encoder", "text_encoder_2") if k in sizes}
-
-            def load_encoders():
-                return FluxPipeline.from_pretrained(model_path, transformer=None, vae=None, torch_dtype=torch.bfloat16,
-                                                    device_map="cuda")
-
-            report_stage("loading FLUX text encoders")
-            with mm.stage("flux_text_encode", enc_sizes):
-                enc = mm.acquire(("flux_encode", model_path), load_encoders, release=_release_pipeline)
-                with torch.no_grad():
-                    pe, pooled, _ids = enc.encode_prompt(prompt=prompt, prompt_2=None, device="cuda",
-                                                         max_sequence_length=512)
-                self._flux_embeds = ((model_path, prompt), pe.cpu(), pooled.cpu())
-                del enc
-                mm.release_all()  # free the encoders before the transformer loads
+        self._flux_encode(model_path, prompt, sizes, mm)
         den_sizes = {k: sizes[k] for k in ("transformer", "vae") if k in sizes}
 
         def load_denoiser():
             report_stage("loading FLUX transformer")
-            with mm.stage("flux_load_transformer", den_sizes):
-                return FluxPipeline.from_pretrained(model_path, text_encoder=None, text_encoder_2=None,
-                                                    tokenizer=None, tokenizer_2=None, torch_dtype=torch.bfloat16,
-                                                    device_map="cuda")
+            if flux_denoiser_fits(den_sizes, free_vram_bytes() / GIB):
+                with mm.stage("flux_load_transformer", den_sizes):
+                    return FluxPipeline.from_pretrained(model_path, text_encoder=None, text_encoder_2=None,
+                                                        tokenizer=None, tokenizer_2=None, torch_dtype=torch.bfloat16,
+                                                        device_map="cuda")
+            with mm.stage("flux_load_transformer_split") as row:
+                return self._flux_split_pipeline(model_path, FluxPipeline, den_sizes, mm, row)
 
         pipe = mm.acquire(dkey, load_denoiser, release=_release_pipeline)
         self._pipe, self._is_flux, self._family, self._modular = pipe, True, "flux", False
         self._current_model_path = f"{model_path}:t2i"
-        self.placement = "gpu_staged"
+        self.placement = "gpu_split" if _is_split(pipe) else "gpu_staged"
         return self._flux_denoise(pipe, width=width, height=height, steps=steps, guidance=guidance, seed=seed,
                                   lora_stack=lora_stack, output_dir=output_dir, progress_callback=progress_callback)
+
+    def _flux_encode(self, model_path: str, prompt: str, sizes: dict, mm) -> None:
+        """Stage 1 of a staged FLUX run: only CLIP-L and T5 on the card; encode, keep the embeddings per prompt, free
+        the encoders before the transformer loads."""
+        import torch
+        from diffusers import FluxPipeline
+
+        cached = getattr(self, "_flux_embeds", None)
+        if cached and cached[0] == (model_path, prompt):
+            return
+        mm.release_all()  # free any transformer before planning the encode stage
+        enc_sizes = {k: sizes[k] for k in ("text_encoder", "text_encoder_2") if k in sizes}
+
+        def load_encoders():
+            return FluxPipeline.from_pretrained(model_path, transformer=None, vae=None, torch_dtype=torch.bfloat16,
+                                                device_map="cuda")
+
+        report_stage("loading FLUX text encoders")
+        with mm.stage("flux_text_encode", enc_sizes):
+            enc = mm.acquire(("flux_encode", model_path), load_encoders, release=_release_pipeline)
+            with torch.no_grad():
+                pe, pooled, _ids = enc.encode_prompt(prompt=prompt, prompt_2=None, device="cuda",
+                                                     max_sequence_length=512)
+            self._flux_embeds = ((model_path, prompt), pe.cpu(), pooled.cpu())
+            del enc
+            mm.release_all()  # free the encoders before the transformer loads
+
+    def _flux_split_pipeline(self, model_path: str, cls, sizes: dict, mm, row: dict):
+        """VRAM first, then partial residency, the H3 transformer's pattern (v1.6 C16-07): when the FLUX transformer
+        and VAE do not fit the free VRAM (December 19, 2026: Unreal Editor held several GB and eight character stills
+        failed insufficient_memory), the head of the transformer goes on the card and only its last blocks, about the
+        excess, stream from pinned RAM one block at a time. The weights stay bf16, so the pixels do not change; the
+        denoise is slower. The transformer is built from its mmap'd shards and is never copied into RAM whole."""
+        import torch
+
+        from backend.engines.h3_runtime import _place_split, load_bf16_component
+        from backend.model_manager import GIB, InsufficientMemory, free_vram_bytes
+
+        tr_gb, vae_gb = sizes.get("transformer", 0.0), sizes.get("vae", 0.0)
+        free = free_vram_bytes() / GIB
+        excess = flux_split_excess_gb(sizes, free)
+        budget = mm.ram_budget_gb()
+        if excess > budget or excess >= tr_gb:
+            raise InsufficientMemory("flux_load_transformer", tr_gb + vae_gb, free, budget)
+        base = cls.from_pretrained(model_path, transformer=None, text_encoder=None, text_encoder_2=None,
+                                   tokenizer=None, tokenizer_2=None, torch_dtype=torch.bfloat16, device_map="cuda")
+        transformer = load_bf16_component(model_path, "transformer", "FluxTransformer2DModel")
+        streamed, streamer = _place_split(transformer, excess, pinned=min(excess, mm.ram_remaining_gb()))
+        if streamer is not None:
+            transformer._aimm_streamer = streamer
+        row.update({"placement": "split", "streamed_blocks": streamed, "streamed_gb": round(excess, 2),
+                    "pinned_gb": round(streamer.nbytes / GIB, 2) if streamer is not None else 0.0})
+        logger.info(f"FLUX transformer split: {streamed} blocks ({excess:.1f} GB) stream from RAM")
+        return cls(scheduler=base.scheduler, vae=base.vae, transformer=transformer, text_encoder=None,
+                   tokenizer=None, text_encoder_2=None, tokenizer_2=None)
+
+    def _flux_inpaint_split(self, model_path: str, prompt: str) -> None:
+        """FLUX inpaint (the face pass) when the whole pipeline does not fit: encode the prompt with only the text
+        encoders on the card, free them, then load the inpaint pipeline with a split transformer. The prompt goes in
+        as embeddings (see _generate_inpaint_loaded)."""
+        from diffusers import FluxInpaintPipeline
+
+        from backend.model_manager import get_model_manager
+
+        mm = get_model_manager()
+        sizes = component_sizes_gb(model_path)
+        self._flux_encode(model_path, prompt, sizes, mm)
+        den_sizes = {k: sizes[k] for k in ("transformer", "vae") if k in sizes}
+
+        def load():
+            report_stage("loading FLUX transformer")
+            with mm.stage("flux_load_inpaint_split") as row:
+                return self._flux_split_pipeline(model_path, FluxInpaintPipeline, den_sizes, mm, row)
+
+        pipe = mm.acquire(("flux_inpaint_split", model_path), load, release=_release_pipeline)
+        self._pipe, self._is_flux, self._family, self._modular = pipe, True, "flux", False
+        # Never reused by _load_pipeline: the next inpaint tries the whole pipeline again, then splits with its prompt.
+        self._current_model_path = f"{model_path}:inpaint_split"
+        self.placement = "gpu_split"
 
     def h3_image_render(self, model_path: str, prompt: str, *, width: int, height: int, seed: int,
                         lora_stack: list[dict] | None, output_dir: str,
@@ -562,6 +660,8 @@ class ImagePipeline:
                 logger.info(f"Loaded LoRA adapter {name} (weight={weight})")
             if loaded and hasattr(self._pipe, "set_adapters"):
                 self._pipe.set_adapters([n for n, _ in loaded], adapter_weights=[w for _, w in loaded])
+            if loaded:
+                lora_weights_to_card(getattr(self._pipe, "transformer", None))
             self._active_adapters = [n for n, _ in loaded]
         except Exception:
             self._unload_adapters(extra=[n for n, _ in loaded])
@@ -814,9 +914,15 @@ class ImagePipeline:
         import torch
         from PIL import Image
 
-        self._load_pipeline(model_path, "inpaint", precision, use_xformers)
+        from backend.model_manager import InsufficientMemory, get_model_manager
+
+        try:
+            self._load_pipeline(model_path, "inpaint", precision, use_xformers)
+        except InsufficientMemory:
+            if model_family(model_path) != "flux":
+                raise
+            self._flux_inpaint_split(model_path, positive_prompt)
         self._load_loras(lora_stack or [])
-        from backend.model_manager import get_model_manager
 
         try:
             with get_model_manager().stage(f"{self._family}_inpaint_or_edit", None, check_gpu=False):
@@ -869,6 +975,10 @@ class ImagePipeline:
         }
         if not self._is_flux:
             gen_kwargs["negative_prompt"] = negative_prompt or None
+        elif getattr(self._pipe, "text_encoder", None) is None and getattr(self, "_flux_embeds", None):
+            _key, pe, pooled = self._flux_embeds   # split pipeline: the prompt was encoded in its own stage
+            gen_kwargs.pop("prompt")
+            gen_kwargs["prompt_embeds"], gen_kwargs["pooled_prompt_embeds"] = pe.to("cuda"), pooled.to("cuda")
 
         if progress_callback:
             def callback_on_step_end(pipe, step_index, timestep, callback_kwargs):
@@ -1051,9 +1161,12 @@ def _release_pipeline(pipe) -> None:
     try:
         import torch
 
+        from backend.engines.h3_runtime import release_pinned
+
         comps = getattr(pipe, "components", {}) or {}
         for module in list(comps.values()):
             if isinstance(module, torch.nn.Module):
+                release_pinned(module)
                 for t in list(module.parameters()) + list(module.buffers()):
                     t.data = torch.empty(0, dtype=t.dtype, device="cpu")
     except Exception:  # noqa: BLE001
