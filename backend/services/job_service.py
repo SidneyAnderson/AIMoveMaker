@@ -569,15 +569,19 @@ async def start_character_composite(db: AsyncSession, user_id: str, project_id: 
               "weight": weight, "clip_weight": weight, "trigger": trigger}]
     solo_size = cc.solo_size_for(box[2], box[3])
     remove_existing = bool(body.get("remove_existing", True))
+    flip = bool(body.get("flip", False))
+    background = (body.get("background") or "").strip()
+    plate_prompt = (f"{background.rstrip('.')}. Nobody standing there. Real photograph." if background
+                    else cc.PLATE_PROMPT)
     composite = {"person_box": list(box), "solo_size": list(solo_size), "solo_prompt": cc.solo_prompt(trigger, prompt),
                  "blend_prompt": cc.blend_prompt(trigger, prompt), "blend_strength": strength,
-                 "colour_match": colour, "remove_existing": remove_existing, "band_px": cc.BAND_PX_DEFAULT,
-                 "sam_dir": sam.storage_path}
+                 "colour_match": colour, "remove_existing": remove_existing, "flip": flip,
+                 "plate_prompt": plate_prompt, "band_px": cc.BAND_PX_DEFAULT, "sam_dir": sam.storage_path}
     trace = {
         "operation": "character_composite", "model": FLUX_KEY, "segmenter": SEGMENTER_KEY,
         "character": character.get("name"), "character_id": character.get("id"), "lora": lora.get("name"),
         "trigger": trigger, "person_box": list(box), "solo_size": list(solo_size), "blend_strength": strength,
-        "colour_match": colour, "remove_existing": remove_existing, "steps": INPAINT_STEPS,
+        "colour_match": colour, "remove_existing": remove_existing, "flip": flip, "steps": INPAINT_STEPS,
         "guidance": INPAINT_GUIDANCE, "seed": seed, "source_asset_id": source.id, "prompt": prompt,
         "likeness_measured": False,
     }

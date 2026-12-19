@@ -150,9 +150,7 @@ def _fake_sam(tmp_path):
     return run
 
 
-def test_worker_renders_alone_cuts_out_places_and_blends_only_the_edges(tmp_path, monkeypatch):
-    from backend.tasks import generation_tasks as gt
-
+def _worker_setup(tmp_path, monkeypatch, **extra):
     monkeypatch.setattr(cc, "sam_python", lambda: tmp_path / "py")
     plate = Image.new("RGB", (1344, 768), (30, 90, 30))
     ImageDraw.Draw(plate).rectangle((720, 60, 980, 767), fill=(10, 10, 60))  # the generic man already there
@@ -162,28 +160,66 @@ def test_worker_renders_alone_cuts_out_places_and_blends_only_the_edges(tmp_path
     out_dir.mkdir()
     box = [700, 30, 300, 738]
     comp = {"person_box": box, "solo_size": list(cc.solo_size_for(300, 738)), "solo_prompt": "SID, solo",
-            "blend_prompt": "SID, blend", "blend_strength": 0.85, "colour_match": 0.0, "remove_existing": True,
-            "band_px": 6, "sam_dir": "/sam"}
+            "blend_prompt": "SID, blend", "blend_strength": 0.75, "colour_match": 0.0, "remove_existing": True,
+            "plate_prompt": "empty room", "band_px": 6, "sam_dir": "/sam", **extra}
     params = {"source_image_path": str(plate_path), "composite": comp}
-    pipe = _Pipe()
     gen = {"model_path": "/flux", "positive_prompt": "SID, blend", "negative_prompt": "", "width": 1344, "height": 768,
            "steps": 28, "cfg_scale": 3.5, "seed": 202, "seed_mode": "fixed", "lora_stack": [{"name": "SID"}],
            "output_dir": str(out_dir), "progress_callback": None}
     orig = cc.run_sam_mask
     monkeypatch.setattr(cc, "run_sam_mask", lambda *a, **k: orig(*a, **dict(k, runner=_fake_sam(tmp_path))))
+    return params, gen, out_dir
 
+
+def test_worker_cleans_the_plate_then_places_and_blends_only_the_edges(tmp_path, monkeypatch):
+    from backend.tasks import generation_tasks as gt
+
+    params, gen, out_dir = _worker_setup(tmp_path, monkeypatch)
+    pipe = _Pipe()
     result = gt._run_character_composite(pipe, gen, params)
 
-    kinds = [c[0] for c in pipe.calls]
-    assert kinds == ["t2i", "unload", "inpaint"]
+    assert [c[0] for c in pipe.calls] == ["t2i", "unload", "inpaint", "inpaint"]
     t2i = pipe.calls[0][1]
     assert (t2i["width"], t2i["height"]) == (768, 1344) and t2i["positive_prompt"] == "SID, solo"
     assert t2i["lora_stack"] == [{"name": "SID"}]
-    inp = pipe.calls[2][1]
-    assert inp["positive_prompt"] == "SID, blend" and inp["denoise_strength"] == 0.85
+    plate_pass, blend = pipe.calls[2][1], pipe.calls[3][1]
+    # The clean plate paints the old person out at full strength with no LoRA, so it cannot draw the character.
+    assert plate_pass["positive_prompt"] == "empty room" and plate_pass["denoise_strength"] == 1.0
+    assert plate_pass["lora_stack"] == []
+    assert blend["positive_prompt"] == "SID, blend" and blend["denoise_strength"] == 0.75
+    assert blend["lora_stack"] == [{"name": "SID"}]
     out = Image.open(result.output_path).convert("RGB")
     assert out.size == (1344, 768) and (result.width, result.height) == (1344, 768)
-    cx = 850
-    assert out.getpixel((cx, 400))[0] > 180          # the solo person's interior is kept as rendered (red)
-    assert out.getpixel((100, 100)) == (30, 90, 30)  # the scene outside the blend region is untouched
+    assert out.getpixel((850, 400))[0] > 180         # the solo person's interior is kept as rendered (red)
+    assert out.getpixel((100, 100)) == (30, 90, 30)  # the scene outside the edited regions is untouched
+    assert out.getpixel((975, 700)) == (0, 0, 255)   # the old man's edge beside the new figure was painted over
     assert not os.path.exists(out_dir / "solo_out.png")  # the solo render is a working file, not a second output
+
+
+def test_worker_flip_mirrors_the_solo_render(tmp_path, monkeypatch):
+    """The solo figure has a magenta stripe down its left side; with flip it must land on the right of the box."""
+    from backend.tasks import generation_tasks as gt
+
+    class _Marked(_Pipe):
+        def generate_t2i(self, **kw):
+            self.calls.append(("t2i", kw))
+            w, h = kw["width"], kw["height"]
+            img = Image.new("RGB", (w, h), (128, 128, 128))
+            d = ImageDraw.Draw(img)
+            d.rectangle((w // 4, 64, 3 * w // 4, h - 1), fill=(220, 20, 20))
+            d.rectangle((w // 4, 64, w // 4 + 60, h - 1), fill=(230, 20, 220))  # left-side marker, still "person"
+            path = os.path.join(kw["output_dir"], "solo_out.png")
+            img.save(path)
+            return ImageGenResult(output_path=path, width=w, height=h, seed_used=1, file_size_bytes=1)
+
+    sides = {}
+    for flip in (False, True):
+        root = tmp_path / ("flip" if flip else "plain")
+        root.mkdir()
+        params, gen, _ = _worker_setup(root, monkeypatch, flip=flip, remove_existing=False)
+        out = Image.open(gt._run_character_composite(_Marked(), gen, params).output_path).convert("RGB")
+        marker = [x for x in range(600, 1100) if out.getpixel((x, 400))[2] > 180 and out.getpixel((x, 400))[0] > 180]
+        assert marker, flip
+        sides[flip] = sum(marker) / len(marker)
+    centre = 700 + 300 / 2
+    assert sides[False] < centre < sides[True]

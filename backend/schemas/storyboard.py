@@ -83,12 +83,15 @@ class CharacterCompositeRequest(BaseModel):
     """Character composite: the character rendered alone with their keeper FLUX LoRA, cut out with SAM 3.1 and
     placed into person_box ([x, y, w, h], top of the head down) of the still. `prompt` describes the pose, framing,
     wardrobe and light of the solo render; the trigger is added. remove_existing segments the person already in the
-    box and lets the blend paint the leftovers over."""
+    box and paints them out first (a clean plate, no LoRA). flip mirrors the solo render, for when FLUX turns the
+    person the wrong way. background describes what the clean plate should show behind the old person."""
     character_id: str
     person_box: list[float]
     prompt: str
     source_asset_id: str | None = None
     remove_existing: bool = True
+    flip: bool = False
+    background: str | None = None
     blend_strength: float | None = None
     colour_match: float | None = None
     seed: int | None = None
