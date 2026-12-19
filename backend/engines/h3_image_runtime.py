@@ -31,6 +31,7 @@ from typing import Any
 
 from backend.engines.h3_runtime import (
     _place_split,
+    check_not_flat,
     component_bf16_gb,
     load_bf16_component,
     _release_module,
@@ -375,6 +376,7 @@ class H3ImageRuntime:
         peak_res = max((r.get("vram_peak_reserved_gb") or 0 for r in rows), default=0.0) * gib
         peak_alloc = max((r.get("vram_peak_allocated_gb") or 0 for r in rows), default=0.0) * gib
         image = images[0] if isinstance(images, (list, tuple)) else images
+        check_not_flat(image, "the H3-Image still")
         return ImageRenderOutput(image=image, seconds=round(time.time() - t0, 1),
                                  peak_reserved_gb=round(peak_res, 2), peak_allocated_gb=round(peak_alloc, 2),
                                  canvas=canvas_size(width, height, area), placements=dict(self.placements),
