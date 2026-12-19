@@ -278,10 +278,10 @@ function CalloutsPanel({ projectId }: { projectId: string }) {
   const { data = [] } = useQuery({ queryKey: ['trailer-overlays', projectId], queryFn: () => listOverlays(projectId) })
   const [draft, setDraft] = useState({ text: '', start_ms: 0, duration_ms: 3000, position: 'lower_third', kind: 'callout' as TextOverlay['kind'] })
   // A full-frame colour card under the text (style.backdrop); its fade-in is the dissolve into the card.
-  const [card, setCard] = useState({ on: false, color: '#041326' })
+  const [backdrop, setBackdrop] = useState({ on: false, color: '#041326' })
   const refresh = () => qc.invalidateQueries({ queryKey: ['trailer-overlays', projectId] })
   const add = useMutation({
-    mutationFn: () => createOverlay(projectId, card.on ? { ...draft, style: { backdrop: card.color } } : draft),
+    mutationFn: () => createOverlay(projectId, backdrop.on ? { ...draft, style: { backdrop: backdrop.color } } : draft),
     onSuccess: () => { setDraft({ ...draft, text: '' }); refresh() },
     onError: (e) => toast.error(errText(e)),
   })
@@ -302,11 +302,11 @@ function CalloutsPanel({ projectId }: { projectId: string }) {
           <option value="callout">callout</option><option value="title">title</option>
         </select>
         <label className="flex items-center gap-1" title="Fill the whole frame with this colour under the text (a title card). The text may be empty.">
-          <input type="checkbox" checked={card.on} onChange={(e) => setCard({ ...card, on: e.target.checked })} />
+          <input type="checkbox" checked={backdrop.on} onChange={(e) => setBackdrop({ ...backdrop, on: e.target.checked })} />
           card
-          <input type="color" value={card.color} disabled={!card.on} onChange={(e) => setCard({ ...card, color: e.target.value })} />
+          <input type="color" value={backdrop.color} disabled={!backdrop.on} onChange={(e) => setBackdrop({ ...backdrop, color: e.target.value })} />
         </label>
-        <Button size="sm" disabled={!draft.text && !card.on} onClick={() => add.mutate()}>Add</Button>
+        <Button size="sm" disabled={!draft.text && !backdrop.on} onClick={() => add.mutate()}>Add</Button>
       </div>
       {data.map((o) => (
         <div key={o.id} className="flex flex-wrap items-center gap-2 text-xs border-t border-border py-1">
