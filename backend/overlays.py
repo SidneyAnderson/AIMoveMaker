@@ -5,6 +5,9 @@ Each overlay is drawn once to a transparent PNG with Pillow at the export size, 
 ffmpeg build with libfreetype / drawtext. CPU only.
 
 Limits: one style per overlay (no per-word styling), no motion (static position), word-wrap by width.
+
+A style `backdrop` colour fills the whole frame under the text (a title card the picture dissolves into, with the
+overlay's fade-in as the dissolve). With a backdrop the text may be empty: a plain colour card.
 """
 from __future__ import annotations
 
@@ -30,7 +33,8 @@ _FONT_DIRS = ["/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("
 
 DEFAULT_STYLE = {"font": "serif", "bold": False, "size": 0.055, "color": "#F5E6C4", "outline": 2,
                  "outline_color": "#000000", "shadow": True, "box": False, "box_color": "#000000",
-                 "box_opacity": 0.45, "align": "center", "max_width": 0.8, "uppercase": False}
+                 "box_opacity": 0.45, "align": "center", "max_width": 0.8, "uppercase": False,
+                 "backdrop": None, "backdrop_opacity": 1.0}
 
 
 @dataclass
@@ -46,10 +50,17 @@ class Overlay:
     fade_out_ms: int = 250
 
 
+def _is_hex(color) -> bool:
+    c = str(color or "").lstrip("#")
+    return len(c) in (3, 6) and all(ch in "0123456789abcdefABCDEF" for ch in c)
+
+
 def validate_overlay(data: dict) -> list[str]:
     problems = []
-    if not str(data.get("text") or "").strip():
-        problems.append("text is required.")
+    style = data.get("style") or {}
+    backdrop = style.get("backdrop") if isinstance(style, dict) else None
+    if not str(data.get("text") or "").strip() and not backdrop:
+        problems.append("text is required (or a style.backdrop colour for a plain card).")
     if int(data.get("start_ms", 0) or 0) < 0:
         problems.append("start_ms must be 0 or more.")
     if int(data.get("duration_ms", 0) or 0) <= 0:
@@ -62,10 +73,14 @@ def validate_overlay(data: dict) -> list[str]:
             v = data.get(k)
             if v is None or not 0.0 <= float(v) <= 1.0:
                 problems.append(f"{k} must be between 0 and 1 for a custom position.")
-    style = data.get("style") or {}
     if not isinstance(style, dict):
         problems.append("style must be an object.")
     else:
+        if backdrop is not None and not _is_hex(backdrop):
+            problems.append("style.backdrop is a hex colour such as #041326.")
+        opacity = style.get("backdrop_opacity")
+        if opacity is not None and not 0.0 <= float(opacity) <= 1.0:
+            problems.append("style.backdrop_opacity is between 0 and 1.")
         size = style.get("size")
         if size is not None and not (0.01 <= float(size) <= 0.3 or 8 <= float(size) <= 400):
             problems.append("style.size is a fraction of the frame height (0.01-0.3) or pixels (8-400).")
@@ -146,7 +161,12 @@ def render_overlay_png(ov: Overlay, size: tuple[int, int], out: str) -> dict:
     font = ImageFont.truetype(path, px) if path else ImageFont.load_default(size=px)
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
+    if st.get("backdrop"):
+        draw.rectangle([0, 0, W, H], fill=_rgba(st["backdrop"], float(st.get("backdrop_opacity", 1.0))))
     text = ov.text.upper() if st.get("uppercase") else ov.text
+    if not text.strip():
+        img.save(out)
+        return {"font": path or "pillow-default", "px": px, "box": [0, 0, W, H], "lines": 0}
     lines = _wrap(draw, text, font, int(float(st["max_width"]) * W))
     spacing = int(px * 0.25)
     bbox = draw.multiline_textbbox((0, 0), "\n".join(lines), font=font, spacing=spacing, align=st["align"],
