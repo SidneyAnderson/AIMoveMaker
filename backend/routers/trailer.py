@@ -84,7 +84,7 @@ async def mix_patch(project_id: str, body: MixPatch, user: UserDep, db: DbDep):
 
 # ------------------------------------------------------------------------------------------------- overlays
 class OverlayBody(BaseModel):
-    text: str = Field(min_length=1, max_length=500)
+    text: str = Field(default="", max_length=500)  # empty only with a style.backdrop (validate_overlay)
     start_ms: int = Field(ge=0)
     duration_ms: int = Field(gt=0)
     position: str = "lower_third"
@@ -98,7 +98,7 @@ class OverlayBody(BaseModel):
 
 
 class OverlayPatch(BaseModel):
-    text: str | None = Field(default=None, min_length=1, max_length=500)
+    text: str | None = Field(default=None, max_length=500)
     start_ms: int | None = Field(default=None, ge=0)
     duration_ms: int | None = Field(default=None, gt=0)
     position: str | None = None

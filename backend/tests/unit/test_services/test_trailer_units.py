@@ -139,6 +139,32 @@ def test_overlay_png_draws_in_the_lower_third(tmp_path):
     assert y0 > 360 // 2 and alpha.getpixel((x0 + w // 2, y0 + h // 2)) > 0 and alpha.getpixel((5, 5)) == 0
 
 
+
+def test_overlay_backdrop_card_is_validated_and_may_have_no_text():
+    card = {"text": "", "start_ms": 58500, "duration_ms": 1500, "style": {"backdrop": "#041326"}}
+    assert validate_overlay(card) == []
+    assert validate_overlay({**card, "style": {}})                                   # no text and no card
+    assert validate_overlay({**card, "style": {"backdrop": "indigo"}})               # not a hex colour
+    assert validate_overlay({**card, "style": {"backdrop": "#041326", "backdrop_opacity": 2}})
+
+
+def test_overlay_backdrop_fills_the_frame_under_the_title(tmp_path):
+    from PIL import Image
+
+    from backend.overlays import render_overlay_png
+
+    plain = tmp_path / "card.png"
+    info = render_overlay_png(Overlay("", 0, 1000, style={"backdrop": "#041326"}), (640, 360), str(plain))
+    im = Image.open(plain).convert("RGBA")
+    assert info["lines"] == 0 and im.getpixel((5, 5)) == (4, 19, 38, 255) and im.getpixel((634, 354)) == (4, 19, 38, 255)
+    titled = tmp_path / "title.png"
+    info = render_overlay_png(Overlay("THE HH NAUGHTYLIST\nCITIZENS OF THE SEA!", 0, 1000, position="center",
+                                      style={"backdrop": "#041326", "color": "#E8C46A"}), (640, 360), str(titled))
+    im = Image.open(titled).convert("RGBA")
+    x0, y0, w, h = (int(v) for v in info["box"])
+    assert info["lines"] == 2 and im.getpixel((5, 5)) == (4, 19, 38, 255)
+    assert any(im.getpixel((x, y0 + h // 4))[:3] != (4, 19, 38) for x in range(x0, x0 + w))    # text drawn on it
+
 def test_parser_beat_zero_multi_file_and_no_sixty_second_assumption():
     plan = parse_sources([Source("beats.md", BEATS), Source("vo.md", VO_BIBLE),
                           Source("dive.md", DIVE, as_beat=0, title="Exterior dive")], ParseOptions(roster=ROSTER))

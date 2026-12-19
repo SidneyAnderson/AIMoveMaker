@@ -277,8 +277,14 @@ function CalloutsPanel({ projectId }: { projectId: string }) {
   const qc = useQueryClient()
   const { data = [] } = useQuery({ queryKey: ['trailer-overlays', projectId], queryFn: () => listOverlays(projectId) })
   const [draft, setDraft] = useState({ text: '', start_ms: 0, duration_ms: 3000, position: 'lower_third', kind: 'callout' as TextOverlay['kind'] })
+  // A full-frame colour card under the text (style.backdrop); its fade-in is the dissolve into the card.
+  const [backdrop, setBackdrop] = useState({ on: false, color: '#041326' })
   const refresh = () => qc.invalidateQueries({ queryKey: ['trailer-overlays', projectId] })
-  const add = useMutation({ mutationFn: () => createOverlay(projectId, draft), onSuccess: () => { setDraft({ ...draft, text: '' }); refresh() }, onError: (e) => toast.error(errText(e)) })
+  const add = useMutation({
+    mutationFn: () => createOverlay(projectId, backdrop.on ? { ...draft, style: { backdrop: backdrop.color } } : draft),
+    onSuccess: () => { setDraft({ ...draft, text: '' }); refresh() },
+    onError: (e) => toast.error(errText(e)),
+  })
   const patch = useMutation({ mutationFn: ({ id, d }: { id: string; d: any }) => patchOverlay(projectId, id, d), onSuccess: refresh, onError: (e) => toast.error(errText(e)) })
   const del = useMutation({ mutationFn: (id: string) => deleteOverlay(projectId, id), onSuccess: refresh })
   return (
@@ -295,7 +301,12 @@ function CalloutsPanel({ projectId }: { projectId: string }) {
         <select className={inputCls} value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as any })}>
           <option value="callout">callout</option><option value="title">title</option>
         </select>
-        <Button size="sm" disabled={!draft.text} onClick={() => add.mutate()}>Add</Button>
+        <label className="flex items-center gap-1" title="Fill the whole frame with this colour under the text (a title card). The text may be empty.">
+          <input type="checkbox" checked={backdrop.on} onChange={(e) => setBackdrop({ ...backdrop, on: e.target.checked })} />
+          card
+          <input type="color" value={backdrop.color} disabled={!backdrop.on} onChange={(e) => setBackdrop({ ...backdrop, color: e.target.value })} />
+        </label>
+        <Button size="sm" disabled={!draft.text && !backdrop.on} onClick={() => add.mutate()}>Add</Button>
       </div>
       {data.map((o) => (
         <div key={o.id} className="flex flex-wrap items-center gap-2 text-xs border-t border-border py-1">
@@ -305,7 +316,7 @@ function CalloutsPanel({ projectId }: { projectId: string }) {
           <select className={inputCls} value={o.position} onChange={(e) => patch.mutate({ id: o.id, d: { position: e.target.value } })}>
             {OVERLAY_POSITIONS.map((p) => <option key={p}>{p}</option>)}
           </select>
-          <span className="text-text-muted">{o.kind}{o.source === 'script_import' ? ' (imported)' : ''}</span>
+          <span className="text-text-muted">{o.kind}{o.style?.backdrop ? ` on ${String(o.style.backdrop)} card` : ''}{o.source === 'script_import' ? ' (imported)' : ''}</span>
           <OverlayPreview projectId={projectId} overlay={o} />
           <Button size="sm" variant="ghost" onClick={() => del.mutate(o.id)}>Delete</Button>
         </div>
