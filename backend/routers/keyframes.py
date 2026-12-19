@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.dependencies import get_current_active_user
 from backend.models.user import User
 from backend.schemas.storyboard import (
+    CharacterCompositeRequest,
     FacePassRequest,
     ItemEditRequest,
     KeyframeCreate,
@@ -123,6 +124,22 @@ async def face_pass_endpoint(
     from backend.services.job_service import start_face_pass
 
     return await start_face_pass(db, current_user.id, project_id, keyframe_id, body.model_dump())
+
+
+@router.post("/{keyframe_id}/character-composite", status_code=status.HTTP_202_ACCEPTED)
+async def character_composite_endpoint(
+    project_id: str,
+    keyframe_id: str,
+    body: CharacterCompositeRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Put a main character into the still at full LoRA likeness: rendered alone with their keeper FLUX LoRA, cut
+    out with SAM 3.1, placed into person_box, and blended at the edges only, so the face is the solo render's.
+    The result joins the keyframe's candidates and is selected; the source stays one click away."""
+    from backend.services.job_service import start_character_composite
+
+    return await start_character_composite(db, current_user.id, project_id, keyframe_id, body.model_dump())
 
 
 @router.delete("/{keyframe_id}", status_code=status.HTTP_204_NO_CONTENT)

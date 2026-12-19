@@ -496,6 +496,107 @@ async def start_face_pass(db: AsyncSession, user_id: str, project_id: str, keyfr
             "seed": seed, "route_trace": trace}
 
 
+async def start_character_composite(db: AsyncSession, user_id: str, project_id: str, keyframe_id: str,
+                                    body: dict) -> dict:
+    """Queue a character composite (backend/character_composite.py): the character rendered alone with their keeper
+    LoRA, cut out with SAM 3.1 and placed into `person_box` of the keyframe's still, edges blended with the LoRA."""
+    from pathlib import Path
+
+    from backend import character_composite as cc
+    from backend.api_errors import raise_api_error
+    from backend.audio_registry import SEGMENTER_KEY
+    from backend.face_detail import INPAINT_GUIDANCE, INPAINT_STEPS
+    from backend.image_registry import _row, check_explicit_image_model
+    from backend.models.asset import Asset
+    from backend.models.keyframe import Keyframe
+    from backend.models.storyboard import Storyboard
+    from backend.services.character_service import characters_for_ids
+    from backend.still_routing import FLUX_KEY, keeper_flux_lora
+
+    keyframe = await db.get(Keyframe, keyframe_id)
+    storyboard = await db.get(Storyboard, keyframe.storyboard_id) if keyframe is not None else None
+    if keyframe is None or storyboard is None or storyboard.project_id != project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyframe not found")
+    source_id = body.get("source_asset_id") or keyframe.selected_asset_id
+    source = await db.get(Asset, source_id) if source_id else None
+    if source is None or source.project_id != project_id:
+        raise_api_error(422, "source_asset_required",
+                        "A character composite needs the still to put the character into. Select a keyframe image first.")
+    characters = await characters_for_ids(db, [body.get("character_id")])
+    if not characters:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Character not found")
+    character = characters[0]
+    lora = keeper_flux_lora(character)
+    if lora is None:
+        raise_api_error(422, "lora_load_failed",
+                        "A character composite renders the character with their keeper FLUX LoRA, and this "
+                        "character has none.")
+    prompt = (body.get("prompt") or "").strip()
+    if not prompt:
+        raise_api_error(422, "prompt_required", "Describe the person's pose, framing, wardrobe and light.")
+    size = (source.width, source.height)
+    if not all(size):
+        try:
+            from PIL import Image
+
+            with Image.open(source.storage_path) as im:
+                size = im.size
+        except Exception:  # noqa: BLE001 - the worker clamps to the still
+            size = (None, None)
+    try:
+        box = cc.validate_person_box(body.get("person_box"), *size)
+    except cc.CompositeError as exc:
+        raise_api_error(422, exc.error_code, exc.message)
+    strength = float(body["blend_strength"]) if body.get("blend_strength") is not None else cc.BLEND_STRENGTH_DEFAULT
+    lo, hi = cc.BLEND_STRENGTH_RANGE
+    if not lo <= strength <= hi:
+        raise_api_error(422, "strength_out_of_range", f"Blend strength is {lo} to {hi}.")
+    colour = float(body["colour_match"]) if body.get("colour_match") is not None else cc.COLOUR_MATCH_DEFAULT
+    if not 0.0 <= colour <= 1.0:
+        raise_api_error(422, "strength_out_of_range", "Colour match is 0 to 1.")
+    flux = await _row(db, FLUX_KEY)
+    if flux is None:
+        raise_api_error(409, "image_default_unavailable", "The composite uses FLUX.1 Dev, and it is not registered.")
+    await check_explicit_image_model(db, flux.id)
+    sam = (await db.execute(select(ModelRegistry).where(ModelRegistry.machine_key == SEGMENTER_KEY))).scalar_one_or_none()
+    if sam is None or not sam.is_active or not sam.storage_path or not Path(sam.storage_path).exists():
+        raise_api_error(409, "missing_model_piece", "The composite cuts the person out with SAM 3.1, and it is not "
+                        "registered and active.")
+    trigger = lora.get("trigger") or ""
+    seed = int(body["seed"]) if body.get("seed") is not None else int(lora.get("seed") or 42)
+    weight = float(lora.get("strength") if lora.get("strength") is not None else 1.0)
+    stack = [{"name": lora.get("name"), "storage_path": lora.get("storage_path") or "", "lora_id": lora.get("lora_id"),
+              "weight": weight, "clip_weight": weight, "trigger": trigger}]
+    solo_size = cc.solo_size_for(box[2], box[3])
+    remove_existing = bool(body.get("remove_existing", True))
+    composite = {"person_box": list(box), "solo_size": list(solo_size), "solo_prompt": cc.solo_prompt(trigger, prompt),
+                 "blend_prompt": cc.blend_prompt(trigger, prompt), "blend_strength": strength,
+                 "colour_match": colour, "remove_existing": remove_existing, "band_px": cc.BAND_PX_DEFAULT,
+                 "sam_dir": sam.storage_path}
+    trace = {
+        "operation": "character_composite", "model": FLUX_KEY, "segmenter": SEGMENTER_KEY,
+        "character": character.get("name"), "character_id": character.get("id"), "lora": lora.get("name"),
+        "trigger": trigger, "person_box": list(box), "solo_size": list(solo_size), "blend_strength": strength,
+        "colour_match": colour, "remove_existing": remove_existing, "steps": INPAINT_STEPS,
+        "guidance": INPAINT_GUIDANCE, "seed": seed, "source_asset_id": source.id, "prompt": prompt,
+        "likeness_measured": False,
+    }
+    keyframe.route_trace = trace
+    job = await create_job(db, user_id, {
+        "project_id": project_id, "type": "inpaint", "source_entity_type": "keyframe",
+        "source_entity_id": keyframe.id, "model_id": flux.id, "route_trace": trace, "skip_character_still": True,
+        "_exec": {"model_path": flux.storage_path, "machine_key": FLUX_KEY, "mode": "inpaint",
+                  "positive_prompt": composite["blend_prompt"], "negative_prompt": "", "steps": INPAINT_STEPS,
+                  "cfg_scale": INPAINT_GUIDANCE, "seed": seed, "seed_mode": "fixed", "variation_count": 1,
+                  "lora_stack": stack, "route_trace": trace, "source_asset_id": source.id,
+                  "composite": composite, "width": size[0], "height": size[1]},
+    })
+    return {"job_id": job.id, "status": job.status, "operation": "character_composite",
+            "character": character.get("name"), "lora": lora.get("name"), "trigger": trigger,
+            "person_box": list(box), "solo_size": list(solo_size), "blend_strength": strength, "seed": seed,
+            "route_trace": trace}
+
+
 async def _start_h3_image_face_pass(db: AsyncSession, user_id: str, project_id: str, keyframe, source, character: dict,
                                     portrait, plan: dict, box, size, body: dict) -> dict:
     """Route H (trial, December 13, 2026): MiniMax-H3-Image edits the face crop with the portrait as <Picture 2>."""
