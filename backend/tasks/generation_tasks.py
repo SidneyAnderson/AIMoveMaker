@@ -369,6 +369,88 @@ def _run_face_pass(pipeline, gen_kwargs: dict, params: dict):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _run_character_composite(pipeline, gen_kwargs: dict, params: dict, sam_runner=None):
+    """Character composite (owner request, December 19, 2026; see backend/character_composite.py): render the
+    character alone with their keeper LoRA, cut them out with SAM 3.1, place them in the box, blend the edges and
+    the old person's leftovers with one LoRA inpaint. The new person's interior is never redrawn."""
+    import shutil
+    import tempfile
+    import uuid
+
+    from PIL import Image, ImageFilter
+
+    from backend import character_composite as cc
+    from backend.services.job_progress import report_stage
+
+    comp = params["composite"]
+    plate = Image.open(params["source_image_path"]).convert("RGB")
+    box = tuple(int(v) for v in comp["person_box"])
+    x, y, w, h = box
+    work = tempfile.mkdtemp(prefix="composite-")
+    try:
+        report_stage("character composite: solo render")
+        solo_w, solo_h = comp["solo_size"]
+        solo_result = pipeline.generate_t2i(**dict(gen_kwargs, positive_prompt=comp["solo_prompt"],
+                                                   width=solo_w, height=solo_h))
+        solo_path = os.path.join(work, "solo.png")
+        shutil.copyfile(solo_result.output_path, solo_path)
+        os.remove(solo_result.output_path)
+        pipeline.unload()  # SAM 3.1 runs in the audio venv on the same card
+
+        report_stage("character composite: cutting out")
+        solo_mask_path = os.path.join(work, "solo_mask.png")
+        cc.run_sam_mask(solo_path, solo_mask_path, comp["sam_dir"], text="person", runner=sam_runner)
+        old_mask = None
+        if comp.get("remove_existing", True):
+            old_mask_path = os.path.join(work, "old_mask.png")
+            cc.run_sam_mask(params["source_image_path"], old_mask_path, comp["sam_dir"],
+                            box_xyxy=[x, y, x + w, y + h], runner=sam_runner)
+            old_mask = Image.open(old_mask_path).convert("L")
+        solo = Image.open(solo_path).convert("RGB")
+        solo_mask = Image.open(solo_mask_path).convert("L")
+        bbox = cc.mask_bbox(solo_mask)
+        if bbox is None:
+            raise cc.CompositeError("mask_empty", "SAM 3.1 found no person in the solo render.")
+
+        report_stage("character composite: placing")
+        place = cc.placement(bbox, box, plate.size)
+        rgb, alpha = cc.place_person(solo, solo_mask, place, plate.size)
+        if old_mask is not None:
+            rgb = cc.match_colour(rgb, alpha, plate, old_mask, float(comp.get("colour_match", cc.COLOUR_MATCH_DEFAULT)))
+        composite = plate.copy()
+        composite.paste(rgb, (0, 0), alpha.filter(ImageFilter.GaussianBlur(radius=1)))
+
+        mask = cc.blend_mask(alpha, old_mask, int(comp.get("band_px", cc.BAND_PX_DEFAULT)))
+        region = cc.blend_region(mask, plate.size)
+        if region is None:  # nothing to blend: keep the placed composite as it is
+            out_path = os.path.join(gen_kwargs["output_dir"], f"{uuid.uuid4()}.png")
+            composite.save(out_path)
+            solo_result.output_path, solo_result.width, solo_result.height = out_path, *composite.size
+            solo_result.file_size_bytes = os.path.getsize(out_path)
+            return solo_result
+
+        report_stage("character composite: blending")
+        rx, ry, rw, rh = region
+        gen_w, gen_h = cc.solo_size_for(rw, rh)
+        resample = getattr(Image, "Resampling", Image).LANCZOS
+        crop_path, mask_path = os.path.join(work, "crop.png"), os.path.join(work, "mask.png")
+        composite.crop((rx, ry, rx + rw, ry + rh)).resize((gen_w, gen_h), resample).save(crop_path)
+        mask_crop = mask.crop((rx, ry, rx + rw, ry + rh)).resize((gen_w, gen_h), resample)
+        mask_crop.save(mask_path)
+        result = pipeline.generate_inpaint(**dict(gen_kwargs, positive_prompt=comp["blend_prompt"],
+                                                  source_image_path=crop_path, mask_image_path=mask_path,
+                                                  denoise_strength=float(comp.get("blend_strength",
+                                                                                  cc.BLEND_STRENGTH_DEFAULT))))
+        edited = Image.open(result.output_path).convert("RGB")
+        out = cc.paste_region(composite, edited, region, mask_crop)
+        out.save(result.output_path)
+        result.width, result.height = out.size
+        result.file_size_bytes = os.path.getsize(result.output_path)
+        return result
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _sync_session():
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
@@ -553,6 +635,8 @@ def _image_job_label(params: dict) -> str:
     mode = params.get("mode", "t2i")
     if mode == "inpaint" and params.get("face_box"):
         return "face pass"
+    if mode == "inpaint" and params.get("composite"):
+        return "character composite"
     if mode == "inpaint" and (params.get("route_trace") or {}).get("operation") == "item_edit":
         return "item edit"
     return {"t2i": "still", "i2i": "image to image", "inpaint": "inpaint", "outpaint": "outpaint"}.get(mode, mode)
@@ -764,6 +848,8 @@ def _image_generation_body(self, job_id: str, params: dict, reporter):
                 result = pipeline.generate_i2i(**gen_kwargs)
             elif mode == "inpaint" and params.get("face_box"):
                 result = _run_face_pass(pipeline, gen_kwargs, params)
+            elif mode == "inpaint" and params.get("composite"):
+                result = _run_character_composite(pipeline, gen_kwargs, params)
             elif mode == "inpaint":
                 gen_kwargs["source_image_path"] = params["source_image_path"]
                 gen_kwargs["mask_image_path"] = params["mask_image_path"]
@@ -878,6 +964,8 @@ def _image_generation_body(self, job_id: str, params: dict, reporter):
             error_code = "insufficient_memory"
         elif isinstance(e, GpuBusyExternal):
             error_code = "gpu_busy_external"
+        elif type(e).__name__ == "CompositeError":  # a composite step (SAM, empty mask) failed: retrying repeats it
+            error_code = e.error_code
         else:
             error_code = "image_generation_error"
         _update_job_status(
