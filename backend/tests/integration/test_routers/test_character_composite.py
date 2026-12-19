@@ -83,7 +83,7 @@ async def test_composite_queues_a_solo_lora_render_cut_out_and_placed_in_the_box
     assert params["lora_stack"][0]["storage_path"] == str(s["tmp"] / "loras" / "FRIENDS/SID.safetensors")
     comp = params["composite"]
     assert comp["solo_prompt"].startswith("SID, waist-up") and "Only this one person" in comp["solo_prompt"]
-    assert comp["blend_prompt"].startswith("SID, ") and comp["blend_strength"] == 0.85
+    assert comp["blend_prompt"].startswith("SID, ") and comp["blend_strength"] == 0.75
     assert comp["remove_existing"] is True and comp["sam_dir"] == str(s["audio"] / "sam3.1")
     assert params["route_trace"]["operation"] == "character_composite"
 
@@ -109,3 +109,39 @@ async def test_composite_needs_sam(client, db_session, h3_profile, tmp_path, mon
     resp = await client.post(s["base"], json={"character_id": s["sid"], "person_box": [700, 30, 300, 700],
                                               "prompt": "waist-up"})
     assert resp.status_code == 409 and _err(resp) == "missing_model_piece"
+
+
+@pytest.mark.asyncio
+async def test_composite_flip_and_background_reach_the_worker(client, db_session, h3_profile, tmp_path, monkeypatch,
+                                                              dispatched):
+    s = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    resp = await client.post(s["base"], json={"character_id": s["sid"], "person_box": [700, 30, 300, 700],
+                                              "prompt": "waist-up", "flip": True,
+                                              "background": "the bronze helm wall with round portholes"})
+    assert resp.status_code == 202, resp.text
+    comp = dispatched[-1]["args"][1]["composite"]
+    assert comp["flip"] is True and comp["blend_strength"] == 0.75
+    assert comp["plate_prompt"].startswith("the bronze helm wall with round portholes. Nobody standing there.")
+    assert dispatched[-1]["args"][1]["route_trace"]["flip"] is True
+
+
+@pytest.mark.asyncio
+async def test_picking_a_lora_character_drops_a_size_flux_cannot_render(client, db_session, h3_profile, tmp_path,
+                                                                        monkeypatch, dispatched):
+    """December 19: an H3-Image keyframe (5472x3072) switched to FLUX by its character kept the size and the job
+    was refused. The size is now dropped, so the job maps the project canvas to FLUX's whitelist."""
+    s = await _setup(client, db_session, h3_profile, tmp_path, monkeypatch)
+    kf = (await client.post(f"/api/projects/{s['pid']}/keyframes/", json={"prompt": "the bar"})).json()
+    url = f"/api/projects/{s['pid']}/keyframes/{kf['id']}"
+    assert (await client.patch(url, json={"params": {"title": "09", "width": 5472, "height": 3072}})).status_code == 200
+    resp = await client.patch(url, json={"character_ids": [s["sid"]]})
+    assert resp.status_code == 200, resp.text
+    params = resp.json()["params"]
+    assert params["title"] == "09" and "width" not in params and "height" not in params
+    job = await client.post("/api/jobs/", json={"project_id": s["pid"], "type": "image_generation",
+                                                "source_entity_type": "keyframe", "source_entity_id": kf["id"]})
+    assert job.status_code in (200, 201, 202), job.text
+    sent = dispatched[-1]["args"][1]
+    assert (sent["width"], sent["height"]) == (1344, 768)
+    # A size the new model does render is kept.
+    assert (await client.patch(url, json={"character_ids": [], "params": {"width": 1024, "height": 1024}})).status_code == 200

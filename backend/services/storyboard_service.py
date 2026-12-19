@@ -199,6 +199,24 @@ async def _reroute_for_characters(db: AsyncSession, keyframe: Keyframe, characte
     return None
 
 
+async def _drop_size_the_new_model_cannot_render(db: AsyncSession, keyframe: Keyframe, data: dict) -> None:
+    """A keyframe that changes model keeps its saved render size only when the new model renders it (v1.6 C6).
+    Otherwise the size is dropped, so the next job maps the project canvas to the new model's whitelist. Without
+    this, picking a LoRA character on an H3-Image keyframe (5472x3072) sent FLUX a size it refuses."""
+    from backend.models.model_registry import ModelRegistry
+    from backend.resolutions import size_allowed, whitelist
+
+    model = await db.get(ModelRegistry, data["model_id"])
+    key = model.machine_key if model and model.machine_key else ""
+    params = dict(data["params"] if data.get("params") is not None else (keyframe.params or {}))
+    width, height = params.get("width"), params.get("height")
+    if not key or not whitelist(key) or not (width and height) or size_allowed(key, int(width), int(height)):
+        return
+    for name in ("width", "height", "resize"):
+        params.pop(name, None)
+    data["params"] = params
+
+
 async def update_keyframe(db: AsyncSession, keyframe_id: str, data: dict) -> Keyframe:
     keyframe = await get_keyframe(db, keyframe_id)
     if data.get("character_ids") is not None:
@@ -209,6 +227,8 @@ async def update_keyframe(db: AsyncSession, keyframe_id: str, data: dict) -> Key
             model_id = await _reroute_for_characters(db, keyframe, data["character_ids"])
             if model_id:
                 data["model_id"] = model_id
+    if data.get("model_id") and data["model_id"] != keyframe.model_id:
+        await _drop_size_the_new_model_cannot_render(db, keyframe, data)
     for key, value in data.items():
         if value is not None and hasattr(keyframe, key):
             setattr(keyframe, key, value)

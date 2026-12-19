@@ -5,11 +5,12 @@ profile, the wrong hairline, the wrong build). The composite instead separates t
 
 1. FLUX.1 Dev renders the character alone with their keeper LoRA, framed like the box they will fill.
 2. SAM 3.1 cuts that person out of the solo render, and (by default) finds the person already standing in the box.
-3. The cutout is scaled into the box, its colour is matched to the old person's (who was lit by the scene), and it
-   is laid over the still.
-4. One FLUX inpaint with the same LoRA redraws only what does not belong: the old person's leftover pixels and a thin
-   band around the new silhouette. The new person's interior, face included, is kept pixel for pixel from the solo
-   render, so the LoRA likeness survives the blend.
+3. Clean plate: one FLUX inpaint with no LoRA paints the old person out at full strength. (The first version blended
+   the leftovers with the LoRA at 0.7 and redrew the old head beside the new one, December 19.)
+4. The cutout (mirrored when `flip` is set, since FLUX often ignores which way a person should face) is scaled into
+   the box, its colour is matched to the old person's (who was lit by the scene), and it is laid over the clean plate.
+5. One FLUX inpaint with the same LoRA redraws a thin band around the new silhouette. The new person's interior,
+   face included, is kept pixel for pixel from the solo render, so the LoRA likeness survives the blend.
 
 SAM 3.1 lives in the audio venv, so the worker runs it as a subprocess (the same pattern as RelayVSR in
 `.venvs/upscale`). Everything here is pure PIL / numpy except `run_sam_mask`, which takes an injectable runner.
@@ -24,7 +25,10 @@ from pathlib import Path
 from backend.resolutions import whitelist
 
 FLUX_KEY = "flux1_dev"
-BLEND_STRENGTH_DEFAULT = 0.85
+BLEND_STRENGTH_DEFAULT = 0.75
+PLATE_GROW_PX = 8          # the clean plate paints a little past the old person so no outline is left
+PLATE_PROMPT = ("The same room with nobody standing there: the walls, furniture, floor and lighting continue "
+                "seamlessly behind, empty. Real photograph.")
 BLEND_STRENGTH_RANGE = (0.5, 1.0)
 BAND_PX_DEFAULT = 6        # edge band, in still pixels, that the blend may redraw around the new silhouette
 OLD_GROW_PX = 4            # the old person's mask grows by this much so no outline is left behind
@@ -139,6 +143,14 @@ def match_colour(rgb, alpha, reference, reference_mask, amount: float = COLOUR_M
         matched = (src[..., c] - s_mean) * (r_std / s_std) + r_mean
         out[..., c] = np.where(a, src[..., c] * (1 - amount) + matched * amount, src[..., c])
     return Image.fromarray(np.clip(out, 0, 255).astype("uint8"))
+
+
+def grow(mask, px: int):
+    """A 0/255 mask grown by `px` pixels."""
+    from PIL import ImageFilter
+
+    m = mask.convert("L").point(lambda v: 255 if v >= 128 else 0)
+    return m.filter(ImageFilter.MaxFilter(2 * px + 1)) if px > 0 else m
 
 
 def blend_mask(new_alpha, old_mask=None, band_px: int = BAND_PX_DEFAULT, old_grow_px: int = OLD_GROW_PX):

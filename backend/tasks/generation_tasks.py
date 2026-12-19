@@ -369,21 +369,54 @@ def _run_face_pass(pipeline, gen_kwargs: dict, params: dict):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _composite_inpaint(pipeline, gen_kwargs: dict, image, mask, prompt: str, strength: float, work: str, tag: str,
+                       lora_stack=None):
+    """One FLUX inpaint of the region around `mask`, at a whitelist size, pasted back through the mask only.
+    Returns (new image, the pipeline's result record) or (image, None) when the mask is empty."""
+    from PIL import Image
+
+    from backend import character_composite as cc
+
+    region = cc.blend_region(mask, image.size)
+    if region is None:
+        return image, None
+    rx, ry, rw, rh = region
+    gen_w, gen_h = cc.solo_size_for(rw, rh)
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    crop_path, mask_path = os.path.join(work, f"{tag}_crop.png"), os.path.join(work, f"{tag}_mask.png")
+    image.crop((rx, ry, rx + rw, ry + rh)).resize((gen_w, gen_h), resample).save(crop_path)
+    mask_crop = mask.crop((rx, ry, rx + rw, ry + rh)).resize((gen_w, gen_h), resample)
+    mask_crop.save(mask_path)
+    kwargs = dict(gen_kwargs, positive_prompt=prompt, source_image_path=crop_path, mask_image_path=mask_path,
+                  denoise_strength=strength)
+    if lora_stack is not None:
+        kwargs["lora_stack"] = lora_stack
+    result = pipeline.generate_inpaint(**kwargs)
+    edited = Image.open(result.output_path).convert("RGB")
+    return cc.paste_region(image, edited, region, mask_crop), result
+
+
 def _run_character_composite(pipeline, gen_kwargs: dict, params: dict, sam_runner=None):
-    """Character composite (owner request, December 19, 2026; see backend/character_composite.py): render the
-    character alone with their keeper LoRA, cut them out with SAM 3.1, place them in the box, blend the edges and
-    the old person's leftovers with one LoRA inpaint. The new person's interior is never redrawn."""
+    """Character composite (owner request, December 19, 2026; see backend/character_composite.py).
+
+    1. Render the character alone with their keeper LoRA (mirrored when `flip` is set).
+    2. SAM 3.1 cuts that person out, and finds the person already in the box.
+    3. Clean plate: one inpaint with no LoRA paints the old person out at full strength.
+    4. The cutout is placed in the box, colour-matched to the old person (who was lit by the scene).
+    5. One LoRA inpaint blends a thin band around the new silhouette. Its interior, face included, is never redrawn.
+    """
     import shutil
     import tempfile
     import uuid
 
-    from PIL import Image, ImageFilter
+    from PIL import Image, ImageFilter, ImageOps
 
     from backend import character_composite as cc
     from backend.services.job_progress import report_stage
 
     comp = params["composite"]
-    plate = Image.open(params["source_image_path"]).convert("RGB")
+    original = Image.open(params["source_image_path"]).convert("RGB")
+    plate = original
     box = tuple(int(v) for v in comp["person_box"])
     x, y, w, h = box
     work = tempfile.mkdtemp(prefix="composite-")
@@ -408,41 +441,34 @@ def _run_character_composite(pipeline, gen_kwargs: dict, params: dict, sam_runne
             old_mask = Image.open(old_mask_path).convert("L")
         solo = Image.open(solo_path).convert("RGB")
         solo_mask = Image.open(solo_mask_path).convert("L")
+        if comp.get("flip"):
+            solo, solo_mask = ImageOps.mirror(solo), ImageOps.mirror(solo_mask)
         bbox = cc.mask_bbox(solo_mask)
         if bbox is None:
             raise cc.CompositeError("mask_empty", "SAM 3.1 found no person in the solo render.")
+
+        if old_mask is not None and cc.mask_bbox(old_mask) is not None:
+            report_stage("character composite: clean plate")
+            grown = cc.grow(old_mask, cc.PLATE_GROW_PX)
+            plate, _ = _composite_inpaint(pipeline, gen_kwargs, plate, grown, comp.get("plate_prompt") or cc.PLATE_PROMPT,
+                                          1.0, work, "plate", lora_stack=[])
 
         report_stage("character composite: placing")
         place = cc.placement(bbox, box, plate.size)
         rgb, alpha = cc.place_person(solo, solo_mask, place, plate.size)
         if old_mask is not None:
-            rgb = cc.match_colour(rgb, alpha, plate, old_mask, float(comp.get("colour_match", cc.COLOUR_MATCH_DEFAULT)))
+            rgb = cc.match_colour(rgb, alpha, original, old_mask,
+                                  float(comp.get("colour_match", cc.COLOUR_MATCH_DEFAULT)))
         composite = plate.copy()
         composite.paste(rgb, (0, 0), alpha.filter(ImageFilter.GaussianBlur(radius=1)))
 
-        mask = cc.blend_mask(alpha, old_mask, int(comp.get("band_px", cc.BAND_PX_DEFAULT)))
-        region = cc.blend_region(mask, plate.size)
-        if region is None:  # nothing to blend: keep the placed composite as it is
-            out_path = os.path.join(gen_kwargs["output_dir"], f"{uuid.uuid4()}.png")
-            composite.save(out_path)
-            solo_result.output_path, solo_result.width, solo_result.height = out_path, *composite.size
-            solo_result.file_size_bytes = os.path.getsize(out_path)
-            return solo_result
-
         report_stage("character composite: blending")
-        rx, ry, rw, rh = region
-        gen_w, gen_h = cc.solo_size_for(rw, rh)
-        resample = getattr(Image, "Resampling", Image).LANCZOS
-        crop_path, mask_path = os.path.join(work, "crop.png"), os.path.join(work, "mask.png")
-        composite.crop((rx, ry, rx + rw, ry + rh)).resize((gen_w, gen_h), resample).save(crop_path)
-        mask_crop = mask.crop((rx, ry, rx + rw, ry + rh)).resize((gen_w, gen_h), resample)
-        mask_crop.save(mask_path)
-        result = pipeline.generate_inpaint(**dict(gen_kwargs, positive_prompt=comp["blend_prompt"],
-                                                  source_image_path=crop_path, mask_image_path=mask_path,
-                                                  denoise_strength=float(comp.get("blend_strength",
-                                                                                  cc.BLEND_STRENGTH_DEFAULT))))
-        edited = Image.open(result.output_path).convert("RGB")
-        out = cc.paste_region(composite, edited, region, mask_crop)
+        mask = cc.blend_mask(alpha, None, int(comp.get("band_px", cc.BAND_PX_DEFAULT)))
+        out, result = _composite_inpaint(pipeline, gen_kwargs, composite, mask, comp["blend_prompt"],
+                                         float(comp.get("blend_strength", cc.BLEND_STRENGTH_DEFAULT)), work, "blend")
+        if result is None:  # nothing to blend: keep the placed composite as it is
+            result = solo_result
+            result.output_path = os.path.join(gen_kwargs["output_dir"], f"{uuid.uuid4()}.png")
         out.save(result.output_path)
         result.width, result.height = out.size
         result.file_size_bytes = os.path.getsize(result.output_path)
