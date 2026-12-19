@@ -400,7 +400,8 @@ def _run_character_composite(pipeline, gen_kwargs: dict, params: dict, sam_runne
     """Character composite (owner request, December 19, 2026; see backend/character_composite.py).
 
     1. Render the character alone with their keeper LoRA (mirrored when `flip` is set).
-    2. SAM 3.1 cuts that person out, and finds the person already in the box.
+    2. SAM 3.1 cuts that person out, and finds the person already in the box (plus any remove_boxes, the parts
+       of them that reach outside it).
     3. Clean plate: one inpaint with no LoRA paints the old person out at full strength.
     4. The cutout is placed in the box, colour-matched to the old person (who was lit by the scene).
     5. One LoRA inpaint blends a thin band around the new silhouette. Its interior, face included, is never redrawn.
@@ -438,7 +439,13 @@ def _run_character_composite(pipeline, gen_kwargs: dict, params: dict, sam_runne
             old_mask_path = os.path.join(work, "old_mask.png")
             cc.run_sam_mask(params["source_image_path"], old_mask_path, comp["sam_dir"],
                             box_xyxy=[x, y, x + w, y + h], runner=sam_runner)
-            old_mask = Image.open(old_mask_path).convert("L")
+            parts = [Image.open(old_mask_path).convert("L")]
+            for i, (rx, ry, rw, rh) in enumerate(comp.get("remove_boxes") or []):
+                part_path = os.path.join(work, f"remove_{i}.png")
+                cc.run_sam_mask(params["source_image_path"], part_path, comp["sam_dir"],
+                                box_xyxy=[rx, ry, rx + rw, ry + rh], runner=sam_runner)
+                parts.append(Image.open(part_path).convert("L"))
+            old_mask = cc.union(parts)
         solo = Image.open(solo_path).convert("RGB")
         solo_mask = Image.open(solo_mask_path).convert("L")
         if comp.get("flip"):
