@@ -96,7 +96,12 @@ def frame_at(src: str, t_s: float, out_png: str, last: bool = False) -> str:
 
 
 def concat(pieces: list[str], out: str, size: tuple[int, int] | None = None, fps: float | None = None) -> str:
-    """Join clips end to end (re-encode, audio kept). All pieces are scaled to `size` / `fps` (defaults: first piece)."""
+    """Join clips end to end (re-encode, audio kept). All pieces are scaled to `size` / `fps` (defaults: first piece).
+
+    Each piece's audio is cut (or padded) to its picture's length first. An AAC track runs a little past its last
+    video frame (encoder padding, about 20 ms), and the concat filter starts the next piece after the longer stream,
+    so without this the picture slips by part of a frame at every cut: 18 shots drifted 4 frames (December 19, 2026)
+    and pushed the end title past the timeline's end."""
     if not pieces:
         raise MediaError("nothing to concatenate")
     first = probe(pieces[0])
@@ -110,9 +115,12 @@ def concat(pieces: list[str], out: str, size: tuple[int, int] | None = None, fps
         for p in inputs:
             args += ["-i", p]
         chains, labels = [], ""
-        for i in range(len(inputs)):
+        for i, src in enumerate(inputs):
+            info = probe(src)
+            picture_s = info.frames / info.fps if info.fps and info.frames else info.duration_s
             chains.append(f"[{i}:v]scale={w}:{h}:flags=lanczos,setsar=1,fps={rate},format=yuv420p[v{i}]")
-            chains.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo[a{i}]")
+            chains.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                          f"apad,atrim=duration={picture_s:.6f},asetpts=PTS-STARTPTS[a{i}]")
             labels += f"[v{i}][a{i}]"
         graph = ";".join(chains) + f";{labels}concat=n={len(inputs)}:v=1:a=1[v][a]"
         _run([*args, "-filter_complex", graph, "-map", "[v]", "-map", "[a]", *_ENC, out])

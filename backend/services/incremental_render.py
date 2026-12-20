@@ -300,7 +300,14 @@ def finalize_plan(session: Session, project_id: str) -> dict:
         plan["error"] = f"{len(failed)} shot render(s) did not finish; the export was not re-assembled."
         write_plan(project_id, plan)
         return plan
-    job = queue_assembly(session, project_id, plan["user_id"], plan.get("render", {}))
+    from backend.services.finishing_service import UpscaleRefused
+
+    try:
+        job = queue_assembly(session, project_id, plan["user_id"], plan.get("render", {}))
+    except UpscaleRefused as exc:
+        plan["status"], plan["error"] = "failed", exc.message
+        write_plan(project_id, plan)
+        return plan
     plan["status"], plan["render_job_id"] = "assembling", job.id
     write_plan(project_id, plan)
     return plan
@@ -314,9 +321,19 @@ def queue_assembly(session: Session, project_id: str, user_id: str, render: dict
     params = {"project_id": project_id, "resolution": render.get("resolution", "1920x1080"),
               "fps": int(render.get("fps", 24)), "native_audio_rate": bool(render.get("native_audio_rate", False)),
               "export_format": render.get("export_format", "mp4")}
+    task, queue = "finishing.render_timeline", "default"
+    if render.get("upscale") == "relayvsr":
+        # The re-render asked for RelayVSR (v1.5 B11-09): the same GPU render start_render queues. The request was
+        # checked when the re-render started; an upscaler removed since then fails the plan with its reason.
+        from backend.models.project import Project
+        from backend.services.finishing_service import relayvsr_params
+
+        project = session.get(Project, project_id)
+        params.update(relayvsr_params(int(project.resolution_h or 0), params["resolution"]))
+        task, queue = "h3.render_timeline_upscaled", "gpu_h3"
     job = Job(user_id=user_id, project_id=project_id, type="render", source_entity_type="project",
-              source_entity_id=project_id, celery_queue="default", priority="normal")
+              source_entity_id=project_id, celery_queue=queue, priority="normal")
     session.add(job)
     session.flush()
-    task_dispatch.dispatch("finishing.render_timeline", [job.id, params], queue="default", priority=5)
+    task_dispatch.dispatch(task, [job.id, params], queue=queue, priority=5)
     return job
