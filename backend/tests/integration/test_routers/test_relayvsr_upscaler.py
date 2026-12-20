@@ -202,6 +202,9 @@ async def test_timeline_export_with_relayvsr(client, db_session, test_engine, h3
     # Not installed: the request is refused, and a plain export is still queued on the CPU queue as before
     resp = await client.post(url, json={"resolution": "1280x720", "upscale": "relayvsr"})
     assert resp.status_code == 409 and _err(resp) == "missing_model_piece"
+    rerender = f"/api/projects/{env.pid}/rerender"   # the re-render is refused up front too, before any shot
+    resp = await client.post(rerender, json={"resolution": "1280x720", "upscale": "relayvsr"})
+    assert resp.status_code == 409 and _err(resp) == "missing_model_piece"
     resp = await client.post(url, json={"resolution": "1280x720"})
     assert resp.status_code == 202 and (dispatched[-1]["task"], dispatched[-1]["queue"]) == (
         "finishing.render_timeline", "default")
@@ -233,6 +236,14 @@ async def test_timeline_export_with_relayvsr(client, db_session, test_engine, h3
     params = sent["args"][1]
     assert params["upscale"] == "relayvsr" and params["native_h"] == 180
     assert [p["tiles"] for p in params["plan"]["passes"]] == [1, 1] and params["plan"]["final"] == "1280x720"
+
+    # The re-render carries the upscale to the same GPU export (all shots are rendered, so it assembles at once)
+    resp = await client.post(rerender, json={"resolution": "1280x720", "upscale": "relayvsr"})
+    assert resp.status_code in (200, 202), resp.text
+    assert resp.json()["status"] == "assembling", resp.json()
+    again = dispatched[-1]
+    assert (again["task"], again["queue"]) == ("h3.render_timeline_upscaled", "gpu_h3")
+    assert again["args"][1]["plan"] == params["plan"]
 
     calls, sections, steps = [], [], []
 

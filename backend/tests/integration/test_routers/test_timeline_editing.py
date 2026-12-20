@@ -133,6 +133,24 @@ def test_export_keeps_timeline_time_and_in_points(tmp_path):
     assert _mean_luma(str(out), 2.5) > 200                  # second shot starts at its in-point (white)
 
 
+
+def test_export_is_frame_exact_when_shot_audio_runs_long(tmp_path):
+    """Each shot's AAC runs a little past its last frame. The join must cut the audio to the picture, or every cut
+    slips part of a frame (18 three-second shots came out 1444 frames, not 1440, December 19, 2026)."""
+    clips = []
+    for i in range(6):
+        src = tmp_path / f"s{i}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=24:d=5.1667",
+                        "-f", "lavfi", "-i", "sine=f=440:r=44100:d=5.2", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        str(src)], check=True)
+        clips.append(RenderClip(path=str(src), start_ms=i * 3000, end_ms=(i + 1) * 3000))
+    out = tmp_path / "export.mp4"
+    render_timeline(place_on_timeline(clips), [], str(out), size=(320, 180), fps=24)
+    frames = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v",
+                             "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(out)],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    assert int(frames) == 6 * 72, frames
+
 @pytest.mark.asyncio
 async def test_forced_audio_row_takes_this_projects_audio(client, db_session, h3_profile, tmp_path, monkeypatch,
                                                           dispatched):

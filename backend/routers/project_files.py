@@ -180,6 +180,7 @@ class RerenderBody(BaseModel):
     fps: Literal[24, 25, 30] = 24
     native_audio_rate: bool = False
     export_format: Literal["mp4", "png_sequence"] = "mp4"
+    upscale: Literal["none", "relayvsr"] = "none"  # v1.5 B11-09: RelayVSR X2 for an export larger than the project
     shot_ids: list[str] | None = None
     include_unrendered: bool = True
     dry_run: bool = False
@@ -190,7 +191,7 @@ async def rerender(project_id: str, body: RerenderBody, current_user: UserDep, d
     from backend.services.rerender_service import start_rerender
 
     await get_project(db, project_id)
-    render = body.model_dump(include={"resolution", "fps", "native_audio_rate", "export_format"})
+    render = body.model_dump(include={"resolution", "fps", "native_audio_rate", "export_format", "upscale"})
     plan = await start_rerender(db, current_user, project_id, render=render, shot_ids=body.shot_ids,
                                 include_unrendered=body.include_unrendered, dry_run=body.dry_run)
     return JSONResponse(plan, status_code=202)

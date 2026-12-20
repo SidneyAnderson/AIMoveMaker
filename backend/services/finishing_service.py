@@ -94,6 +94,36 @@ async def render_preflight(db: AsyncSession, project_id: str) -> dict:
             "clips": len(clips)}
 
 
+class UpscaleRefused(Exception):
+    def __init__(self, status_code: int, error_code: str, message: str, detail: dict | None = None):
+        super().__init__(message)
+        self.status_code, self.error_code, self.message, self.detail = status_code, error_code, message, detail
+
+
+def relayvsr_params(native_h: int, resolution: str) -> dict:
+    """The render params for a RelayVSR export (v1.5 B11-09), shared by the export and the re-render. Raises
+    UpscaleRefused when the export is not larger than the project or the upscaler is not installed."""
+    from backend.engines import relayvsr
+    from backend.pipelines.adapters.base import RoutingError
+    from backend.tasks.finishing_tasks import native_size_for
+
+    w, h = (int(v) for v in resolution.split("x"))
+    if not native_h or h <= native_h:
+        raise UpscaleRefused(422, "profile_limit_violation",
+                             "The RelayVSR upscale needs an export size larger than the project size.",
+                             {"limit": "upscale_target", "source_h": native_h, "target_h": h})
+    reason = relayvsr.unavailable_reason()
+    if reason is not None:
+        raise UpscaleRefused(status.HTTP_409_CONFLICT, "missing_model_piece",
+                             f"The RelayVSR upscaler is not available: {reason}.",
+                             {"missing_pieces": [{"role": "upscaler", "reason": reason}]})
+    try:
+        plan = relayvsr.plan(*native_size_for((w, h), native_h), target_h=h)
+    except RoutingError as exc:
+        raise UpscaleRefused(422, exc.error_code, exc.message, exc.detail or None)
+    return {"upscale": "relayvsr", "native_h": native_h, "plan": plan.as_dict()}
+
+
 async def start_render(db: AsyncSession, user: User, project_id: str, *, resolution: str, fps: int,
                        native_audio_rate: bool, block_on_stale: bool, upscale: str = "none",
                        export_format: str = "mp4") -> tuple[Job, dict]:
@@ -110,26 +140,10 @@ async def start_render(db: AsyncSession, user: User, project_id: str, *, resolut
     task, queue = "finishing.render_timeline", "default"
     if upscale == "relayvsr":
         # v1.5 B11-09: render at the project's own size, then RelayVSR to the export size, in the gpu_h3 worker.
-        from backend.engines import relayvsr
-        from backend.pipelines.adapters.base import RoutingError
-        from backend.tasks.finishing_tasks import native_size_for
-
-        w, h = (int(v) for v in resolution.split("x"))
-        native_h = int(project.resolution_h or 0)
-        if not native_h or h <= native_h:
-            raise_api_error(422, "profile_limit_violation",
-                            "The RelayVSR upscale needs an export size larger than the project size.",
-                            {"limit": "upscale_target", "source_h": native_h, "target_h": h})
-        reason = relayvsr.unavailable_reason()
-        if reason is not None:
-            raise_api_error(status.HTTP_409_CONFLICT, "missing_model_piece",
-                            f"The RelayVSR upscaler is not available: {reason}.",
-                            {"missing_pieces": [{"role": "upscaler", "reason": reason}]})
         try:
-            plan = relayvsr.plan(*native_size_for((w, h), native_h), target_h=h)
-        except RoutingError as exc:
-            raise_api_error(422, exc.error_code, exc.message, exc.detail or None)
-        params.update(upscale="relayvsr", native_h=native_h, plan=plan.as_dict())
+            params.update(relayvsr_params(int(project.resolution_h or 0), resolution))
+        except UpscaleRefused as exc:
+            raise_api_error(exc.status_code, exc.error_code, exc.message, exc.detail)
         task, queue = "h3.render_timeline_upscaled", "gpu_h3"
     job = Job(user_id=user.id, project_id=project_id, type="render", source_entity_type="project",
               source_entity_id=project_id, celery_queue=queue, priority="normal")
