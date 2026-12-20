@@ -224,3 +224,33 @@ def test_kokoro_placement_follows_staged_memory(tmp_path):
     with pytest.raises(InsufficientMemory):
         plan_placement(w, vram_free_gb=0, ram_budget_gb=0.1)
     assert LICENSE == "Apache-2.0" and lang_for_voice("bm_george") == "b" and lang_for_voice("af_heart") == "a"
+
+
+def test_overlay_that_ends_with_the_film_covers_the_last_frame(tmp_path):
+    """A title timed to end with the film is on its last frame too. Its looped picture input used to stop on the
+    last frame's timestamp, so the overlay filter passed the final frame through without it (December 19, 2026:
+    the end title of a 51 s film blinked off on frame 1223)."""
+    import subprocess
+
+    from backend.overlays import burn_overlays
+
+    src, out = tmp_path / "black.mp4", tmp_path / "titled.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=24:d=2",
+                    "-pix_fmt", "yuv420p", str(src)], check=True)
+    ov = Overlay(text="", start_ms=833, duration_ms=1167, fade_in_ms=167, fade_out_ms=0,
+                 style={"backdrop": "#FFFFFF"})
+    burn_overlays(str(src), str(out), [ov], (320, 180), fps=24)
+    lum = subprocess.run(["ffprobe", "-v", "error", "-f", "lavfi", "-i",
+                          f"movie={out},signalstats", "-show_entries", "frame_tags=lavfi.signalstats.YAVG",
+                          "-of", "csv=p=0"], capture_output=True, text=True, check=True).stdout.split()
+    assert len(lum) == 48, len(lum)
+    assert float(lum[-1]) > 200, lum[-6:]          # the last frame still has the white card
+    assert float(lum[15]) < 30                       # before the card starts: black
+
+    # A card that ends mid-film still ends on its mark (the longer picture input is trimmed by the window)
+    mid = Overlay(text="", start_ms=0, duration_ms=1000, fade_in_ms=0, fade_out_ms=0, style={"backdrop": "#FFFFFF"})
+    burn_overlays(str(src), str(out), [mid], (320, 180), fps=24)
+    lum = subprocess.run(["ffprobe", "-v", "error", "-f", "lavfi", "-i",
+                          f"movie={out},signalstats", "-show_entries", "frame_tags=lavfi.signalstats.YAVG",
+                          "-of", "csv=p=0"], capture_output=True, text=True, check=True).stdout.split()
+    assert float(lum[23]) > 200 and float(lum[25]) < 30, lum[20:28]

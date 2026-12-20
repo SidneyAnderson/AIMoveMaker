@@ -216,7 +216,9 @@ def burn_overlays(src: str, out: str, overlays: list[Overlay], size: tuple[int, 
         for i, ov in enumerate(overlays):
             png = str(Path(tmp) / f"ov{i:03d}.png")
             fonts.append(render_overlay_png(ov, size, png)["font"])
-            args += ["-loop", "1", "-framerate", str(fps), "-t", f"{ov.duration_ms / 1000:.3f}", "-i", png]
+            # One second past the window: a picture input that stops on its last frame's timestamp makes the
+            # overlay filter pass the frame at the window's end through bare. `enable` still trims it to the window.
+            args += ["-loop", "1", "-framerate", str(fps), "-t", f"{ov.duration_ms / 1000 + 1:.3f}", "-i", png]
         graph, last = overlay_filter_graph(overlays)
         args += ["-filter_complex", graph, "-map", last, "-map", "0:a?", "-c:v", "libx264", "-pix_fmt", "yuv420p",
                  "-crf", "16", "-c:a", "copy", "-movflags", "+faststart", out]
